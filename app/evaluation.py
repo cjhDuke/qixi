@@ -11,7 +11,7 @@ import numpy as np
 import torch
 
 from az import best, load_net, searches
-from rules import Position, RULES, line, replay
+from rules import Position, RULES, replay, wins
 
 LEVELS = ("初级", "中级", "高级")
 VISITS = 64
@@ -21,10 +21,6 @@ def fingerprint(board):
     arr = np.array(board, dtype=np.int8).reshape(9, 9)
     return min(view.tobytes().hex() for k in range(4)
                for view in (np.rot90(arr, k), np.fliplr(np.rot90(arr, k))))
-
-
-def wins(state, color):
-    return [p for p in state.empty if line(state.board, p, color)]
 
 
 def material(seed, count, seen):

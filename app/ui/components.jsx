@@ -10,7 +10,8 @@ const tools = [
 const chessTypes = [
   { value: "go19", label: "19 路围棋" },
   { value: "go9", label: "9 路围棋" },
-  { value: "gomoku", label: "五子棋" },
+  { value: "gomoku15", label: "15 路五子棋" },
+  { value: "gomoku", label: "9 路五子棋" },
 ];
 const colors = ["执黑", "执白"].map(value => ({ value, label: value }));
 const templateHost = document.getElementById("component-template");

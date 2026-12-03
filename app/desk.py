@@ -5,6 +5,7 @@ import queue
 import re
 import sys
 import threading
+from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
@@ -15,29 +16,35 @@ import torch
 
 from az import best, load_net, searches
 from coach import lessons
-from engines import CHECKPOINTS, Engines, LEVELS, go_point
+from engines import CHECKPOINTS, LEGACY_OPPONENTS, Engines, LEVELS, go_point
 from evaluation import qualifies
-from rules import GTP_COLUMNS, PASS, RESUME, RULES, area_score, group, label, replay
+from rules import GTP_COLUMNS, PASS, RESUME, area_score, group, label, replay, rules_for
 from setup_katago import NETWORK, ROOT, VERSION
 
 if __name__ == "__main__":
     # WebDesk 按模块名导入 Desk 时复用当前主模块，避免脚本执行产生第二份模块。
     sys.modules.setdefault("desk", sys.modules[__name__])
 
-GAMES = {"围棋": "go", "围棋（9路）": "go", "五子棋": "gomoku"}
+GAMES = {"围棋": ("go", 19), "围棋（9路）": ("go", 9),
+         "五子棋": ("gomoku", 15), "五子棋（9路）": ("gomoku", 9)}
+GAME_LABELS = {mode: name for name, mode in GAMES.items()}
 TRIAL = "实验权重（未定档）"
 HUMAN = "本地双人"
 COLORS = {1: "黑", -1: "白", 0: "和"}
 SAVES = ROOT / "games"
 
 
+def new_record_id():
+    return datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid4().hex[:8]
+
+
 def read_record(path):
     data = json.loads(path.read_text(encoding="utf-8"))
     if not re.fullmatch(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{8}", data["id"]):
         raise ValueError("无法识别棋谱编号")
-    if data["rules"] != RULES[data["game"]]:
-        raise ValueError("棋谱规则不匹配")
     size = data.setdefault("size", 9)  # 早期棋谱两种棋均为 9 路。
+    if data["rules"] != rules_for(data["game"], size):
+        raise ValueError("棋谱规则不匹配")
     replay(data["game"], data["moves"], size)
     for branch in data["branches"]:
         if not 0 <= branch["ply"] <= len(data["moves"]):
@@ -115,7 +122,7 @@ class Desk:
         tk.Label(header, text="棋习", font=("Microsoft YaHei UI", -24, "bold"), bg=dark, fg=white).pack(side="left")
         tk.Label(header, text="对局室", font=small_font, bg=dark, fg="#ccded3").pack(side="left", padx=12)
         ttk.Button(header, text="新开一局", command=self.new_game, style="Accent.TButton").pack(side="right")
-        report = ROOT / "runs/local-4060/training-summary.html"
+        report = ROOT / "runs/gomoku-v2-50-125-200/training-summary.html"
         if report.is_file():
             ttk.Button(header, text="训练报告", command=lambda: os.startfile(report), style="Header.TButton").pack(side="right", padx=6)
         ttk.Button(header, text="打开棋谱", command=self.open_game, style="Header.TButton").pack(side="right")
@@ -297,29 +304,33 @@ class Desk:
         self.update_hint_button()
         self.jobs.put((self.ticket, fn, done))
 
-    def save(self):
-        if self.record and (self.record["moves"] or self.record["branches"]):
+    def save(self, record=None):
+        if record is None:
+            record = self.record
+        if record and (record["moves"] or record["branches"]):
             SAVES.mkdir(exist_ok=True)
-            path = SAVES / (self.record["id"] + ".json")
+            path = SAVES / (record["id"] + ".json")
             tmp = path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self.record, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
             tmp.replace(path)
 
-    def choices(self, game, saved_opponent=None):
+    def opponent_choices(self, game):
         options = ["KataGo"] if game == "go" else []
         if game == "gomoku":
-            if (self.engines.folder / "manifest.json").is_file():
-                options.extend(LEVELS)
             if (self.engines.checkpoints / "manifest.json").is_file():
                 options.extend(CHECKPOINTS)
+            if (self.engines.folder / "manifest.json").is_file():
+                options.extend(LEVELS)
         options.append(HUMAN)
         if game == "gomoku" and self.trial_path.is_file():
             options.append(TRIAL)
-        if saved_opponent and saved_opponent not in options:
-            options.append(saved_opponent)
+        return options
+
+    def choices(self, game, saved_opponent=None):
+        options = self.opponent_choices(game)
         self.opponent_options = options
         self.set_opponent_choices(options)
-        if self.opponent.get() not in options:
+        if self.opponent.get() not in options and self.opponent.get() != saved_opponent:
             self.opponent.set(options[0])
 
     def set_opponent_choices(self, options):
@@ -349,6 +360,10 @@ class Desk:
     def show_info(self, title, message):
         messagebox.showinfo(title, message)
 
+    def confirm_model_upgrade(self, opponent):
+        return messagebox.askyesno("用新版权重续下", f"是否用「{opponent}」续下？\n程序会另存一份棋谱。",
+                                   parent=self.root)
+
     def present_branch(self):
         self.branch_box["values"] = [f"分支 {i+1} · 第 {b['ply']+1} 手" for i,b in enumerate(self.record["branches"])]
         if self.mode == "branch":
@@ -358,25 +373,30 @@ class Desk:
 
     def new_game(self):
         self.save()
-        game = GAMES[self.game_var.get()]
+        game, size = GAMES[self.game_var.get()]
         self.choices(game)
-        self.record = dict(id=datetime.now().strftime("%Y%m%d-%H%M%S-")+uuid4().hex[:8],
-                           game=game, size=19 if self.game_var.get() == "围棋" else 9,
-                           rules=RULES[game], opponent=self.opponent.get(),
+        self.record = dict(id=new_record_id(),
+                           game=game, size=size, rules=rules_for(game, size), opponent=self.opponent.get(),
                            player=1 if self.side.get() == "执黑" else -1, moves=[], branches=[], dead=[],
                            scored=False, model=None)
         self.reset_view()
 
     def reset_view(self):
         self.cancel()
-        self.mode, self.cursor, self.branch = "play", len(self.record["moves"]), None
+        legacy = self.record["game"] == "gomoku" and self.record["opponent"] in LEGACY_OPPONENTS
+        self.mode, self.cursor, self.branch = ("review" if legacy else "play"), len(self.record["moves"]), None
         self.cards, self.card, self.stage = [], None, 0
         self.clear_lessons()
         self.notes.set("")
-        self.show_setup()
+        if legacy:
+            self.show_review()
+        else:
+            self.show_setup()
         self.update_board()
-        if self.record["opponent"] in LEVELS and not (self.engines.folder / "manifest.json").exists():
-            self.status.set("正式三档尚未导入。请选择实验权重试玩，或导入远端通过验收的权重。")
+        if legacy and not self.state.ended:
+            self.status.set("此棋谱使用旧版权重。选择「回到原局」可另存并用新版权重续下。")
+        elif self.record["opponent"] in LEVELS and not (self.engines.folder / "manifest.json").exists():
+            self.status.set("这盘棋使用导入权重。可导入原权重，或用内置三档新开一局。")
         self.maybe_ai()
 
     def import_models(self):
@@ -416,8 +436,13 @@ class Desk:
         self.choices(self.record["game"])
         self.status.set("三档权重已导入，可以开始五子棋陪练。")
 
+    def select_record_file(self, *, parent=None):
+        return filedialog.askopenfilename(title="打开棋谱", initialdir=SAVES,
+                                          filetypes=[("棋习棋谱", "*.json")],
+                                          parent=self.root if parent is None else parent)
+
     def open_game(self):
-        name = filedialog.askopenfilename(initialdir=SAVES, filetypes=[("棋习棋谱", "*.json")])
+        name = self.select_record_file()
         if not name:
             return
         try:
@@ -427,8 +452,7 @@ class Desk:
             return
         self.save()
         self.record = record
-        self.game_var.set(("围棋" if record["size"] == 19 else "围棋（9路）")
-                          if record["game"] == "go" else "五子棋")
+        self.game_var.set(GAME_LABELS[record["game"], record["size"]])
         self.opponent.set(record["opponent"])
         self.choices(record["game"], saved_opponent=record["opponent"])
         self.side.set("执黑" if record["player"] == 1 else "执白")
@@ -445,7 +469,8 @@ class Desk:
         self.state = replay(self.record["game"], moves, self.record["size"])[-1]
         s = self.state
         self.title.set(f"{self.game_var.get()}  /  {sum(p != RESUME for p in moves)} 手")
-        desc = f"{s.size} 路 · 面积计分 · 白贴 7.5 点" if s.game == "go" else "9 × 9 · 自由规则 · 五连及以上获胜"
+        desc = (f"{s.size} 路 · 面积计分 · 白贴 7.5 点" if s.game == "go"
+                else f"{s.size} × {s.size} · 自由规则 · 五连及以上获胜")
         fmt = {"play": "对局", "review": "回放", "branch": "重下分支"}[self.mode]
         self.summary.config(text=fmt + "   ·   " + desc)
         turns = [p for p in moves if p != RESUME]
@@ -503,8 +528,14 @@ class Desk:
             c.create_line(x0, y, end_x, y, fill="#775b39")
             c.create_text(x, y0-step*.54, text=GTP_COLUMNS[i], fill="#61472f", font=axis_font)
             c.create_text(x0-step*.53, y, text=str(self.state.size-i), fill="#61472f", font=axis_font)
-        stars = ((x, y) for x in (3, 9, 15) for y in (3, 9, 15)) if self.state.size == 19 else (
-            (2, 2), (6, 2), (4, 4), (2, 6), (6, 6))
+        if self.state.size == 19:
+            stars = [(x, y) for x in (3, 9, 15) for y in (3, 9, 15)]
+        else:
+            edge = 3 if self.state.size == 15 else 2
+            far = self.state.size - 1 - edge
+            center = self.state.size // 2
+            stars = [(x, y) for x in (edge, far) for y in (edge, far)]
+            stars.append((center, center))
         for col, row in stars:
             x, y = x0+col*step, y0+row*step
             r = max(2, step*.052)
@@ -657,6 +688,25 @@ class Desk:
         self.submit(think, done, "AI 思考中…")
 
     def original(self):
+        record = self.record
+        opponent = LEGACY_OPPONENTS.get(record["opponent"]) if record["game"] == "gomoku" else None
+        if opponent and not replay(record["game"], record["moves"], record["size"])[-1].ended:
+            if opponent not in self.opponent_choices("gomoku"):
+                self.status.set("新版五子棋权重未就绪。")
+                return
+            if not self.confirm_model_upgrade(opponent):
+                return
+            continued = deepcopy(record)
+            continued.update(id=new_record_id(), opponent=opponent, model=None)
+            try:
+                self.save(continued)
+            except OSError as exc:
+                self.show_error("无法另存棋谱", str(exc))
+                return
+            self.record = continued
+            self.opponent.set(opponent)
+            self.choices("gomoku")
+            self.show_setup()
         self.cancel()
         self.mode, self.cursor = "play", len(self.record["moves"])
         self.card, self.stage = None, 0
@@ -713,8 +763,8 @@ class Desk:
             model = None
             if opponent == TRIAL:
                 model = self.trial()
-            elif opponent in CHECKPOINTS:
-                model, _ = self.engines.gomoku("高级实验 · 第100轮")
+            elif opponent in CHECKPOINTS or opponent in LEGACY_OPPONENTS:
+                model, _ = self.engines.gomoku(next(reversed(CHECKPOINTS)))
             return lessons(self.engines, game, moves, player, live, model, lambda: self.ticket != ticket, size=size)
         self.submit(analyze, done, "教练正在分析局面…")
 

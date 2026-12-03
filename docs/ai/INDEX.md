@@ -4,8 +4,15 @@
 | --- | --- |
 | Windows 启动 | `启动棋习.vbs` 和 `备用启动.cmd` 调用 `app/desk.py`，优先打开本地 Edge 应用窗口。Edge 不可用时使用 Tk 桌面。 |
 | 桌面界面 | `app/ui/index.html`、`desk.js` 和 `board.js`。组件源在 `components.jsx`，运行时使用随包分发的 `glisse-controls.js`。主题约定和构建命令见 [界面组件](../ui-components.md)。 |
-| 本机连接 | `app/web_host.py` 负责环回 HTTP、会话鉴权和窗口生命周期，`app/web_desk.py` 将界面操作交给 `Desk`。浏览器请求经队列交到 Tk 主线程，异步引擎结束后同步状态。 |
-| 对局与文件 | `app/desk.py` 管理开局、棋谱保存、复盘分支和权重导入。棋谱位于 `app/games/`，围棋和五子棋局面由 `app/rules.py` 回放。 |
-| 引擎与训练报告 | `app/engines.py` 接 KataGo 和五子棋权重，`app/coach.py` 生成提示。训练报告数据在 `app/runs/local-4060/`。 |
+| 本机连接 | `app/web_host.py` 负责环回 HTTP、会话鉴权和窗口生命周期，`app/web_desk.py` 将界面操作交给 `Desk`。浏览器请求经队列交到 Tk 主线程，异步引擎结束后同步状态。Edge 的「打开棋谱」文件框使用临时置顶父窗口，选择或取消后释放。 |
+| 对局与文件 | `app/desk.py` 管理开局、棋谱保存、复盘分支和权重导入。棋谱位于 `app/games/`，围棋和五子棋局面由 `app/rules.py` 回放。Web 模式 `gomoku` 和 `gomoku15` 分别表示 9 路、15 路，棋谱用 `game=gomoku`、`size` 与对应的 `freestyle-9` 或 `freestyle-15` 区分。旧棋谱缺省尺寸为 9。 |
+| 引擎与训练报告 | `app/engines.py` 接 KataGo 和五子棋权重。内置五子棋三档是第 50、125、200 轮，目录为 `app/models/gomoku-checkpoints/`。`app/coach.py` 生成提示，内置档及旧实验档的棋谱分析用第 200 轮。原版训练数据在 `app/runs/local-4060/`，新版权重的对局记录在 `app/runs/gomoku-v2-50-125-200/`。 |
+| 离线打包 | 运行 `runtime\python.exe -B tools\build_offline_zip.py`，产物为 `dist/棋习-Windows-x64-离线版.zip`。包根包含启动脚本、`app/` 和随包 `runtime/`，按资源清单收录内置权重、CPU 版 KataGo、界面和两代报告。 |
 
 改界面时，第 1 手落子、回放、分支、原局返回以及开局弹窗的选择都应通过本机接口验证。底图缓存在绘制层，棋规由 Python 后端执行。界面资源和模板均可离线加载。
+
+旧第 1、30、100 轮实验档的五子棋棋谱打开后进入复盘。选择「回到原局」时，未结束的棋局可确认另存后用对应的新档继续对弈。新棋谱使用独立编号，重新记录 AI 权重哈希，原文件保留。
+
+两种五子棋尺寸共用 9×9 训练权重。`app/az.py` 的 15 路推理合并九块重叠的 9×9 预测，再搜索全盘并优先处理一步成五和挡五。权重清单的训练棋规仍为 `freestyle-9`，与棋谱的实际棋规分别校验。
+
+验证权重升级和旧棋谱时，可用离线版 Python 运行 `runtime\python.exe -B -m unittest discover -s tests -v`。迁移时用相同的 9×9 搜索、每手 64 次访问，对照第 200 轮与旧第 100 轮。Python `random.Random(1605)` 抽取 40 个四手开局，各换先一次，第 200 轮执黑和执白各得 40 胜。

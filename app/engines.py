@@ -9,7 +9,16 @@ from rules import GTP_COLUMNS, PASS, RESUME, RULES, KOMI, label
 from setup_katago import ASSETS, NETWORK, ROOT
 
 LEVELS = ("初级", "中级", "高级")
-CHECKPOINTS = {f"{level}实验 · 第{r}轮": r for level, r in zip(LEVELS, (1, 30, 100))}
+CHECKPOINTS = {
+    "初级 · 第50轮": 50,
+    "中级 · 第125轮": 125,
+    "高级 · 第200轮": 200,
+}
+LEGACY_OPPONENTS = {
+    "初级实验 · 第1轮": "初级 · 第50轮",
+    "中级实验 · 第30轮": "中级 · 第125轮",
+    "高级实验 · 第100轮": "高级 · 第200轮",
+}
 
 
 def go_point(name, size=19):

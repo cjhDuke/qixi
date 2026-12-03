@@ -20,9 +20,11 @@ from web_desk import WebDesk
 APP_ROOT = Path(__file__).resolve().parent
 UI_ROOT = APP_ROOT / "ui"
 REPORT_ROOT = APP_ROOT / "runs" / "local-4060"
+CHECKPOINT_REPORT_ROOT = APP_ROOT / "runs" / "gomoku-v2-50-125-200"
 STATIC_FILES = {"index.html", "layout.css", "glass.css", "desk.js", "board.js",
                 "glisse-controls.js", "component-template.html"}
 REPORT_FILES = {"metrics.csv", "evaluation-1.html", "evaluation-1.json", "gpu-samples.csv"}
+CHECKPOINT_REPORT_FILES = {"head-to-head-50-125-200.json", "head-to-head-15x15-50-125-200.json"}
 MAX_BODY = 64 * 1024
 POLL_MS = 40
 
@@ -186,6 +188,17 @@ def launch(root) -> bool:
                 mime = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".html": "text/html; charset=utf-8"}.get(file.suffix, "application/octet-stream")
                 try:
                     return self.send(200, file.read_bytes(), mime)
+                except OSError:
+                    return self.send(404, b'{"error":"not_found"}')
+            if path.startswith("/training-report/"):
+                name = unquote(path[len("/training-report/"):])
+                if not name or "/" in name or "\\" in name or name in (".", "..") or name not in CHECKPOINT_REPORT_FILES:
+                    return self.send(404, b'{"error":"not_found"}')
+                file = CHECKPOINT_REPORT_ROOT / name
+                if not _inside_no_symlink(CHECKPOINT_REPORT_ROOT, file):
+                    return self.send(404, b'{"error":"not_found"}')
+                try:
+                    return self.send(200, file.read_bytes(), "application/json; charset=utf-8")
                 except OSError:
                     return self.send(404, b'{"error":"not_found"}')
             if path.startswith("/report-data/"):

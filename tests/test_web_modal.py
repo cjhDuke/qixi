@@ -1,0 +1,86 @@
+"""WebDesk 的原生文件框应使用临时 Tk owner，并在结束后释放。"""
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+PROJECT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT / "app"))
+
+import desk
+import web_desk
+
+
+class _Owner:
+    def __init__(self, root):
+        self.root = root
+        self.calls = []
+
+    def __getattr__(self, name):
+        def call(*args):
+            self.calls.append((name, args))
+        return call
+
+
+class WebModalTests(unittest.TestCase):
+    def setUp(self):
+        self.web = object.__new__(web_desk.WebDesk)
+        self.web.root = object()
+        self.owner = _Owner(self.web.root)
+
+    def test_dialog_uses_mapped_temporary_owner_and_releases_it(self):
+        def open_dialog(**kwargs):
+            self.assertEqual(kwargs["parent"], self.owner)
+            names = [name for name, _ in self.owner.calls]
+            self.assertIn("deiconify", names)
+            self.assertIn(("attributes", ("-topmost", True)), self.owner.calls)
+            self.assertLess(names.index("update_idletasks"), names.index("update"))
+            return "chosen.json"
+
+        with patch.object(web_desk.tk, "Toplevel", return_value=self.owner), \
+             patch.object(desk.filedialog, "askopenfilename", side_effect=open_dialog) as dialog:
+            result = self.web.select_record_file()
+
+        self.assertEqual(result, "chosen.json")
+        dialog.assert_called_once_with(
+            title="打开棋谱", initialdir=desk.SAVES,
+            filetypes=[("棋习棋谱", "*.json")], parent=self.owner)
+        names = [name for name, _ in self.owner.calls]
+        self.assertLess(names.index("update_idletasks"), names.index("update"))
+        self.assertIn(("attributes", ("-topmost", False)), self.owner.calls)
+        self.assertEqual(names[-1], "destroy")
+
+    def test_owner_is_released_when_dialog_raises(self):
+        with patch.object(web_desk.tk, "Toplevel", return_value=self.owner), \
+             patch.object(desk.filedialog, "askopenfilename", side_effect=OSError("dialog failed")):
+            with self.assertRaisesRegex(OSError, "dialog failed"):
+                self.web.select_record_file()
+
+        names = [name for name, _ in self.owner.calls]
+        self.assertIn(("attributes", ("-topmost", False)), self.owner.calls)
+        self.assertEqual(names[-1], "destroy")
+
+    def test_snapshot_keeps_nine_and_fifteen_line_gomoku_api_entries(self):
+        self.web.history = lambda: []
+        self.web.record = {"moves": [], "dead": [], "opponent": "本地双人",
+                           "player": 1, "branches": []}
+        self.web.mode, self.web.cursor, self.web.branch = "play", 0, None
+        self.web.stage, self.web.card, self.web.active, self.web.cards = 0, None, False, []
+        self.web.status = SimpleNamespace(get=lambda: "")
+        self.web.notes = SimpleNamespace(get=lambda: "")
+        self.web.opponent_choices = lambda game: ["本地双人"]
+        for size, api_game in ((9, "gomoku"), (15, "gomoku15")):
+            self.web.state = SimpleNamespace(
+                game="gomoku", size=size, board=[0] * (size * size), mode="play",
+                turn=1, ended=False, passes=0, winning=[])
+            snapshot = self.web.snapshot()
+            self.assertEqual((snapshot["game"], snapshot["size"]), (api_game, size))
+            self.assertEqual(snapshot["opponents"]["gomoku"], ["本地双人"])
+            self.assertEqual(snapshot["opponents"]["gomoku15"], ["本地双人"])
+        self.assertEqual(web_desk._GAME_NAMES["gomoku"], "五子棋（9路）")
+        self.assertEqual(web_desk._GAME_NAMES["gomoku15"], "五子棋")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,12 +1,14 @@
 """9 路自由五子棋的策略价值网络与 PUCT。"""
 import math
 from dataclasses import dataclass, field
+from functools import cached_property
 
 import numpy as np
 import torch
 from torch import nn
+from torch.nn import functional as F
 
-from rules import CELLS, N, RULES
+from rules import CELLS, N, RULES, wins
 
 
 class Residual(nn.Module):
@@ -34,7 +36,6 @@ class Network(nn.Module):
         features = self.body(x)
         return self.policy(features), self.value(features).flatten()
 
-
 def encode(state):
     board = np.asarray(state.board).reshape(N, N)
     return np.stack([board == state.turn, board == -state.turn,
@@ -50,12 +51,36 @@ def load_net(path, device="cpu"):
     return net.to(device).eval(), data["round"]
 
 
+def predict_15(net, planes):
+    """用九个重叠 9×9 窗口评估 15 路盘面并合并全盘策略。"""
+    batch = len(planes)
+    windows = planes.unfold(2, N, 3).unfold(3, N, 3)
+    windows = windows.permute(0, 2, 3, 1, 4, 5).reshape(-1, 3, N, N)
+    logits, values = net(windows)
+    weights = 1 + windows[:, :2].sum((1, 2, 3)).reshape(batch, -1)
+    priors = logits.softmax(dim=1).reshape(batch, -1, CELLS) * weights.unsqueeze(-1)
+    patches = priors.transpose(1, 2)
+    merged = F.fold(patches, (15, 15), N, stride=3)
+    coverage = F.fold(torch.ones_like(patches[:1]), (15, 15), N, stride=3)
+    policy = (merged / coverage).flatten(1).clamp_min(torch.finfo(logits.dtype).tiny).log()
+    value = (values.reshape_as(weights) * weights).sum(1) / weights.sum(1)
+    return policy, value
+
+
 @dataclass
 class Node:
     prior: float = 1.0
     count: int = 0
     total: float = 0.0
-    children: dict = field(default_factory=dict)
+    expansion: tuple | None = field(default=None, repr=False)
+
+    @cached_property
+    def children(self):
+        if self.expansion is None:
+            return {}
+        moves, priors = self.expansion
+        self.expansion = None
+        return {move: Node(float(prior)) for move, prior in zip(moves, priors)}
 
     @property
     def value(self):
@@ -68,18 +93,23 @@ class Node:
 
 
 @torch.inference_mode()
-def searches(net, positions, visits, rng=None):
+def _search_same_size(net, positions, visits, rng=None):
     """同步推进多盘搜索，每次将不同棋局的叶子合成一个设备批次。"""
     if visits < 1 or any(s.ended for s in positions):
         raise ValueError("搜索需要正访问数和未终局的盘面")
     roots = [Node() for _ in positions]
+    if not positions:
+        return roots
+    size = positions[0].size
+    cells = size * size
     device = next(net.parameters()).device
     for step in range(visits + 1):
         pending = []
         paths = []
         for state, root in zip(positions, roots):
             node, path = root, [root]
-            while node.children:
+            # 未访问节点尚未展开；先检查 count，避免 cached_property 缓存空 children。
+            while node.count and node.children:
                 move, node = node.select()
                 state = state.play(move)
                 path.append(node)
@@ -88,22 +118,48 @@ def searches(net, positions, visits, rng=None):
             else:
                 pending.append((state, node, path))
         if pending:
-            inputs = np.stack([encode(state) for state, _, _ in pending])
-            logits, values = net(torch.from_numpy(inputs).to(device))
+            boards = np.asarray([s.board for s, _, _ in pending], dtype=np.int8)
+            turns = np.asarray([s.turn for s, _, _ in pending], dtype=np.int8)[:, None]
+            inputs = np.empty((len(pending), 3, cells), dtype=np.float32)
+            inputs[:, 0] = boards == turns
+            inputs[:, 1] = boards == -turns
+            inputs[:, 2] = turns == 1
+            planes = torch.from_numpy(inputs.reshape(-1, 3, size, size)).to(device)
+            logits, values = predict_15(net, planes) if size == 15 else net(planes)
             for (state, node, path), scores, value in zip(pending, logits.cpu().numpy(), values.cpu().tolist()):
                 valid = state.empty
+                if size == 15:
+                    if len(valid) == cells:
+                        valid = [cells // 2]
+                    elif len(valid) <= cells - 7:
+                        valid = wins(state, state.turn) or wins(state, -state.turn) or valid
                 scores = scores[valid]
                 probs = np.exp(scores - scores.max())
                 probs /= probs.sum()
                 if step == 0 and rng is not None:
                     probs = 0.75 * probs + 0.25 * rng.dirichlet(np.full(len(valid), 0.3))
-                node.children = {p: Node(float(prob)) for p, prob in zip(valid, probs)}
+                node.expansion = (valid, probs)
                 paths.append((path, value))
         for path, value in paths:
             for node in reversed(path):
                 node.count += 1
                 node.total += value
                 value = -value
+    return roots
+
+
+def searches(net, positions, visits, rng=None):
+    """搜索一批同尺寸或混合尺寸的未终局盘面，返回次序与输入一致。"""
+    if visits < 1 or any(s.ended for s in positions):
+        raise ValueError("搜索需要正访问数和未终局的盘面")
+    roots = [None] * len(positions)
+    groups = {}
+    for index, state in enumerate(positions):
+        groups.setdefault(state.size, []).append((index, state))
+    for items in groups.values():
+        result = _search_same_size(net, [state for _, state in items], visits, rng)
+        for (index, _), root in zip(items, result):
+            roots[index] = root
     return roots
 
 

@@ -1,10 +1,12 @@
 """无原生控件的 Web 状态适配器；规则、引擎和存档由 Desk 复用。"""
 import threading
+import tkinter as tk
 
-from desk import Desk, HUMAN, PASS, RESUME, TRIAL, label, replay
+from desk import Desk, GAMES, PASS, RESUME, label, replay
 
 
-_GAME_NAMES = {"go19": "围棋", "go9": "围棋（9路）", "gomoku": "五子棋"}
+_GAME_NAMES = {"go19": "围棋", "go9": "围棋（9路）",
+               "gomoku": "五子棋（9路）", "gomoku15": "五子棋"}
 
 
 class WebDesk(Desk):
@@ -19,6 +21,23 @@ class WebDesk(Desk):
 
     def layout(self):
         pass
+
+    def select_record_file(self):
+        owner = tk.Toplevel(self.root)
+        try:
+            owner.overrideredirect(True)
+            owner.geometry("1x1+0+0")
+            owner.attributes("-alpha", 0.0)
+            owner.attributes("-topmost", True)
+            owner.deiconify()
+            owner.update_idletasks()
+            owner.update()
+            return super().select_record_file(parent=owner)
+        finally:
+            try:
+                owner.attributes("-topmost", False)
+            finally:
+                owner.destroy()
 
     def set_opponent_choices(self, options):
         self.opponent_options = list(options)
@@ -100,8 +119,8 @@ class WebDesk(Desk):
                     or type(side) is not str or side not in ("执黑", "执白")
                     or type(opponent) is not str):
                 raise ValueError("棋种或执子字段无效")
-            canonical = {"go19": "go", "go9": "go", "gomoku": "gomoku"}[game]
-            available = self.choices_for(canonical, include_saved=False)
+            canonical = GAMES[_GAME_NAMES[game]][0]
+            available = self.opponent_choices(canonical)
             if opponent not in available:
                 raise ValueError("陪练对手无效或模型不可用")
             self.game_var.set(_GAME_NAMES[game])
@@ -160,24 +179,6 @@ class WebDesk(Desk):
             raise ValueError("未知动作")
         self._sync()
 
-    def choices_for(self, game, include_saved=True):
-        # choices() also normalizes the current selection and drives the Tk widget,
-        # so derive a candidate list from the same source without fake controls.
-        from engines import CHECKPOINTS, LEVELS
-        options = ["KataGo"] if game == "go" else []
-        if game == "gomoku":
-            if (self.engines.folder / "manifest.json").is_file():
-                options.extend(LEVELS)
-            if (self.engines.checkpoints / "manifest.json").is_file():
-                options.extend(CHECKPOINTS)
-        options.append(HUMAN)
-        if game == "gomoku" and self.trial_path.is_file():
-            options.append(TRIAL)
-        if (include_saved and self.record and self.record["game"] == game
-                and self.record["opponent"] not in options):
-            options.append(self.record["opponent"])
-        return options
-
     def enter_review(self):
         self.show_review()
         self.mode, self.cursor = "review", len(self.record["moves"])
@@ -211,7 +212,10 @@ class WebDesk(Desk):
         scoring = s.game == "go" and s.passes == 2 and self.mode == "play"
         step = self.stage if self.card else 0
         hint_disabled = self.active or step == 3 or (step == 0 and s.ended)
-        game = "gomoku" if s.game == "gomoku" else ("go19" if s.size == 19 else "go9")
+        game = next(api_name for api_name, name in _GAME_NAMES.items()
+                    if GAMES[name] == (s.game, s.size))
+        go_opponents = self.opponent_choices("go")
+        gomoku_opponents = self.opponent_choices("gomoku")
         marks = set(s.winning)
         if self.card and self.stage >= 2:
             marks.update(self.card.region)
@@ -222,7 +226,8 @@ class WebDesk(Desk):
             "status": self.status.get(), "notes": self.notes.get(), "marks": sorted(marks),
             "dead": list(self.record["dead"] if scoring else []),
             "opponent": self.record["opponent"], "side": "执黑" if self.record["player"] == 1 else "执白",
-            "opponents": {"go19": self.choices_for("go"), "go9": self.choices_for("go"), "gomoku": self.choices_for("gomoku")},
+            "opponents": {"go19": go_opponents, "go9": go_opponents,
+                          "gomoku": gomoku_opponents, "gomoku15": gomoku_opponents},
             "canPrevious": (self.cursor > 0 if self.mode != "branch" else self.record["branches"][self.branch]["ply"] > 0),
             "canNext": (self.cursor < len(self.record["moves"]) if self.mode != "branch"
                         else self.record["branches"][self.branch]["ply"] < len(self.record["moves"])),

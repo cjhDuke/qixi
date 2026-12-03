@@ -1,0 +1,98 @@
+"""15 路棋规和 CPU 策略搜索回归。"""
+import sys
+import unittest
+from pathlib import Path
+
+import torch
+
+PROJECT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT / "app"))
+
+from az import Network, best, searches
+from evaluation import wins as evaluation_wins
+from rules import Position, RULES, line, replay, rules_for, wins
+
+
+def place_stones(size, groups, turn):
+    board = [0] * (size * size)
+    for color, points in groups.items():
+        for point in points:
+            board[point] = color
+    return Position("gomoku", tuple(board), turn,
+                    history=frozenset({tuple(board)}))
+
+
+class Gomoku15Tests(unittest.TestCase):
+    def test_rules_are_size_specific_and_nine_route_stays_unchanged(self):
+        self.assertIs(evaluation_wins, wins)
+        self.assertEqual(rules_for("gomoku", 15), "freestyle-15")
+        self.assertEqual(rules_for("gomoku", 9), RULES["gomoku"])
+        self.assertEqual(replay("gomoku", [112], 15)[-1].board[112], 1)
+        self.assertEqual(replay("gomoku", [40], 9)[-1].size, 9)
+        self.assertEqual(replay("go", [], 9)[-1].size, 9)
+        self.assertEqual(replay("go", [], 19)[-1].size, 19)
+
+    def test_five_in_all_four_directions_including_edges_and_corners(self):
+        cases = [
+            (1, 0, 0),             # 横向贴上边和左角
+            (0, 1, 10),            # 纵向贴左边
+            (1, 1, 0),             # 主对角线从左上角开始
+            (1, -1, 4 * 15),       # 副对角线触及右上角
+        ]
+        for dx, dy, start in cases:
+            with self.subTest(direction=(dx, dy), start=start):
+                ps = [start + i * (dy * 15 + dx) for i in range(5)]
+                state = place_stones(15, {1: ps[:-1]}, 1).play(ps[-1])
+                self.assertEqual(state.result, 1)
+                self.assertEqual(set(state.winning), set(ps))
+
+    def test_overline_wins_and_full_board_draw(self):
+        ps = [5 * 15 + x for x in range(2, 8)]
+        state = place_stones(15, {1: ps[:-1]}, 1).play(ps[-1])
+        self.assertEqual(state.result, 1)
+        board = [1 if (i * 17 + i // 15 * 11) % 2 else -1 for i in range(225)]
+        board[-1] = 0
+        board = tuple(board)
+        draw = Position("gomoku", board, 1, history=frozenset({board}))
+        drawn = draw.play(224)
+        self.assertEqual(drawn.result, 0)
+        self.assertTrue(drawn.ended)
+
+    def test_all_immediate_winning_points_and_unique_defense(self):
+        four = [7 * 15 + x for x in (3, 4, 5, 6)]
+        state = place_stones(15, {1: four, -1: [20, 22, 24, 26]}, 1)
+        self.assertEqual(set(wins(state, 1)), {7 * 15 + 2, 7 * 15 + 7})
+        threat = place_stones(15, {1: [7 * 15 + x for x in (4, 5, 6, 7)]}, -1)
+        self.assertEqual(wins(threat, -1), [])
+        self.assertEqual(set(wins(threat, 1)), {7 * 15 + 3, 7 * 15 + 8})
+
+    def test_cpu_search_is_legal_on_15_and_9_and_keeps_checkpoint_shape(self):
+        torch.set_num_threads(1)
+        net = Network(width=8, blocks=1).eval()
+        for size, moves in ((15, [112, 111, 97]), (9, [40, 39, 31])):
+            state = replay("gomoku", moves, size)[-1]
+            root = searches(net, [state], 2)[0]
+            move = best(root)
+            self.assertIn(move, state.empty)
+            self.assertEqual(root.count, 3)
+        self.assertEqual(net.policy[-1].weight.shape, (81, 162))
+
+    def test_search_restricts_15_candidates_to_immediate_win_or_block(self):
+        own = [7 * 15 + x for x in (4, 5, 6, 7)]
+        state = place_stones(15, {1: own, -1: [20, 22, 24]}, -1)
+        torch.set_num_threads(1)
+        root = searches(Network(width=8, blocks=1).eval(), [state], 1)[0]
+        self.assertIn(best(root), {7 * 15 + 3, 7 * 15 + 8})
+
+    def test_search_accepts_mixed_9_and_15_positions_in_one_cpu_batch(self):
+        torch.set_num_threads(1)
+        net = Network(width=8, blocks=1).eval()
+        states = [replay("gomoku", [112], 15)[-1], replay("gomoku", [40], 9)[-1]]
+        roots = searches(net, states, 1)
+        self.assertEqual(len(roots), 2)
+        for state, root in zip(states, roots):
+            self.assertIn(best(root), state.empty)
+
+
+if __name__ == "__main__":
+    unittest.main()

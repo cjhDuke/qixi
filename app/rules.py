@@ -3,6 +3,8 @@ from dataclasses import dataclass, field
 from functools import cache, cached_property
 from math import isqrt
 
+import numpy as np
+
 N = 9
 CELLS = N * N
 PASS = -1
@@ -27,18 +29,39 @@ def label(point, size=N):
     return GTP_COLUMNS[point % size] + str(size - point // size)
 
 
+def rules_for(game, size):
+    return f"freestyle-{size}" if game == "gomoku" else RULES[game]
+
+
 def line(board, point, color):
+    size = isqrt(len(board))
     for dx, dy in DIRECTIONS:
         points = [point]
         for sign in (-1, 1):
-            x, y = point % N + sign * dx, point // N + sign * dy
-            while 0 <= x < N and 0 <= y < N and board[y * N + x] == color:
-                points.append(y * N + x)
+            x, y = point % size + sign * dx, point // size + sign * dy
+            while 0 <= x < size and 0 <= y < size and board[y * size + x] == color:
+                points.append(y * size + x)
                 x += sign * dx
                 y += sign * dy
         if len(points) >= 5:
             return tuple(points)
     return ()
+
+
+@cache
+def five_windows(size):
+    return np.array([[(y+i*dy)*size+x+i*dx for i in range(5)]
+                     for dx, dy in DIRECTIONS for y in range(size) for x in range(size)
+                     if 0 <= x+4*dx < size and 0 <= y+4*dy < size])
+
+
+def wins(state, color):
+    if state.size == 15:
+        indices = five_windows(state.size)
+        lines = np.asarray(state.board, dtype=np.int8)[indices]
+        four = lines.sum(axis=1, dtype=np.int8) == 4 * color
+        return np.unique(indices[four][lines[four] == 0]).tolist()
+    return [p for p in state.empty if line(state.board, p, color)]
 
 
 def group(board, point):
@@ -116,7 +139,7 @@ def replay(game, moves, size=None):
         raise ValueError("未知棋种")
     if size is None:
         size = 19 if game == "go" else N
-    if type(size) is not int or size not in ((9, 19) if game == "go" else (9,)):
+    if type(size) is not int or size not in ((9, 19) if game == "go" else (9, 15)):
         raise ValueError("不支持该棋种的棋盘尺寸")
     board = (0,) * (size * size)
     states = [Position(game, board, history=frozenset({board}))]

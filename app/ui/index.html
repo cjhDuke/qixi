@@ -98,8 +98,23 @@
 <section id="report-view" class="view report-view" hidden>
   <div class="report-shell">
     <header class="report-heading">
-      <div><h1 class="report-title">训练报告</h1><p class="report-subtitle">9×9 自由五子棋　/　本地训练</p></div>
+      <div><h1 class="report-title">训练报告</h1><p class="report-subtitle">三档权重 · 两种棋盘尺寸 · 交叉对局实测</p></div>
     </header>
+    <section class="report-panel v2-report" aria-labelledby="v2-title">
+      <div class="report-panel-head"><div><h2 id="v2-title" class="report-panel-title">新版权重 · 三档交叉对局</h2><p class="report-panel-note">第 50、125、200 轮；每组 40 个四手开局，双方各先一次，共 80 盘</p></div></div>
+      <p class="report-footnote"><strong>评测设置</strong>　训练棋规 freestyle-9（9×9）；64 visits。15 路为窗口推理：九个重叠 9×9 窗口汇总后做全盘搜索，并优先处理一步成五与防守。15 路评测开局由 9 路坐标平移映射。</p>
+      <div class="report-size-block"><h3>9×9 棋盘</h3><div class="report-table-wrap"><table class="report-table"><thead><tr><th>先列档位</th><th>后列档位</th><th>总战绩</th><th>先列执黑得分率</th><th>先列执白得分率</th><th>总得分率</th></tr></thead><tbody>
+        <tr><td>125</td><td>50</td><td>78 胜 · 2 和 · 0 负</td><td>97.50%</td><td>100%</td><td><strong>98.75%</strong></td></tr>
+        <tr><td>200</td><td>50</td><td>79 胜 · 0 和 · 1 负</td><td>100%</td><td>97.50%</td><td><strong>98.75%</strong></td></tr>
+        <tr><td>200</td><td>125</td><td>40 胜 · 26 和 · 14 负</td><td>71.25%</td><td>61.25%</td><td><strong>66.25%</strong></td></tr>
+      </tbody></table></div><p class="report-footnote">胜和负均以先列轮次档位视角统计；每色 40 盘。总得分率 =（胜 + 和 × 0.5）/ 80。</p><a class="v2-data-link" href="/training-report/head-to-head-50-125-200.json">查看 9×9 原始对局 JSON</a></div>
+      <div class="report-size-block"><h3>15 路棋盘（窗口推理）</h3><div class="report-table-wrap"><table class="report-table"><thead><tr><th>先列档位</th><th>后列档位</th><th>总战绩</th><th>先列执黑得分率</th><th>先列执白得分率</th><th>总得分率</th></tr></thead><tbody>
+        <tr><td>125</td><td>50</td><td>79 胜 · 0 和 · 1 负</td><td>100%</td><td>97.50%</td><td><strong>98.75%</strong></td></tr>
+        <tr><td>200</td><td>50</td><td>80 胜 · 0 和 · 0 负</td><td>100%</td><td>100%</td><td><strong>100%</strong></td></tr>
+        <tr><td>200</td><td>125</td><td>50 胜 · 0 和 · 30 负</td><td>65%</td><td>60%</td><td><strong>62.50%</strong></td></tr>
+      </tbody></table></div><p class="report-footnote">先列档位执黑、执白各 40 盘。窗口推理适配 15 路棋盘，不代表在 15×15 上训练。</p><a class="v2-data-link" href="/training-report/head-to-head-15x15-50-125-200.json">查看 15 路原始对局 JSON</a></div>
+    </section>
+    <div class="report-panel legacy-report" id="legacy-report"><div class="report-panel-head"><div><h2 class="report-panel-title">旧版训练档案 · 第 1 / 30 / 100 轮</h2><p class="report-panel-note">旧实验档独立记录；下方曲线和战术评测仅对应旧训练，不代表新版 50 / 125 / 200 轮权重。</p></div></div></div>
     <div class="report-meta" aria-label="训练概要">
       <div class="report-glass-host" id="glass-report-meta-surface" aria-hidden="true"></div>
       <div class="report-meta-item"><strong>100</strong>训练轮次</div><div class="report-meta-item"><strong>1,600</strong>自我对弈</div><div class="report-meta-item"><strong>39,780</strong>训练局面</div><div class="report-meta-item"><strong>22 分钟</strong>训练用时</div><div class="report-meta-item"><strong>RTX 4060</strong>Laptop</div>

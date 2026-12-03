@@ -1,24 +1,23 @@
 {
   "rules": "freestyle-9",
-  "run_id": "c1746e722dc3497bb350628ec64b012d",
+  "run_id": "4b44cdd067af444995931ec7ec0d3e32",
   "visits": 64,
-  "status": "experimental",
-  "evaluation": "runs/local-4060/evaluation-1.json",
+  "evaluation": "runs/gomoku-v2-50-125-200/head-to-head-50-125-200.json",
   "levels": {
-    "初级实验 · 第1轮": {
-      "file": "round-00001.pt",
-      "round": 1,
-      "sha256": "333f6617e5d568c3fe848fb8f3f07ec0987eb8486de66548b4aaa23f6d72a7b4"
+    "初级 · 第50轮": {
+      "file": "round-00050.pt",
+      "round": 50,
+      "sha256": "662cc3a62b5943d8f2e0d0fbc7d7b8f7eba392087fb94d9fd4c07157e8cc030c"
     },
-    "中级实验 · 第30轮": {
-      "file": "round-00030.pt",
-      "round": 30,
-      "sha256": "ba6bc03299ce81537373fbd7a5c996cb45e544df383e800355e8652b0d9c28f5"
+    "中级 · 第125轮": {
+      "file": "round-00125.pt",
+      "round": 125,
+      "sha256": "280fc46761eed1a992103fc837d1d9af25501c4c3aece876f2af503fc9556af9"
     },
-    "高级实验 · 第100轮": {
-      "file": "round-00100.pt",
-      "round": 100,
-      "sha256": "49cacc8ccc225094bec4eb2b30100c869c61a87dd7bf5568682233ce6728150f"
+    "高级 · 第200轮": {
+      "file": "round-00200.pt",
+      "round": 200,
+      "sha256": "6e0670db8fe68e7e26f70f2fd83585b0d5ed26811f458dde01d25c403c12461d"
     }
   }
 }

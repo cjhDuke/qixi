@@ -3,12 +3,13 @@
 const byId = id => document.getElementById(id);
 const session = document.querySelector('meta[name="qixi-session"]')?.content;
 const boardView = window.createQixiBoard(byId("board"), point => runAction("place", { point }));
-const gameNames = { go19: "围棋", go9: "围棋", gomoku: "五子棋" };
-const gameLabels = { go19: "19 路围棋", go9: "9 路围棋", gomoku: "五子棋" };
+const gameNames = { go19: "围棋", go9: "围棋", gomoku: "9 路五子棋", gomoku15: "15 路五子棋" };
+const gameLabels = { go19: "19 路围棋", go9: "9 路围棋", gomoku: "9 路五子棋", gomoku15: "15 路五子棋" };
 const gameRules = {
   go19: "面积计分 · 白贴 7.5 点",
   go9: "面积计分 · 白贴 7.5 点",
   gomoku: "9 × 9 自由规则 · 五连及以上获胜",
+  gomoku15: "15 × 15 自由规则 · 五连及以上获胜",
 };
 
 let state;
