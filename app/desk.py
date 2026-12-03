@@ -3,6 +3,7 @@ import json
 import os
 import queue
 import re
+import sys
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -18,6 +19,10 @@ from engines import CHECKPOINTS, Engines, LEVELS, go_point
 from evaluation import qualifies
 from rules import GTP_COLUMNS, PASS, RESUME, RULES, area_score, group, label, replay
 from setup_katago import NETWORK, ROOT, VERSION
+
+if __name__ == "__main__":
+    # WebDesk 按模块名导入 Desk 时复用当前主模块，避免脚本执行产生第二份模块。
+    sys.modules.setdefault("desk", sys.modules[__name__])
 
 GAMES = {"围棋": "go", "围棋（9路）": "go", "五子棋": "gomoku"}
 TRIAL = "实验权重（未定档）"
@@ -64,6 +69,7 @@ class Desk:
         self.title = tk.StringVar()
         self.notes = tk.StringVar()
         self.branch_name = tk.StringVar()
+        self.opponent_options = []
         self.record = None
         self.fit_job = None
         self.layout()
@@ -237,6 +243,9 @@ class Desk:
         self.tabs.configure(height=page.winfo_reqheight())
 
     def display_notes(self, *_):
+        if not hasattr(self, "note_box"):
+            self.update_hint_button()
+            return
         self.note_box.configure(state="normal")
         self.note_box.delete("1.0", "end")
         self.note_box.insert("1.0", self.notes.get() or "落子前可向教练获取提示。")
@@ -308,9 +317,44 @@ class Desk:
             options.append(TRIAL)
         if saved_opponent and saved_opponent not in options:
             options.append(saved_opponent)
-        self.opp_box["values"] = options
+        self.opponent_options = options
+        self.set_opponent_choices(options)
         if self.opponent.get() not in options:
             self.opponent.set(options[0])
+
+    def set_opponent_choices(self, options):
+        self.opp_box["values"] = options
+
+    def show_setup(self):
+        self.tabs.select(self.setup_tab)
+
+    def show_review(self):
+        self.tabs.select(self.review_tab)
+
+    def clear_lessons(self):
+        self.quiz.delete(0, "end")
+
+    def present_lessons(self):
+        self.quiz.delete(0, "end")
+        for card in self.cards:
+            self.quiz.insert("end", f"第 {card.ply+1} 手 · {label(self.record['moves'][card.ply], self.state.size)}")
+
+    def present_selected_lesson(self, index):
+        self.quiz.selection_clear(0, "end")
+        self.quiz.selection_set(index)
+
+    def show_error(self, title, message):
+        messagebox.showerror(title, message)
+
+    def show_info(self, title, message):
+        messagebox.showinfo(title, message)
+
+    def present_branch(self):
+        self.branch_box["values"] = [f"分支 {i+1} · 第 {b['ply']+1} 手" for i,b in enumerate(self.record["branches"])]
+        if self.mode == "branch":
+            self.branch_box.current(self.branch)
+        else:
+            self.branch_name.set("已保存的重下分支")
 
     def new_game(self):
         self.save()
@@ -327,9 +371,9 @@ class Desk:
         self.cancel()
         self.mode, self.cursor, self.branch = "play", len(self.record["moves"]), None
         self.cards, self.card, self.stage = [], None, 0
-        self.quiz.delete(0, "end")
+        self.clear_lessons()
         self.notes.set("")
-        self.tabs.select(self.setup_tab)
+        self.show_setup()
         self.update_board()
         if self.record["opponent"] in LEVELS and not (self.engines.folder / "manifest.json").exists():
             self.status.set("正式三档尚未导入。请选择实验权重试玩，或导入远端通过验收的权重。")
@@ -353,7 +397,7 @@ class Desk:
                 if report["hashes"][str(record["round"])] != record["sha256"]:
                     raise ValueError("权重与所附验收报告不匹配")
         except (OSError, KeyError, RuntimeError, ValueError) as error:
-            messagebox.showerror("权重导入失败", str(error))
+            self.show_error("权重导入失败", str(error))
             return
         # 复制已校验的完整包，下一次启动仍可离线使用。
         import shutil
@@ -361,7 +405,7 @@ class Desk:
         target = ROOT / "models/gomoku"
         if Path(folder).resolve() != target.resolve():
             if target.exists():
-                messagebox.showinfo("已有三档", "当前已有正式权重包，请先保留原包并将新包放到 models/gomoku。")
+                self.show_info("已有三档", "当前已有正式权重包，请先保留原包并将新包放到 models/gomoku。")
                 return
             with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
                 bundle = Path(tmp) / "gomoku"
@@ -379,7 +423,7 @@ class Desk:
         try:
             record = read_record(Path(name))
         except (OSError, ValueError, KeyError, TypeError) as exc:
-            messagebox.showerror("无法打开棋谱", str(exc))
+            self.show_error("无法打开棋谱", str(exc))
             return
         self.save()
         self.record = record
@@ -418,11 +462,7 @@ class Desk:
         for button, enabled in [(self.pass_btn, s.game == "go" and not s.ended and self.mode != "review"),
                                 (self.score_btn, scoring and not self.record["scored"]), (self.resume_btn, scoring)]:
             button.state(["!disabled" if enabled else "disabled"])
-        self.branch_box["values"] = [f"分支 {i+1} · 第 {b['ply']+1} 手" for i,b in enumerate(self.record["branches"])]
-        if self.mode == "branch":
-            self.branch_box.current(self.branch)
-        else:
-            self.branch_name.set("已保存的重下分支")
+        self.present_branch()
         if s.result is not None:
             self.status.set("和棋" if s.result == 0 else COLORS[s.result] + "方连五获胜")
         elif scoring:
@@ -681,17 +721,16 @@ class Desk:
     def review(self):
         if not self.record["moves"]:
             return
-        self.tabs.select(self.review_tab)
+        self.show_review()
         self.mode, self.cursor = "review", len(self.record["moves"])
+        self.card, self.stage = None, 0
+        self.notes.set("")
         self.update_board()
         def done(cards):
             self.cards = cards
-            self.quiz.delete(0, "end")
-            for card in cards:
-                self.quiz.insert("end", f"第 {card.ply+1} 手 · {label(self.record['moves'][card.ply], self.state.size)}")
+            self.present_lessons()
             if cards:
-                self.quiz.selection_set(0)
-                self.pick_lesson()
+                self.select_lesson(0)
             else:
                 self.status.set("本局没有筛出符合当前标准的失误。")
         self.get_lessons(False, done)
@@ -699,8 +738,12 @@ class Desk:
     def pick_lesson(self, event=None):
         if not self.quiz.curselection():
             return
+        self.select_lesson(self.quiz.curselection()[0])
+
+    def select_lesson(self, index):
         self.cancel()
-        self.card = self.cards[self.quiz.curselection()[0]]
+        self.present_selected_lesson(index)
+        self.card = self.cards[index]
         self.stage, self.mode, self.cursor = 1, "review", self.card.ply
         self.notes.set(self.card.hint)
         self.update_board()
@@ -740,5 +783,11 @@ class Desk:
 if __name__ == "__main__":
     torch.set_num_threads(1)
     window = tk.Tk()
-    Desk(window)
+    try:
+        from web_host import launch
+        launched = launch(window)
+    except Exception:
+        launched = False
+    if not launched:
+        Desk(window)
     window.mainloop()

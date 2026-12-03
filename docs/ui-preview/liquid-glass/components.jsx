@@ -1,0 +1,158 @@
+import React from "react";
+import { createRoot } from "react-dom/client";
+import { createPortal } from "react-dom";
+import { Button, Combobox, Dialog, Modal, SegmentedControl, Toolbar } from "glisse";
+
+const tools = [
+  { value: "play", label: "教练提示" },
+  { value: "review", label: "棋谱复盘" },
+];
+const chessTypes = [
+  { value: "go19", label: "19 路围棋" },
+  { value: "go9", label: "9 路围棋" },
+  { value: "gomoku", label: "五子棋" },
+];
+const colors = ["执黑", "执白"].map(value => ({ value, label: value }));
+const root = createRoot(document.getElementById("glisse-root"));
+
+
+function portal(id, children) {
+  return createPortal(children, document.getElementById(id), id);
+}
+
+function Icon({ name }) {
+  return (
+    <svg aria-hidden="true" className="icon">
+      <use href={"#i-" + name} />
+    </svg>
+  );
+}
+
+function SetupChoice({ id, label, items, value, onValueChange, wide = false }) {
+  const labelId = id + "-label";
+  const selected = items.find(item => item.value === value);
+  function openWithKeyboard(event) {
+    if ((event.key !== "Enter" && event.key !== " ") ||
+        event.currentTarget.getAttribute("aria-expanded") === "true") return;
+    event.preventDefault();
+    event.currentTarget.click();
+  }
+
+  return (
+    <div className={wide ? "setup-field setup-wide" : "setup-field"}>
+      <label id={labelId} htmlFor={id}>{label}</label>
+      <Combobox
+        id={id}
+        className="setup-dropdown"
+        aria-labelledby={labelId}
+        aria-autocomplete="none"
+        items={items}
+        value={value}
+        inputValue={selected?.label || ""}
+        readOnly
+        inputMode="none"
+        onKeyDown={openWithKeyboard}
+        onValueChange={next => { if (next !== null) onValueChange(next); }}
+      />
+    </div>
+  );
+}
+
+function Setup({ draft, actions }) {
+  return (
+    <Modal
+      id="glass-setup-dialog"
+      className="glass-setup-dialog"
+      open={Boolean(draft)}
+      onOpenChange={open => { if (!open) actions.closeSetup(); }}
+      title={<span className="glass-setup-heading">新开一局</span>}
+      closeButton={false}
+      size="lg"
+      footer={
+        <>
+          <Button onClick={actions.closeSetup}>取消</Button>
+          <Button variant="filled" onClick={actions.startGame}>开始对局</Button>
+        </>
+      }
+    >
+      {draft && (
+        <div className="glass-setup-fields">
+          <SetupChoice id="glass-game" label="棋种" items={chessTypes} value={draft.type}
+            onValueChange={actions.changeType} />
+          <SetupChoice id="glass-side" label="执子" items={colors} value={draft.side}
+            onValueChange={side => actions.changeSetting({ side })} />
+          <p className="setup-rules">{actions.rules(draft.type)}</p>
+          <SetupChoice id="glass-opponent" label="陪练对手" wide value={draft.opponent}
+            items={actions.opponents(draft.type).map(value => ({ value, label: value }))}
+            onValueChange={opponent => actions.changeSetting({ opponent })} />
+          <details className="setup-advanced setup-wide">
+            <summary className="glass-control">权重管理</summary>
+            <Button size="md" onClick={actions.importModels}>导入三档权重</Button>
+          </details>
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+function Notice({ notice, actions }) {
+  return (
+    <Dialog
+      id="glass-notice"
+      open={Boolean(notice)}
+      onOpenChange={open => { if (!open) actions.closeNotice(); }}
+      title={notice?.title}
+      description={notice?.text}
+      actions={
+        <>
+          <Button onClick={actions.closeNotice}>返回预览</Button>
+          {notice?.canLoadSample && <Button variant="filled" onClick={actions.loadSample}>载入示例棋局</Button>}
+        </>
+      }
+    />
+  );
+}
+
+function PreviewGlass({ view, actions }) {
+  const reviewing = view.route === "review";
+  return (
+    <>
+      {portal("glass-nav",
+        <Toolbar aria-label="主导航" items={[[
+          { label: "对局室", pressed: view.route !== "report", onSelect: actions.play },
+          { label: "训练报告", pressed: view.route === "report", onSelect: actions.report },
+        ]]} />
+      )}
+      {portal("glass-main-actions",
+        <>
+          <Button size="lg" icon={<Icon name="folder" />} onClick={actions.openRecord}>打开棋谱</Button>
+          <Button size="lg" variant="filled" icon={<Icon name="plus" />} onClick={actions.openSetup}>新开一局</Button>
+        </>
+      )}
+      {portal("glass-side-tabs",
+        <SegmentedControl aria-label="对局工具" size="lg" items={tools} value={reviewing ? "review" : "play"}
+          onValueChange={value => value === "review" ? actions.review() : actions.play()} />
+      )}
+      {portal("glass-previous",
+        <Button size="md" disabled={!view.canPrevious} onClick={actions.previous}>上一手</Button>
+      )}
+      {portal("glass-next",
+        <Button size="md" disabled={!view.canNext} onClick={actions.next}>下一手</Button>
+      )}
+      {portal("glass-hint",
+        <Button size="md" disabled={view.hintDisabled} onClick={actions.hint}>{view.hintLabel}</Button>
+      )}
+      {portal("glass-review-actions",
+        <Toolbar aria-label="复盘操作" items={[[
+          { label: "从此处重下", onSelect: actions.restart },
+          { label: "对照实战", onSelect: actions.compare },
+          { label: "回到原局", onSelect: actions.play },
+        ]]} />
+      )}
+      <Setup draft={view.draft} actions={actions} />
+      <Notice notice={view.notice} actions={actions} />
+    </>
+  );
+}
+
+window.renderQixiGlass = (view, actions) => root.render(<PreviewGlass view={view} actions={actions} />);

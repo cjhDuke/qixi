@@ -1,0 +1,287 @@
+"use strict";
+
+const byId = id => document.getElementById(id);
+const session = document.querySelector('meta[name="qixi-session"]')?.content;
+const boardView = window.createQixiBoard(byId("board"), point => runAction("place", { point }));
+const gameNames = { go19: "围棋", go9: "围棋", gomoku: "五子棋" };
+const gameLabels = { go19: "19 路围棋", go9: "9 路围棋", gomoku: "五子棋" };
+const gameRules = {
+  go19: "面积计分 · 白贴 7.5 点",
+  go9: "面积计分 · 白贴 7.5 点",
+  gomoku: "9 × 9 自由规则 · 五连及以上获胜",
+};
+
+let state;
+let stateText;
+let draft;
+let notice;
+let reportVisible = false;
+let pending = false;
+let requestVersion = 0;
+let connectionLost = false;
+
+function updateText(element, value) {
+  const text = String(value ?? "");
+  if (element.textContent !== text) element.textContent = text;
+}
+
+function applyState(next) {
+  const text = JSON.stringify(next);
+  if (stateText === text && !connectionLost) return;
+  state = next;
+  stateText = text;
+  connectionLost = false;
+  if (draft) {
+    const options = currentOpponents(draft.type);
+    if (!options.includes(draft.opponent)) draft.opponent = options[0];
+  }
+  render();
+}
+
+async function api(endpoint, payload) {
+  const response = await fetch(endpoint, {
+    method: payload ? "POST" : "GET",
+    headers: { "X-Qixi-Session": session, ...(payload && { "Content-Type": "application/json" }) },
+    cache: "no-store",
+    ...(payload && { body: JSON.stringify(payload) }),
+  });
+  const body = await response.json();
+  if (!response.ok) throw new Error(body.error || "桌面服务暂时无法完成该操作。");
+  return body;
+}
+
+async function refresh() {
+  const observed = requestVersion;
+  try {
+    if (!pending) {
+      const next = await api("/api/state");
+      if (!pending && observed === requestVersion) applyState(next);
+    }
+  } catch {
+    if (observed === requestVersion && !pending) {
+      connectionLost = true;
+      updateText(byId("turn-label"), "正在连接本机对局服务…");
+    }
+  } finally {
+    setTimeout(refresh, state?.busy ? 190 : 650);
+  }
+}
+
+async function runAction(action, args = {}) {
+  if (!state || pending || !session) return false;
+  pending = true;
+  requestVersion += 1;
+  try {
+    applyState(await api("/api/action", { action, args }));
+    return true;
+  } catch (error) {
+    notice = { title: "操作未完成", text: error.message };
+    render();
+    return false;
+  } finally {
+    pending = false;
+  }
+}
+
+function currentOpponents(type) {
+  return state?.opponents[type] || [];
+}
+
+function openSetup() {
+  if (!state || pending) return;
+  const { game: type, side, opponent } = state;
+  const options = currentOpponents(type);
+  draft = { type, side, opponent: options.includes(opponent) ? opponent : options[0] };
+  render();
+}
+
+function changeType(type) {
+  const options = currentOpponents(type);
+  draft = {
+    ...draft,
+    type,
+    opponent: options.includes(draft.opponent) ? draft.opponent : options[0],
+  };
+  render();
+}
+
+function changeSetting(patch) {
+  draft = { ...draft, ...patch };
+  render();
+}
+
+async function startGame() {
+  if (!draft) return;
+  const { type, side, opponent } = draft;
+  if (await runAction("newGame", { game: type, side, opponent })) {
+    draft = undefined;
+    reportVisible = false;
+    render();
+  }
+}
+
+const actions = {
+  play() {
+    if (reportVisible) {
+      reportVisible = false;
+      render();
+    } else {
+      runAction("play");
+    }
+  },
+  report() {
+    reportVisible = true;
+    render();
+  },
+  review: () => runAction("review"),
+  previous: () => runAction("previous"),
+  next: () => runAction("next"),
+  hint: () => runAction("hint"),
+  restart: () => runAction("restart"),
+  compare: () => runAction("compare"),
+  openRecord: () => runAction("openRecord"),
+  importModels: () => runAction("importModels"),
+  openSetup,
+  closeSetup() {
+    draft = undefined;
+    render();
+  },
+  startGame,
+  changeType,
+  changeSetting,
+  opponents: currentOpponents,
+  rules: type => gameRules[type],
+  closeNotice() {
+    notice = undefined;
+    render();
+  },
+};
+
+const lessonList = byId("lessons");
+const branchList = byId("branch-list");
+let lessonSignature;
+let branchSignature;
+
+function renderLessons() {
+  const signature = JSON.stringify(state.lessons);
+  if (signature !== lessonSignature) {
+    lessonSignature = signature;
+    lessonList.replaceChildren(...state.lessons.map(({ index, ply, position }) => {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "lesson glass-control";
+      row.dataset.index = index;
+      const title = document.createElement("span");
+      title.textContent = "第 " + ply + " 手";
+      const square = document.createElement("span");
+      square.textContent = position;
+      row.append(title, square);
+      row.addEventListener("click", async () => {
+        if (await runAction("lesson", { index }) && row.isConnected) {
+          row.classList.remove("lesson-rebound");
+          // A second activation of the same row starts a fresh CSS animation.
+          void row.offsetWidth;
+          row.classList.add("lesson-rebound");
+        }
+      });
+      row.addEventListener("animationend", () => row.classList.remove("lesson-rebound"));
+      return row;
+    }));
+  }
+  for (const row of lessonList.children) {
+    row.setAttribute("aria-pressed", String(Number(row.dataset.index) === state.selectedLesson));
+  }
+}
+
+function renderBranches() {
+  const signature = JSON.stringify(state.branches);
+  if (signature !== branchSignature) {
+    branchSignature = signature;
+    branchList.replaceChildren(...state.branches.map(({ index, ply }) => {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "glass-control branch-row";
+      row.dataset.index = index;
+      row.textContent = "分支 " + (index + 1) + " · 第 " + ply + " 手";
+      row.addEventListener("click", () => runAction("branch", { index }));
+      return row;
+    }));
+  }
+  for (const row of branchList.children) {
+    row.setAttribute("aria-pressed", String(Number(row.dataset.index) === state.activeBranch));
+  }
+  byId("branch-empty").hidden = state.branches.length !== 0;
+}
+
+function render() {
+  const mode = state?.mode || "play";
+  const reviewing = mode !== "play";
+  const route = reportVisible ? "report" : reviewing ? "review" : "play";
+  byId("desk").hidden = reportVisible;
+  byId("report-view").hidden = !reportVisible;
+  byId("glass-main-actions").hidden = reportVisible;
+
+  if (state) {
+    const coachContent = byId("coach-content");
+    const coachHost = byId(reviewing ? "review-hint" : "coach");
+    if (coachContent.parentElement !== coachHost) coachHost.append(coachContent);
+    byId("coach").hidden = reviewing;
+    byId("review").hidden = !reviewing;
+    byId("review-empty").hidden = haveOriginalMoves();
+    byId("review-content").hidden = !haveOriginalMoves() && state.branches.length === 0;
+    updateText(byId("screen-title"), mode === "branch" ? "重下分支" : reviewing ? "棋谱复盘" : gameNames[state.game] + "对局");
+    const modeLabel = byId("mode-label");
+    modeLabel.hidden = mode === "play";
+    updateText(modeLabel, mode === "branch" ? "重下分支" : "原局回放");
+    updateText(byId("turn-label"), state.status);
+    byId("turn-stone").hidden = reviewing || state.ended;
+    byId("turn-stone").classList.toggle("light", state.turn === -1);
+    updateText(byId("move-number"), state.moves ? "第 " + state.moves + " 手" : "等待首手");
+    byId("last-move").hidden = !state.lastLabel;
+    byId("move-separator").hidden = !state.lastLabel;
+    updateText(byId("last-move"), state.lastLabel ? "末手 " + state.lastLabel : "");
+    byId("board-tools").hidden = !state.canPass && !state.canScore && !state.canResume;
+    for (const [id, enabled] of [["pass", state.canPass], ["score", state.canScore], ["resume", state.canResume]]) {
+      byId(id).hidden = !enabled;
+    }
+    updateText(byId("review-step"), state.moves + " / " + state.total);
+    byId("analyze").disabled = !state.canAnalyze;
+    updateText(byId("coach-message"), state.notes || "落子前可向教练获取提示。");
+    updateText(byId("summary-game"), gameLabels[state.game]);
+    updateText(byId("summary-opponent"), state.opponent);
+    updateText(byId("summary-side"), state.side);
+    byId("side-stone").classList.toggle("light", state.side === "执白");
+    renderLessons();
+    renderBranches();
+    boardView.render(state);
+  }
+
+  window.renderQixiGlass({
+    route, draft, notice,
+    canPrevious: Boolean(state?.canPrevious),
+    canNext: Boolean(state?.canNext),
+    canRestart: Boolean(state && !state.ended && state.mode === "review"),
+    canCompare: mode === "branch",
+    hintLabel: state?.hintLabel || "获取提示",
+    hintDisabled: !state || state.hintDisabled,
+  }, actions);
+}
+
+function haveOriginalMoves() {
+  return state.total > 0;
+}
+
+for (const [id, action] of [["pass", "pass"], ["score", "score"], ["resume", "resume"], ["analyze", "analyze"]]) {
+  byId(id).addEventListener("click", () => runAction(action));
+}
+document.querySelector(".brand").addEventListener("click", event => {
+  event.preventDefault();
+  actions.play();
+});
+
+if (session) {
+  refresh();
+} else {
+  updateText(byId("turn-label"), "请从「启动棋习」打开正式应用。");
+}
+render();

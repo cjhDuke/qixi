@@ -1,0 +1,23 @@
+# 棋习界面组件
+
+打开 [可交互模板](../app/ui/component-template.html)，可以试用普通按钮、主操作、分段滑块和弹窗内下拉。React 示例位于 [components.jsx](../app/ui/components.jsx) 的 `ComponentTemplate`，使用正式界面的离线组件包。
+
+| 场景 | 复用方式 |
+| --- | --- |
+| 页面、状态区和表格外框 | 给容器建立定位上下文，放置空的 `.glass-layer-host[aria-hidden="true"]` 作为底层，再放标题或内容。用 `--qixi-panel-fill` 调节表面色。 |
+| 普通按钮和主操作 | 使用 Glisse `Button`。每个操作区的主按钮用 `variant="filled"`。使用原生按钮时加 `.glass-control`。 |
+| 两至五项同级切换 | 复用 `SegmentedControl`，传入 `value`、`onValueChange` 和 `aria-label`。 |
+| 弹窗里的选项 | 复用 `SetupChoice`，使选项列表能在弹窗内呈现并接受键盘选择。 |
+| 小状态或计数 | 使用 `.glass-chip`，状态更新用 `role="status"` 或合适的 `aria-live`。 |
+| 复盘选中行 | 保留原生按钮和 `aria-pressed`。棋谱跳转由后端处理，行回弹由 CSS 处理。 |
+
+[layout.css](../app/ui/layout.css) 定义字号和页面网格。[glass.css](../app/ui/glass.css) 管理纯暖白配色、描边、焦点和回弹。字体优先使用思源宋体，未安装时回退到系统宋体。大面积面板绘制半透明底色和边缘高光，弹窗可用一层轻模糊。新增动效须遵循 `prefers-reduced-motion`。
+
+修改 JSX 后，在开发环境运行下面两条命令。
+
+```powershell
+npm.cmd --prefix app/ui ci
+npm.cmd --prefix app/ui run build
+```
+
+正式软件直接加载随包分发的 `app/ui/glisse-controls.js` 和本地 CSS、JS。开发依赖用于生成组件包。修改界面后，实际点击模板下拉、分段按钮和正式软件的主要流程，至少检查一次窄窗口。

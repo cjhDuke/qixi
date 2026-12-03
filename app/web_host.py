@@ -1,0 +1,388 @@
+"""本机 Edge 应用窗口宿主；仅使用 Python 标准库。"""
+from __future__ import annotations
+
+import json
+import http.client
+import os
+import queue
+import re
+import secrets
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+from web_desk import WebDesk
+
+APP_ROOT = Path(__file__).resolve().parent
+UI_ROOT = APP_ROOT / "ui"
+REPORT_ROOT = APP_ROOT / "runs" / "local-4060"
+STATIC_FILES = {"index.html", "layout.css", "glass.css", "desk.js", "board.js",
+                "glisse-controls.js", "component-template.html"}
+REPORT_FILES = {"metrics.csv", "evaluation-1.html", "evaluation-1.json", "gpu-samples.csv"}
+MAX_BODY = 64 * 1024
+POLL_MS = 40
+
+
+def _edge_candidates():
+    seen = set()
+    for env_name in ("PROGRAMFILES(X86)", "PROGRAMFILES", "LOCALAPPDATA"):
+        base = os.environ.get(env_name)
+        if base:
+            for rel in (r"Microsoft\Edge\Application\msedge.exe",
+                        r"Microsoft\Edge Beta\Application\msedge.exe",
+                        r"Microsoft\Edge Dev\Application\msedge.exe"):
+                p = Path(base) / rel
+                if str(p).casefold() not in seen:
+                    seen.add(str(p).casefold())
+                    yield p
+    if os.name == "nt":
+        try:
+            import winreg
+            for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+                for key_name in (r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\msedge.exe",
+                                 r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\msedge.exe"):
+                    try:
+                        with winreg.OpenKey(hive, key_name) as key:
+                            p = Path(winreg.QueryValue(key, None))
+                        if str(p).casefold() not in seen:
+                            seen.add(str(p).casefold())
+                            yield p
+                    except OSError:
+                        pass
+        except (ImportError, OSError):
+            pass
+
+
+def _find_edge():
+    for candidate in _edge_candidates():
+        try:
+            if candidate.is_file():
+                return str(candidate)
+        except OSError:
+            continue
+    return None
+
+
+def _inside_no_symlink(root: Path, candidate: Path) -> bool:
+    """Resolve a fixed-root file while rejecting symlink/junction traversal."""
+    try:
+        root = root.resolve(strict=True)
+        candidate = candidate.resolve(strict=True)
+        if not candidate.is_relative_to(root) or not candidate.is_file():
+            return False
+        cur = root
+        for part in candidate.relative_to(root).parts:
+            cur = cur / part
+            if cur.is_symlink():
+                return False
+        return True
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
+class _Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = False
+
+
+def _safe_json(value):
+    try:
+        return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    except (TypeError, ValueError):
+        return b'{"error":"state_unavailable"}'
+
+
+def launch(root) -> bool:
+    """启动本机 Edge 应用窗口；不可用时回滚并返回 False。"""
+    def fallback():
+        try:
+            root.deiconify()
+        except Exception:
+            pass
+
+    if os.environ.get("QIXI_LEGACY_UI") == "1":
+        fallback()
+        return False
+    edge = _find_edge()
+    if not edge:
+        fallback()
+        return False
+    token = secrets.token_urlsafe(32)
+    desk = None
+    state_bytes = b'{"error":"starting"}'
+    requests = queue.Queue()
+    profile = None
+    server = None
+    process = None
+    shutdown_lock = threading.Lock()
+    closing = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "QixiLocal/1"
+        sys_version = ""
+
+        def log_message(self, fmt, *args):
+            pass
+
+        def send(self, status, body, content_type="application/json; charset=utf-8", extra=()):
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "no-store")
+            for key, val in extra:
+                self.send_header(key, val)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def valid_host(self):
+            return self.headers.get("Host", "").lower() == self.server.authority
+
+        def valid_origin(self, required=False):
+            origin = self.headers.get("Origin")
+            if origin is None:
+                return not required
+            return origin == self.server.origin
+
+        def authorized(self):
+            return (self.valid_host() and self.valid_origin(required=True)
+                    and secrets.compare_digest(self.headers.get("X-Qixi-Session", ""), token))
+
+        def do_GET(self):
+            if not self.valid_host():
+                return self.send(421, b'{"error":"invalid_host"}')
+            path = urlsplit(self.path).path
+            if path == "/":
+                page = UI_ROOT / "index.html"
+                if not _inside_no_symlink(UI_ROOT, page):
+                    return self.send(404, b'{"error":"not_found"}')
+                try:
+                    html = page.read_text(encoding="utf-8")
+                except OSError:
+                    return self.send(404, b'{"error":"not_found"}')
+                meta = '<meta name="qixi-session" content="' + token + '">'
+                if html.count("<!-- QIXI_SESSION -->") != 1:
+                    return self.send(500, b'{"error":"invalid_ui"}')
+                html = html.replace("<!-- QIXI_SESSION -->", meta)
+                csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+                return self.send(200, html.encode("utf-8"), "text/html; charset=utf-8", (("Content-Security-Policy", csp),))
+            if path == "/api/state":
+                if not self.valid_origin(False) or not secrets.compare_digest(self.headers.get("X-Qixi-Session", ""), token):
+                    return self.send(403, b'{"error":"unauthorized"}')
+                if desk is None:
+                    return self.send(503, b'{"error":"starting"}')
+                return self.send(200, state_bytes)
+            if path.startswith("/ui/"):
+                raw = unquote(path[len("/ui/"):])
+                if not raw or "/" in raw or "\\" in raw or raw in (".", "..") or raw not in STATIC_FILES:
+                    return self.send(404, b'{"error":"not_found"}')
+                file = UI_ROOT / raw
+                if not _inside_no_symlink(UI_ROOT, file):
+                    return self.send(404, b'{"error":"not_found"}')
+                mime = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".html": "text/html; charset=utf-8"}.get(file.suffix, "application/octet-stream")
+                try:
+                    return self.send(200, file.read_bytes(), mime)
+                except OSError:
+                    return self.send(404, b'{"error":"not_found"}')
+            if path.startswith("/report-data/"):
+                name = unquote(path[len("/report-data/"):])
+                if name not in REPORT_FILES:
+                    return self.send(404, b'{"error":"not_found"}')
+                file = REPORT_ROOT / name
+                if not _inside_no_symlink(REPORT_ROOT, file):
+                    return self.send(404, b'{"error":"not_found"}')
+                try:
+                    mime = "text/html; charset=utf-8" if file.suffix == ".html" else "application/json; charset=utf-8" if file.suffix == ".json" else "text/csv; charset=utf-8"
+                    return self.send(200, file.read_bytes(), mime)
+                except OSError:
+                    return self.send(404, b'{"error":"not_found"}')
+            return self.send(404, b'{"error":"not_found"}')
+
+        def do_POST(self):
+            if not self.valid_host():
+                return self.send(421, b'{"error":"invalid_host"}')
+            if not self.authorized():
+                return self.send(403, b'{"error":"unauthorized"}')
+            try:
+                length = self.headers.get("Content-Length", "")
+                if not re.fullmatch(r"[0-9]{1,6}", length):
+                    raise ValueError
+                size = int(length)
+                if size > MAX_BODY:
+                    return self.send(413, b'{"error":"too_large"}')
+                raw = self.rfile.read(size)
+                if len(raw) != size:
+                    raise ValueError
+                if self.headers.get_content_type() != "application/json":
+                    return self.send(415, b'{"error":"json_required"}')
+                def unique_object(pairs):
+                    result = {}
+                    for key, value in pairs:
+                        if key in result:
+                            raise ValueError("duplicate key")
+                        result[key] = value
+                    return result
+                body = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object,
+                                  parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
+                if not isinstance(body, dict):
+                    raise ValueError
+            except (UnicodeDecodeError, ValueError, json.JSONDecodeError):
+                return self.send(400, b'{"error":"invalid_json"}')
+            path = urlsplit(self.path).path
+            if path == "/api/close":
+                if body:
+                    return self.send(400, b'{"error":"invalid_body"}')
+                if desk is None:
+                    return self.send(503, b'{"error":"starting"}')
+                requests.put(("close", {}, None))
+                return self.send(200, state_bytes)
+            if path != "/api/action":
+                return self.send(404, b'{"error":"not_found"}')
+            if set(body) != {"action", "args"} or not isinstance(body["action"], str) or not isinstance(body["args"], dict):
+                return self.send(400, b'{"error":"invalid_body"}')
+            if desk is None:
+                return self.send(503, b'{"error":"starting"}')
+            completion = threading.Event()
+            response = {}
+            requests.put((body["action"], body["args"], (completion, response)))
+            # Dialog actions can legitimately remain open for an arbitrary time.
+            completion.wait()
+            if "error" in response:
+                return self.send(response.get("status", 400), _safe_json({"error": response["error"]}))
+            return self.send(200, response["state"])
+
+    def drain_requests():
+        if closing.is_set():
+            return
+        while True:
+            try:
+                action, args, waiter = requests.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                if action == "close":
+                    shutdown()
+                    desk.close()
+                    return
+                result = desk.dispatch(action, args)
+                if result is False:
+                    raise ValueError
+                publish()
+                answer = {"state": state_bytes}
+            except ValueError:
+                answer = {"error": "invalid_action", "status": 400}
+            except Exception:
+                answer = {"error": "action_failed", "status": 400}
+            if waiter:
+                completion, response = waiter
+                response.update(answer)
+                completion.set()
+        try:
+            root.after(POLL_MS, drain_requests)
+        except Exception:
+            shutdown()
+
+    def shutdown():
+        with shutdown_lock:
+            if closing.is_set():
+                return
+            closing.set()
+        if server is not None:
+            threading.Thread(target=server.shutdown, daemon=True).start()
+        if process is not None and process.poll() is None:
+            try:
+                process.terminate()
+            except OSError:
+                pass
+        if profile:
+            def remove_profile():
+                deadline = time.monotonic() + 3
+                while time.monotonic() < deadline:
+                    try:
+                        shutil.rmtree(profile)
+                        return
+                    except OSError:
+                        time.sleep(.15)
+                # Profile is an owned temporary directory; failed cleanup is harmless.
+            threading.Thread(target=remove_profile, daemon=True).start()
+
+    try:
+        server = _Server(("127.0.0.1", 0), Handler)
+        server.timeout = .2
+        port = server.server_address[1]
+        server.authority = f"127.0.0.1:{port}"
+        server.origin = "http://" + server.authority
+        server_thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .1}, daemon=True)
+        server_thread.start()
+        profile = tempfile.mkdtemp(prefix="qixi-edge-")
+        url = server.origin + "/"
+        process = subprocess.Popen([edge, "--app=" + url, "--user-data-dir=" + profile,
+                                    "--no-first-run", "--disable-background-mode",
+                                    "--disable-background-networking"],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   stdin=subprocess.DEVNULL, close_fds=True)
+        # A browser executable may return immediately after handing off to another process.
+        # Probe HTTP independently and require the launch process to remain alive or a
+        # successful local response, so a normal Chromium handoff is not misclassified.
+        deadline = time.monotonic() + 6
+        healthy = False
+        while time.monotonic() < deadline:
+            if process.poll() not in (None, 0):
+                break
+            try:
+                probe = http.client.HTTPConnection("127.0.0.1", port, timeout=.35)
+                try:
+                    probe.request("GET", "/", headers={"Host": server.authority})
+                    response = probe.getresponse()
+                    healthy = response.status == 200
+                    response.read()
+                finally:
+                    probe.close()
+                if healthy:
+                    break
+            except OSError:
+                time.sleep(.08)
+        if not healthy:
+            raise RuntimeError("browser did not open local UI")
+        # Check the next process poll before presenting the web host as successful.
+        time.sleep(.25)
+        if process.poll() is not None:
+            raise RuntimeError("browser exited during startup")
+
+        def publish():
+            nonlocal state_bytes
+            if desk is not None:
+                state_bytes = _safe_json(desk.snapshot())
+
+        desk = WebDesk(root, publish)
+        publish()  # Initial immutable snapshot, created only on the Tk thread.
+        root.after(POLL_MS, drain_requests)
+
+        def monitor():
+            while not closing.wait(.5):
+                if process.poll() is not None:
+                    requests.put(("close", {}, None))
+                    return
+
+        threading.Thread(target=monitor, daemon=True).start()
+        # Root shutdown (including Tk close) always releases server/profile resources.
+        try:
+            old_protocol = root.protocol("WM_DELETE_WINDOW")
+            def root_close():
+                shutdown()
+                if callable(old_protocol):
+                    old_protocol()
+                else:
+                    desk.close()
+            root.protocol("WM_DELETE_WINDOW", root_close)
+        except Exception:
+            pass
+        return True
+    except Exception:
+        shutdown()
+        fallback()
+        return False

@@ -1,0 +1,746 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>棋习 · 界面预览第四版</title>
+<style>
+@font-face {
+  font-family:"Qixi Source Han Serif";
+  src:local("Source Han Serif SC Light"),local("SourceHanSerifSC-Light");
+  font-style:normal;
+  font-weight:300;
+  font-display:swap;
+}
+
+:root {
+  --canvas:#faf9f5; --soft:#f5f0e8; --card:#efe9de; --ink:#141413;
+  --muted:#6c6a64; --line:#e6dfd8; --dark:#181715; --dark-soft:#252320;
+  --coral:#cc785c; --accent:#a9583e; --action:#9c4d34;
+  --serif:"Qixi Source Han Serif","Source Han Serif SC Light","Noto Serif SC","STSong","SimSun",serif;
+  --board-font:"Segoe UI",sans-serif;
+  --control-font:300 15px/1.35 var(--serif);
+  --rail-width:326px; --rail-inset:18px; --workspace-gap:22px; --control-gap:8px;
+}
+* { box-sizing:border-box; }
+body { margin:0; background:var(--canvas); color:var(--ink); font:300 15px/1.55 var(--serif); }
+button,select,summary { font:var(--control-font); }
+button,summary { cursor:pointer; }
+button:disabled { cursor:default; opacity:.43; }
+:where(button,select,a,summary):focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+[hidden] { display:none !important; }
+h1,h2,p { margin:0; }
+.icon { width:18px; height:18px; flex:none; vertical-align:middle; fill:none; stroke:currentColor; stroke-width:1.55; stroke-linecap:round; stroke-linejoin:round; }
+.icon.small { width:15px; height:15px; }
+.topbar { border-bottom:1px solid var(--line); }
+.top-inner,.main { width:min(1184px,calc(100% - 64px)); margin:auto; }
+.top-inner { height:64px; display:flex; gap:24px; align-items:center; }
+.brand { display:flex; gap:9px; align-items:center; color:inherit; text-decoration:none; flex:none; }
+.brand-mark { width:31px; height:31px; background:var(--card); border-radius:8px; display:grid; place-items:center; color:var(--ink); }
+.brand-mark svg { width:22px; height:22px; }
+.brand-name { font:300 28px/1 var(--serif); letter-spacing:-.06em; padding-right:2px; }
+.nav { display:flex; align-items:center; gap:5px; padding-left:17px; border-left:1px solid var(--line); }
+.nav-link,.button { display:inline-flex; align-items:center; justify-content:center; gap:7px; text-decoration:none; white-space:nowrap; border:1px solid transparent; border-radius:8px; min-height:40px; padding:0 13px; color:var(--ink); background:transparent; font:var(--control-font); }
+.nav-link { color:var(--muted); min-height:34px; }
+.nav-link[aria-current="page"] { background:var(--card); color:var(--ink); }
+.top-actions { margin-left:auto; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--control-gap); width:var(--rail-width); padding-inline:calc(var(--rail-inset) + 1px); }
+.button { background:var(--canvas); border-color:var(--line); }
+.button:active { background:var(--card); }
+.button.primary { color:white; background:var(--action); border-color:var(--action); padding-inline:15px; }
+.button.primary:active { background:#803c28; }
+.button.text { background:transparent; border-color:transparent; color:var(--muted); }
+.button.compact { min-height:36px; padding-inline:10px; }
+.main { padding-bottom:20px; }
+.page-head { display:flex; align-items:baseline; justify-content:space-between; gap:14px; padding:23px calc(var(--rail-inset) + 1px) 17px 0; }
+.page-head h1 { font:300 42px/1.05 var(--serif); letter-spacing:-.055em; }
+.sample-label { color:var(--muted); font-size:14px; }
+.workspace { display:grid; grid-template-columns:minmax(0,1fr) var(--rail-width); gap:var(--workspace-gap); align-items:start; }
+.board-card { border-radius:14px; background:var(--dark); padding:15px 18px 0; min-width:0; color:var(--canvas); }
+.board-area { display:grid; place-items:center; min-width:0; padding:0 0 14px; }
+.board-canvas { display:block; width:min(100%, 592px, max(340px, calc(100dvh - 248px))); aspect-ratio:1; border-radius:5px; background:#e5bd88; }
+.board-footer { min-height:47px; border-top:1px solid #3b3833; display:grid; grid-template-columns:minmax(0,1fr) auto auto; align-items:center; gap:6px 16px; padding:5px 1px; font-size:14px; }
+.board-footer:has(.board-tools[hidden]) { grid-template-columns:minmax(0,1fr) auto; }
+.turn,.board-meta,.board-tools { display:flex; align-items:center; gap:8px; min-width:0; }
+.turn { color:#f3eee5; }
+.board-meta { color:#c2bbaf; font-variant-numeric:tabular-nums; }
+.board-meta i { width:1px; height:12px; background:#514b42; margin:0 2px; }
+.board-tools .button { min-height:30px; background:var(--dark-soft); color:var(--canvas); border-color:#514b42; }
+.board-tools .button:active { background:#3b3833; }
+.stone { width:13px; height:13px; display:inline-block; flex:none; border-radius:50%; background:#2e2b27; border:1px solid #8b8070; }
+.stone.light { background:#f6ecdb; border-color:#d5c5ad; }
+.side-rail { border:1px solid var(--line); border-radius:12px; background:#fcfbf8; min-width:0; }
+.tablist { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--control-gap); padding:0 var(--rail-inset); border-bottom:1px solid var(--line); }
+.tab { position:relative; min-height:45px; padding:0 7px; border:0; background:transparent; color:var(--muted); }
+.tab[aria-selected="true"] { color:var(--ink); }
+.tab[aria-selected="true"]::after { content:""; position:absolute; bottom:-1px; left:0; right:0; height:2px; background:var(--coral); border-radius:2px; }
+.panel-content { padding:16px var(--rail-inset); }
+.coach-message { font-size:15px; line-height:1.75; color:#3d3d3a; }
+.coach-detail { margin-top:8px; color:var(--muted); }
+.coach-controls { margin-top:14px; }
+.game-summary { display:flex; align-items:center; gap:7px; flex-wrap:wrap; background:var(--soft); color:#514a3e; border-top:1px solid var(--line); border-radius:0 0 11px 11px; padding:11px var(--rail-inset); font-size:14px; }
+.game-summary .stone { width:10px; height:10px; }
+.summary-separator { margin-inline:2px; color:#827261; }
+.review-nav { display:grid; grid-template-columns:minmax(0,1fr) 52px minmax(0,1fr); align-items:center; gap:var(--control-gap); }
+.review-nav .button { padding-inline:5px; }
+.review-nav p { text-align:center; color:var(--muted); font:300 14px/1 var(--serif); font-variant-numeric:tabular-nums; white-space:nowrap; }
+.review-group { margin-top:12px; padding-top:12px; border-top:1px solid var(--line); }
+.review-head { display:flex; justify-content:space-between; align-items:baseline; gap:var(--control-gap); }
+.review-head .button { padding-inline:0; }
+.review-head h2,.review-coach h2 { font-size:16px; font-weight:400; }
+.lessons { display:grid; gap:2px; }
+.lesson { display:flex; align-items:center; justify-content:space-between; gap:8px; min-height:32px; padding:0 7px; margin-inline:-7px; border:0; border-radius:6px; background:transparent; text-align:left; color:var(--ink); font-variant-numeric:tabular-nums; }
+.lesson[aria-pressed="true"] { background:var(--card); color:#753d2c; }
+.lesson span:last-child,.note { color:var(--muted); }
+.review-actions { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:var(--control-gap); }
+.review-actions .button { padding-inline:0; min-width:0; }
+.branches summary { display:flex; align-items:center; justify-content:space-between; min-height:36px; color:var(--muted); list-style:none; }
+.branches summary::-webkit-details-marker { display:none; }
+.branches summary::after { content:""; width:6px; height:6px; margin-right:3px; border-top:1px solid currentColor; border-right:1px solid currentColor; transform:rotate(45deg); }
+.branches[open] summary::after { transform:rotate(135deg); }
+.branches p { margin:3px 0 0; color:var(--muted); font-size:14px; }
+.review-coach h2 { margin-bottom:8px; }
+.review-coach .coach-message { font-size:15px; }
+.review-coach .coach-controls { margin-top:9px; }
+dialog { width:min(440px,calc(100% - 32px)); padding:24px; border:1px solid var(--line); border-radius:14px; background:var(--canvas); color:var(--ink); }
+dialog::backdrop { background:#18171580; }
+dialog h2 { font:300 30px/1.1 var(--serif); letter-spacing:-.04em; }
+dialog p { margin:12px 0 17px; color:var(--muted); }
+.dialog-actions { display:flex; gap:8px; justify-content:flex-end; }
+@media (max-width:940px) {
+  :root { --rail-width:290px; --rail-inset:15px; --workspace-gap:14px; }
+  .top-inner,.main { width:calc(100% - 36px); }
+  .board-card { padding-inline:12px; }
+}
+@media (min-width:711px) and (max-height:760px) {
+  .panel-content { padding-block:12px; }
+  .review-group { margin-top:8px; padding-top:8px; }
+  .review-coach .coach-controls { margin-top:7px; }
+}
+@media (max-width:710px) {
+  .top-inner { min-height:62px; height:auto; flex-wrap:wrap; gap:9px 12px; padding:9px 0; }
+  .nav { padding-left:0; border:0; gap:2px; }
+  .top-actions { display:flex; width:auto; padding-inline:0; }
+  .top-actions .button { padding-inline:8px; }
+  .top-inner,.main { width:calc(100% - 24px); }
+  .workspace { grid-template-columns:1fr; }
+  .board-canvas { width:min(100%, 592px); }
+  .page-head { padding:19px 0 17px; }
+  .page-head h1 { font-size:36px; }
+}
+@media (max-width:480px) {
+  .top-actions { margin-left:0; }
+  .top-actions .icon { display:none; }
+  .board-footer { display:flex; justify-content:space-between; flex-wrap:wrap; }
+  .brand-name { font-size:24px; }
+  .brand-mark { width:28px; height:28px; }
+  .nav-link { padding-inline:7px; }
+}
+
+.report-view{--report-canvas:var(--canvas);--report-soft:var(--soft);--report-card:var(--card);--report-ink:var(--ink);--report-muted:var(--muted);--report-line:var(--line);--report-dark:var(--dark);--report-accent:var(--accent);--report-serif:var(--serif);--report-text:var(--serif);padding:27px 0 24px}
+.report-view *{box-sizing:border-box}.report-view .report-heading{display:flex;justify-content:space-between;align-items:flex-end;gap:24px;margin-bottom:26px}.report-view .report-title{font:300 42px/1.05 var(--report-serif);letter-spacing:-.055em;margin:0}.report-view .report-subtitle{font-size:13px;color:var(--report-muted);margin:9px 0 0}.report-view .report-meta{display:flex;gap:0;border-top:1px solid var(--report-line);border-bottom:1px solid var(--report-line);padding:13px 0;margin-bottom:24px}.report-view .report-meta-item{padding:0 25px;border-left:1px solid var(--report-line);font-size:12px;color:var(--report-muted)}.report-view .report-meta-item:first-child{padding-left:0;border-left:0}.report-view .report-meta-item strong{font-weight:600;color:var(--report-ink);margin-right:5px}.report-view .report-grid{display:grid;grid-template-columns:minmax(0,1.13fr) minmax(390px,.87fr);gap:18px;align-items:stretch}.report-view .report-panel{background:#fffdfa;border:1px solid var(--report-line);border-radius:12px;padding:21px 22px;min-width:0}.report-view .report-panel-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:15px}.report-view .report-panel-title{font:300 23px/1.2 var(--report-serif);margin:0}.report-view .report-panel-note{font-size:11px;color:var(--report-muted);margin:5px 0 0}.report-view .report-chart{width:100%;height:auto;display:block;overflow:visible}.report-view .report-chart text{font-family:var(--report-text);fill:#8a867e;font-size:10px}.report-view .report-chart .grid{stroke:#ece7df;stroke-width:1}.report-view .report-chart .axis{stroke:#d9d2c9;stroke-width:1}.report-view .report-chart .policy-line{fill:none;stroke:var(--report-accent);stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round}.report-view .report-chart .value-line{fill:none;stroke:#9f998f;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}.report-view .report-chart .end-dot{fill:var(--report-accent);stroke:#fffdfa;stroke-width:2}.report-view .report-chart .end-dot.value-dot{fill:#9f998f}.report-view .report-chart-caption{font-size:11px;color:var(--report-muted);margin:3px 0 0;padding-top:12px;border-top:1px solid var(--report-line)}.report-view .report-table-wrap{overflow-x:auto}.report-view .report-table{width:100%;border-collapse:collapse;text-align:left;white-space:nowrap;font-size:12px}.report-view .report-table th{font-size:12px;font-weight:500;color:var(--report-muted);padding:8px 8px 10px;border-bottom:1px solid var(--report-line)}.report-view .report-table td{padding:12px 8px;border-bottom:1px solid var(--report-line);font-variant-numeric:tabular-nums}.report-view .report-table tr:last-child td{border-bottom:0}.report-view .report-table td:first-child{font-size:12px;font-weight:600;color:var(--report-ink)}.report-view .report-level{display:inline-block;width:6px;height:6px;border-radius:50%;background:#b8afa2;margin-right:7px;vertical-align:1px}.report-view .report-level.high{background:var(--report-accent)}.report-view .report-footnote{font-size:12px;line-height:1.7;color:var(--report-muted);margin:13px 0 0;padding-top:12px;border-top:1px solid var(--report-line)}.report-view .report-footnote strong{color:var(--report-ink);font-weight:600}.report-view .report-links{display:flex;gap:20px;flex-wrap:wrap;padding-top:18px;margin-top:18px;border-top:1px solid var(--report-line)}.report-view .report-links a{font-size:12px;color:var(--report-muted);text-decoration:none;border-bottom:1px solid #cfc6ba;padding-bottom:2px}.report-view .report-links a:hover{color:var(--report-accent);border-color:var(--report-accent)}
+@media(max-width:900px){.report-view{padding:25px 0 30px}.report-view .report-grid{grid-template-columns:1fr}.report-view .report-panel{padding:18px}.report-view .report-heading{align-items:flex-start;flex-direction:column;gap:12px}}
+@media(max-width:600px){.report-view{padding:19px 0 24px}.report-view .report-title{font-size:30px}.report-view .report-meta{flex-wrap:wrap;row-gap:10px}.report-view .report-meta-item{padding:0 12px}.report-view .report-meta-item:nth-child(3){border-left:0;padding-left:0}}
+
+.report-view .report-heading { margin-bottom:20px; }
+.report-view .report-table :is(th,td):not(:first-child) { text-align:right; }
+.report-view .report-meta { padding:15px 0; margin-bottom:20px; }
+.report-view .report-meta-item { font-size:13px; }
+.report-view .report-chart-panel { background:var(--dark); border-color:var(--dark); color:var(--canvas); }
+.report-view .report-chart-panel .report-panel-note,.report-view .report-chart-caption { color:#b8b0a3; }
+.report-view .report-chart-caption { border-color:#3b3833; font-size:12px; }
+.report-view .report-chart .grid { stroke:#413b34; }
+.report-view .report-chart .axis { stroke:#756a5d; }
+.report-view .report-chart text { fill:#c9c0b3; font-size:15px; }
+.report-view .report-chart .policy-line { stroke:#df987e; stroke-width:3.4; }
+.report-view .report-chart .value-line { stroke:#ddcbb7; stroke-width:2.7; }
+.report-view .report-chart + .report-chart { margin-top:3px; }
+@media(max-width:970px) {.report-view .report-grid{grid-template-columns:1fr}}
+@media(max-width:710px) {.report-view .report-meta-item{font-size:12px}}
+
+#setup-dialog {
+  width: min(430px, calc(100vw - 28px));
+  max-width: 100%;
+  max-height: calc(100dvh - 28px);
+  overflow: auto;
+  padding: 22px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  color: var(--ink);
+  background: var(--canvas);
+
+}
+#setup-dialog::backdrop { background: #18171580; }
+#setup-dialog .setup-title {
+  margin: 0 0 18px;
+  font: 300 28px/1.15 var(--serif);
+  letter-spacing: -.04em;
+}
+#setup-dialog .setup-form,
+#setup-dialog .setup-fields { display: grid; gap: 12px; }
+#setup-dialog .setup-fields { grid-template-columns: 1fr 1fr; }
+#setup-dialog [for="side"] { grid-column: 2; grid-row: 1; }
+#setup-dialog .setup-rules, #setup-dialog [for="opponent"] { grid-column: 1 / -1; }
+#setup-dialog .setup-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  color: var(--muted);
+  font: var(--control-font);
+}
+#setup-dialog .setup-control {
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--ink);
+  background: var(--soft);
+  font: var(--control-font);
+}
+#setup-dialog .setup-rules {
+  margin: -5px 0 0;
+  color: var(--muted);
+  font: 300 13px/1.5 var(--serif);
+  overflow-wrap: anywhere;
+}
+#setup-dialog .setup-advanced {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+#setup-dialog .setup-advanced summary {
+  color: var(--muted);
+  font: var(--control-font);
+  cursor: pointer;
+}
+#setup-dialog .setup-advanced-body { display: grid; gap: 10px; padding-top: 11px; }
+#setup-dialog .setup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 2px;
+}
+#setup-dialog .setup-actions .button { font: var(--control-font); }
+#setup-dialog .setup-actions #cancel-setup { min-width: 76px; }
+#setup-dialog .setup-actions #confirm-setup { min-width: 102px; }
+@media (max-width: 380px) {
+  #setup-dialog { padding: 18px; }
+  #setup-dialog .setup-actions { display: grid; grid-template-columns: 1fr 1fr; }
+  #setup-dialog .setup-actions .button { width: 100%; white-space: normal; }
+}
+</style>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" style="position:absolute">
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 6.5h6l2 2h9v10h-17z"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-left" viewBox="0 0 24 24"><path d="m14 6-6 6 6 6"/></symbol>
+  <symbol id="i-right" viewBox="0 0 24 24"><path d="m10 6 6 6-6 6"/></symbol>
+</svg>
+<header class="topbar">
+  <div class="top-inner">
+    <a class="brand" href="#play" aria-label="棋习对局室">
+      <span class="brand-mark"><svg viewBox="0 0 32 32" aria-hidden="true">
+        <path d="M7 7h18v18H7zm0 9h18M16 7v18" fill="none" stroke="currentColor" stroke-width="1"/>
+        <circle cx="16" cy="16" r="3.7" fill="currentColor"/><circle cx="25" cy="7" r="2.3" fill="#a9583e"/>
+      </svg></span>
+      <span class="brand-name">棋习</span>
+    </a>
+    <nav class="nav" aria-label="主导航">
+      <a class="nav-link" id="play-nav" href="#play">对局室</a>
+      <a class="nav-link" id="report-nav" href="#report">训练报告</a>
+    </nav>
+    <div class="top-actions">
+      <button type="button" class="button text" id="open-record"><svg class="icon"><use href="#i-folder"/></svg>打开棋谱</button>
+      <button type="button" class="button primary" id="new-game"><svg class="icon small"><use href="#i-plus"/></svg>新开一局</button>
+    </div>
+  </div>
+</header>
+<main class="main">
+  <section id="desk" class="view">
+    <div class="page-head">
+      <h1 id="screen-title">围棋对局</h1>
+      <span class="sample-label" id="sample-label">示例棋局</span>
+    </div>
+    <div class="workspace">
+      <section class="board-card" aria-label="棋盘与对局状态">
+        <div class="board-area">
+          <canvas class="board-canvas" id="board" width="1184" height="1184" role="img" aria-label="19 路围棋示例棋盘"></canvas>
+        </div>
+        <div class="board-footer">
+          <span class="turn"><span class="stone" id="turn-stone"></span><span id="turn-label">轮到黑方落子</span></span>
+          <span class="board-meta"><span id="move-number">第 36 手</span><i aria-hidden="true"></i><span id="last-move">末手 S18</span></span>
+          <div class="board-tools" id="board-tools">
+            <button type="button" class="button compact" id="pass">停着</button>
+            <button type="button" class="button compact" id="resume" hidden>恢复对弈</button>
+            <button type="button" class="button compact" id="score" hidden>确认数子</button>
+          </div>
+        </div>
+      </section>
+      <aside class="side-rail" aria-label="对局工具">
+        <div class="tablist" role="tablist" aria-label="对局工具">
+          <button type="button" class="tab" role="tab" id="coach-tab" aria-controls="coach" aria-selected="true">教练提示</button>
+          <button type="button" class="tab" role="tab" id="review-tab" aria-controls="review" aria-selected="false" tabindex="-1">棋谱复盘</button>
+        </div>
+        <div class="panel-content" id="coach" role="tabpanel" aria-labelledby="coach-tab">
+          <div id="coach-content">
+            <p class="coach-message" id="coach-message" aria-live="polite">落子前可向教练获取提示。</p>
+            <p class="coach-detail" id="coach-detail" hidden></p>
+            <div class="coach-controls"><button type="button" class="button compact" id="hint">获取提示</button></div>
+          </div>
+        </div>
+        <div class="panel-content" id="review" role="tabpanel" aria-labelledby="review-tab" hidden>
+          <p class="note" id="review-empty" hidden>这盘棋还没有落子。</p>
+          <div id="review-content">
+            <div class="review-nav">
+              <button type="button" class="button compact" id="previous"><svg class="icon small"><use href="#i-left"/></svg>上一手</button>
+              <p id="review-step" aria-live="polite"></p>
+              <button type="button" class="button compact" id="next">下一手<svg class="icon small"><use href="#i-right"/></svg></button>
+            </div>
+            <section class="review-group" id="key-moves">
+              <header class="review-head"><h2>关键手</h2><button type="button" class="button text compact" id="analyze">分析关键手</button></header>
+              <div class="lessons" aria-label="示例关键手" id="lessons"></div>
+            </section>
+            <section class="review-group review-coach" id="review-coach">
+              <h2>教练提示</h2>
+              <div id="review-hint"></div>
+            </section>
+            <div class="review-group">
+              <div class="review-actions">
+                <button type="button" class="button text compact" data-demo="从此处重下">从此处重下</button>
+                <button type="button" class="button text compact" data-demo="对照实战">对照实战</button>
+                <button type="button" class="button text compact" id="original">回到原局</button>
+              </div>
+              <details class="branches"><summary>重下分支</summary><p>当前没有保存的分支。</p></details>
+            </div>
+          </div>
+        </div>
+        <footer class="game-summary" aria-label="本局设置">
+          <span id="summary-game">19 路围棋</span><span class="summary-separator" aria-hidden="true">·</span>
+          <span id="summary-opponent">KataGo</span><span class="summary-separator" aria-hidden="true">·</span>
+          <span class="stone" id="side-stone"></span><span id="summary-side">执黑</span>
+        </footer>
+      </aside>
+    </div>
+  </section>
+<section id="report-view" class="view report-view" hidden>
+  <div class="report-shell">
+    <header class="report-heading">
+      <div><h1 class="report-title">训练报告</h1><p class="report-subtitle">9×9 自由五子棋　/　本地训练</p></div>
+    </header>
+    <div class="report-meta" aria-label="训练概要">
+      <div class="report-meta-item"><strong>100</strong>训练轮次</div><div class="report-meta-item"><strong>1,600</strong>自我对弈</div><div class="report-meta-item"><strong>39,780</strong>训练局面</div><div class="report-meta-item"><strong>22 分钟</strong>训练用时</div><div class="report-meta-item"><strong>RTX 4060</strong>Laptop</div>
+    </div>
+    <div class="report-grid">
+      <article class="report-panel report-chart-panel" aria-labelledby="report-chart-title">
+        <div class="report-panel-head"><div><h2 id="report-chart-title" class="report-panel-title">训练损失</h2><p class="report-panel-note">横轴为训练轮次</p></div></div>
+        <svg class="report-chart" viewBox="0 0 760 234" role="img" aria-label="100 轮策略损失由 4.3998 降至 3.1715">
+          <text x="44" y="19">策略损失</text>
+          <g transform="translate(0 19)">
+            <path class="grid" fill="none" d="M44 16H734 M44 99H734 M44 182H734"/>
+            <path class="axis" fill="none" d="M44 16V182H734"/>
+            <text x="36" y="21" text-anchor="end">4.5</text><text x="36" y="104" text-anchor="end">3.75</text><text x="36" y="187" text-anchor="end">3.0</text>
+            <text x="44" y="205" text-anchor="middle">1</text><text x="246" y="205" text-anchor="middle">30</text><text x="455" y="205" text-anchor="middle">60</text><text x="664" y="205" text-anchor="middle">90</text><text x="734" y="205" text-anchor="middle">100</text>
+            <path class="policy-line" d="M 44.0,27.1 L 51.0,28.0 L 57.9,28.2 L 64.9,29.1 L 71.9,29.7 L 78.8,30.0 L 85.8,30.1 L 92.8,30.8 L 99.8,32.0 L 106.7,32.1 L 113.7,32.7 L 120.7,33.2 L 127.6,33.9 L 134.6,35.0 L 141.6,35.4 L 148.5,36.9 L 155.5,37.3 L 162.5,39.3 L 169.5,39.9 L 176.4,41.3 L 183.4,42.4 L 190.4,42.5 L 197.3,44.8 L 204.3,45.6 L 211.3,45.1 L 218.2,48.1 L 225.2,47.8 L 232.2,50.8 L 239.2,52.3 L 246.1,54.2 L 253.1,56.5 L 260.1,56.0 L 267.0,57.3 L 274.0,57.2 L 281.0,59.0 L 287.9,61.6 L 294.9,62.5 L 301.9,63.9 L 308.8,64.0 L 315.8,64.3 L 322.8,66.8 L 329.8,69.6 L 336.7,68.4 L 343.7,68.9 L 350.7,72.9 L 357.6,71.8 L 364.6,74.4 L 371.6,80.9 L 378.5,79.5 L 385.5,82.0 L 392.5,84.1 L 399.5,87.6 L 406.4,88.3 L 413.4,87.9 L 420.4,89.8 L 427.3,93.4 L 434.3,91.2 L 441.3,94.2 L 448.2,93.0 L 455.2,97.1 L 462.2,101.9 L 469.2,100.8 L 476.1,104.4 L 483.1,104.5 L 490.1,103.9 L 497.0,106.7 L 504.0,105.4 L 511.0,111.9 L 517.9,110.1 L 524.9,115.5 L 531.9,113.0 L 538.8,113.1 L 545.8,117.7 L 552.8,120.5 L 559.8,116.7 L 566.7,124.8 L 573.7,123.9 L 580.7,127.5 L 587.6,129.9 L 594.6,125.8 L 601.6,133.0 L 608.5,136.2 L 615.5,136.8 L 622.5,144.5 L 629.5,134.6 L 636.4,143.3 L 643.4,142.9 L 650.4,143.4 L 657.3,149.2 L 664.3,152.8 L 671.3,148.9 L 678.2,149.6 L 685.2,155.9 L 692.2,152.8 L 699.2,159.3 L 706.1,150.9 L 713.1,155.6 L 720.1,160.4 L 727.0,158.6 L 734.0,163.0"/>
+          </g>
+        </svg>
+        <svg class="report-chart" viewBox="0 0 760 234" role="img" aria-label="100 轮价值损失由 0.5305 变化至 0.5127">
+          <text x="44" y="19">价值损失</text>
+          <g transform="translate(0 19)">
+            <path class="grid" fill="none" d="M44 16H734 M44 99H734 M44 182H734"/>
+            <path class="axis" fill="none" d="M44 16V182H734"/>
+            <text x="36" y="21" text-anchor="end">0.80</text><text x="36" y="104" text-anchor="end">0.625</text><text x="36" y="187" text-anchor="end">0.45</text>
+            <text x="44" y="205" text-anchor="middle">1</text><text x="246" y="205" text-anchor="middle">30</text><text x="455" y="205" text-anchor="middle">60</text><text x="664" y="205" text-anchor="middle">90</text><text x="734" y="205" text-anchor="middle">100</text>
+            <path class="value-line" d="M 44.0,143.8 L 51.0,96.2 L 57.9,45.6 L 64.9,56.4 L 71.9,63.1 L 78.8,62.1 L 85.8,89.1 L 92.8,59.4 L 99.8,59.1 L 106.7,72.0 L 113.7,52.6 L 120.7,62.5 L 127.6,62.1 L 134.6,55.6 L 141.6,60.9 L 148.5,47.8 L 155.5,45.1 L 162.5,63.6 L 169.5,56.0 L 176.4,50.9 L 183.4,56.5 L 190.4,47.2 L 197.3,58.7 L 204.3,56.8 L 211.3,46.4 L 218.2,40.4 L 225.2,45.3 L 232.2,41.4 L 239.2,50.0 L 246.1,58.5 L 253.1,45.7 L 260.1,55.6 L 267.0,52.2 L 274.0,48.6 L 281.0,55.8 L 287.9,51.0 L 294.9,58.4 L 301.9,45.7 L 308.8,50.4 L 315.8,57.9 L 322.8,63.2 L 329.8,67.4 L 336.7,66.3 L 343.7,64.8 L 350.7,73.5 L 357.6,72.1 L 364.6,69.8 L 371.6,75.6 L 378.5,72.8 L 385.5,93.2 L 392.5,77.0 L 399.5,73.8 L 406.4,81.2 L 413.4,100.8 L 420.4,80.4 L 427.3,93.6 L 434.3,95.6 L 441.3,105.8 L 448.2,95.5 L 455.2,118.0 L 462.2,112.9 L 469.2,107.0 L 476.1,114.4 L 483.1,111.5 L 490.1,123.8 L 497.0,103.2 L 504.0,127.5 L 511.0,115.1 L 517.9,115.1 L 524.9,119.1 L 531.9,129.0 L 538.8,128.3 L 545.8,128.6 L 552.8,135.0 L 559.8,136.5 L 566.7,146.6 L 573.7,122.5 L 580.7,123.2 L 587.6,129.8 L 594.6,126.0 L 601.6,147.0 L 608.5,141.6 L 615.5,136.5 L 622.5,129.9 L 629.5,130.0 L 636.4,149.2 L 643.4,132.4 L 650.4,140.9 L 657.3,156.3 L 664.3,152.8 L 671.3,144.5 L 678.2,150.5 L 685.2,149.9 L 692.2,148.7 L 699.2,151.6 L 706.1,153.2 L 713.1,150.4 L 720.1,147.3 L 727.0,153.7 L 734.0,152.2"/>
+          </g>
+        </svg>
+        <p class="report-chart-caption">模型棋力由独立对局与战术题衡量。</p>
+      </article>
+      <article class="report-panel" aria-labelledby="report-level-title">
+        <div class="report-panel-head"><div><h2 id="report-level-title" class="report-panel-title">桌面实验档位</h2><p class="report-panel-note">初、中、高三档实验权重</p></div></div>
+        <div class="report-table-wrap"><table class="report-table"><thead><tr><th>实验档位</th><th>轮次</th><th>策略损失</th><th>价值损失</th><th>一步成五</th><th>唯一防点</th></tr></thead>
+          <tbody><tr><td><i class="report-level"></i>初级实验</td><td>1</td><td>4.3998</td><td>0.5305</td><td>50%</td><td>0%</td></tr><tr><td><i class="report-level"></i>中级实验</td><td>30</td><td>4.1549</td><td>0.7103</td><td>8%</td><td>0%</td></tr><tr><td><i class="report-level high"></i>高级实验</td><td>100</td><td>3.1715</td><td>0.5127</td><td>25%</td><td>8%</td></tr></tbody></table></div>
+        <p class="report-footnote"><strong>对局比较</strong>　第 30 轮对第 1 轮得分率 80.00%；第 100 轮对第 30 轮得分率 73.75%。每组 40 个开局、双方换先，共 80 盘。各类战术题各 12 题，原验收结果为未通过。</p>
+        <p class="report-footnote"><strong>运行摘要</strong>　累计训练 22.00 分钟 · 平均 4,364 盘/小时 · PyTorch 张量峰值 51.9 MiB</p>
+      </article>
+    </div>
+    <nav class="report-links" aria-label="报告原始资料"><a href="../../app/runs/local-4060/metrics.csv">逐轮训练日志 CSV</a><a href="../../app/runs/local-4060/evaluation-1.html">换色对局与战术题详情</a><a href="../../app/runs/local-4060/evaluation-1.json">原始评测 JSON</a><a href="../../app/runs/local-4060/gpu-samples.csv">GPU 采样 CSV</a></nav>
+  </div>
+</section>
+</main>
+<dialog id="setup-dialog" aria-labelledby="setup-title">
+  <h2 id="setup-title" class="setup-title">新开一局</h2>
+  <form id="setup-form" class="setup-form">
+    <div class="setup-fields">
+      <label class="setup-field" for="game">
+        棋种
+        <select class="setup-control" id="game" name="game">
+          <option value="go19" selected>19 路围棋</option>
+          <option value="go9">9 路围棋</option>
+          <option value="gomoku">五子棋</option>
+        </select>
+      </label>
+      <p id="setup-rules" class="setup-rules">19 路围棋 · 面积计分 · 白贴 7.5 点</p>
+      <label class="setup-field" for="side">
+        执子
+        <select class="setup-control" id="side" name="side">
+          <option value="执黑" selected>执黑</option>
+          <option value="执白">执白</option>
+        </select>
+      </label>
+      <label class="setup-field" for="opponent">
+        陪练对手
+        <select class="setup-control" id="opponent" name="opponent">
+          <option value="KataGo" selected>KataGo</option>
+          <option value="本地双人">本地双人</option>
+        </select>
+      </label>
+    </div>
+    <details class="setup-advanced">
+      <summary>权重管理</summary>
+      <div class="setup-advanced-body">
+        <button class="button" id="import-models" type="button">导入三档权重</button>
+      </div>
+    </details>
+    <div class="setup-actions">
+      <button class="button" id="cancel-setup" type="button">取消</button>
+      <button class="button primary" id="confirm-setup" type="submit">开始对局</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="demo-dialog" aria-labelledby="demo-title">
+  <h2 id="demo-title"></h2>
+  <p>这是界面预览，棋谱和权重文件请在棋习桌面应用中使用。</p>
+  <form method="dialog" class="dialog-actions"><button class="button">返回预览</button><button class="button primary" type="button" id="load-sample" hidden>载入示例棋局</button></form>
+</dialog>
+<script>
+const get = id => document.getElementById(id);
+const variants = {
+  go19: { size: 19, title: '围棋', meta: '19 路围棋　/　面积计分　/　白贴 7.5 点',
+    moves: 'Q16 D4 D16 Q4 R14 O17 C14 F16 C17 D17 E17 E16 C16 C15 D14 F17 Q14 P16 Q15 R16 R15 P15 P14 Q13 Q17 R17 O15 O16 D6 O4 O14 S16 S15 S17 R18 S18'.split(' '),
+    lessons: [33, 25, 12], region: ['Q15','R15','R16','S15','S16'], hint: '观察右上角白棋的连接。先数相邻棋块的气，再判断哪里值得补一手。', detail: '可以试摆 Q15 附近的连接，比较双方棋块的气。' },
+  go9: { size: 9, title: '围棋', meta: '9 路围棋　/　面积计分　/　白贴 7.5 点',
+    moves: 'G7 C3 C7 G3 F7 G6 F6 E7 D7 E6 C5 B6 D6 F3'.split(' '),
+    lessons: [11, 8, 5], region: ['D7','E7','F7','D6','E6'], hint: '观察上方相邻棋块的气，留意断点。', detail: '可以从 E6 周围观察连接。' },
+  gomoku: { size: 9, title: '五子棋', meta: '9×9 五子棋　/　自由规则　/　五连及以上获胜',
+    moves: 'E5 F5 E4 D6 F4 D4 G4 H4 D5 C6'.split(' '),
+    lessons: [9, 7, 5], region: ['D4','E4','F4','G4','H4'], hint: '观察黑棋在第 4 行的连续棋形，留意两端是否还有空位。', detail: 'D4 和 H4 上已有白棋。' },
+};
+const alphabet = 'ABCDEFGHJKLMNOPQRST';
+const board = get('board');
+const context = board.getContext('2d');
+let settings = {type:'go19', side:'执黑', opponent:'KataGo'};
+let sample = true;
+let game = variants.go19;
+let moves = [...game.moves];
+let cursor = moves.length;
+let lesson;
+let stage = 0;
+let route = 'play';
+
+function drawBoard() {
+  const size = game.size;
+  const width = board.width;
+  const margin = size === 19 ? 74 : 99;
+  const lineSpan = width - 2 * margin;
+  const step = lineSpan / (size - 1);
+  const end = width - margin;
+  context.clearRect(0, 0, width, width);
+  const wood = context.createLinearGradient(0, 0, width, width);
+  wood.addColorStop(0, '#e9c795');
+  wood.addColorStop(.52, '#e5bb85');
+  wood.addColorStop(1, '#dfb17a');
+  context.fillStyle = wood;
+  context.fillRect(0, 0, width, width);
+
+  for (let i = 0; i < 134; i += 1) {
+    const y = i * 8.9 + Math.sin(i * 14.16) * 3;
+    context.beginPath();
+    context.moveTo(0, y);
+    context.bezierCurveTo(width * .30, y + Math.sin(i * 71) * 12, width * .68, y + Math.sin(i * 31) * 15, width, y + Math.sin(i) * 6);
+    context.lineWidth = i % 9 === 0 ? 2 : 1;
+    context.strokeStyle = i % 3 === 0 ? '#8e5a2e0e' : '#fef0cd33';
+    context.stroke();
+  }
+  context.strokeStyle = '#80533051';
+  context.lineWidth = 2;
+  context.strokeRect(8, 8, width - 16, width - 16);
+  context.strokeStyle = '#694d34';
+  context.lineWidth = size === 19 ? 1.9 : 2.25;
+  context.beginPath();
+  for (let i = 0; i < size; i += 1) {
+    const p = margin + i * step;
+    context.moveTo(margin, p);
+    context.lineTo(end, p);
+    context.moveTo(p, margin);
+    context.lineTo(p, end);
+  }
+  context.stroke();
+  context.lineWidth = 2.8;
+  context.strokeRect(margin, margin, lineSpan, lineSpan);
+  context.font = '500 23px ' + getComputedStyle(board).getPropertyValue('--board-font');
+  context.textAlign = 'center';
+  context.textBaseline = 'middle';
+  context.fillStyle = '#66482e';
+  for (let i = 0; i < size; i += 1) {
+    const p = margin + i * step;
+    context.fillText(alphabet[i], p, margin - 34);
+    context.fillText(alphabet[i], p, end + 34);
+    context.fillText(String(size - i), margin - 37, p);
+    context.fillText(String(size - i), end + 37, p);
+  }
+  function dot(x,y,radius,fill) {
+    context.fillStyle = fill;
+    context.beginPath();
+    context.arc(x,y,radius,0,Math.PI * 2);
+    context.fill();
+  }
+  function xy(square) {
+    return [margin + alphabet.indexOf(square[0]) * step, margin + (size - Number(square.slice(1))) * step];
+  }
+  const stars = size === 19 ? [3,9,15].flatMap(x => [3,9,15].map(y => [x,y])) : [[2,2],[6,2],[4,4],[2,6],[6,6]];
+  for (const [x,y] of stars) dot(margin + x * step, margin + y * step, size === 19 ? 5.9 : 7, '#624730');
+
+  const radius = step * .442;
+  moves.slice(0,cursor).forEach((square,index) => {
+    if (square === null) return;
+    const [x,y] = xy(square);
+    const black = index % 2 === 0;
+    const face = context.createRadialGradient(x-radius*.30,y-radius*.38,0,x,y,radius);
+    face.addColorStop(0,black ? '#4a453e' : '#fffbf0');
+    face.addColorStop(.76,black ? '#2b2926' : '#f6eddf');
+    face.addColorStop(1,black ? '#1b1a18' : '#dfd0b8');
+    context.shadowColor = '#321b1271';
+    context.shadowBlur = size === 19 ? 4 : 8;
+    context.shadowOffsetY = size === 19 ? 3 : 5;
+    dot(x,y,radius,face);
+    context.shadowBlur = 0;
+    context.shadowOffsetY = 0;
+    if (index === cursor - 1) {
+      context.beginPath();
+      context.arc(x,y,Math.max(5,step*.13),0,Math.PI*2);
+      context.strokeStyle = black ? '#f4cca9' : '#9c4d34';
+      context.lineWidth = 2.6;
+      context.stroke();
+    }
+  });
+  if (stage >= 2 && cursor) {
+    const points = game.region.map(xy);
+    const x = Math.min(...points.map(p=>p[0])) - step*.48;
+    const y = Math.min(...points.map(p=>p[1])) - step*.48;
+    const w = Math.max(...points.map(p=>p[0])) + step*.48 - x;
+    const h = Math.max(...points.map(p=>p[1])) + step*.48 - y;
+    context.fillStyle = '#b7522920';
+    context.fillRect(x,y,w,h);
+    context.strokeStyle = '#a94729';
+    context.lineWidth = 3;
+    context.setLineDash([8,6]);
+    context.strokeRect(x,y,w,h);
+    context.setLineDash([]);
+  }
+  const boardLabel = game.meta.split('　')[0] + (sample ? '示例棋盘' : '棋盘');
+  board.setAttribute('aria-label', boardLabel + '，第 ' + cursor + ' 手');
+}
+
+
+function putLessons() {
+  get('lessons').replaceChildren(...game.lessons.map(ply => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'lesson';
+    button.setAttribute('aria-pressed', String(ply === lesson));
+    const text = document.createElement('span');
+    text.textContent = '第 ' + ply + ' 手';
+    const square = document.createElement('span');
+    square.textContent = game.moves[ply - 1];
+    button.append(text, square);
+    button.onclick = () => selectLesson(ply);
+    return button;
+  }));
+}
+
+function selectLesson(ply) {
+  lesson = ply;
+  cursor = ply - 1;
+  stage = 2;
+  update();
+}
+
+function moveReview(delta) {
+  cursor += delta;
+  lesson = undefined;
+  stage = 0;
+  update();
+}
+
+function isScoring() {
+  return game !== variants.gomoku && moves.length >= 2 &&
+    moves[moves.length - 1] === null && moves[moves.length - 2] === null;
+}
+
+function update() {
+  const reviewing = route === 'review';
+  const scoring = isScoring();
+  get('screen-title').textContent = reviewing ? '棋谱复盘' : game.title + '对局';
+  get('sample-label').hidden = !sample;
+  for (const [id, selected] of [['coach-tab', !reviewing], ['review-tab', reviewing]]) {
+    const tab = get(id);
+    tab.setAttribute('aria-selected', String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+  }
+  get('review').hidden = !reviewing;
+  get('coach').hidden = reviewing;
+  (reviewing ? get('review-hint') : get('coach')).append(get('coach-content'));
+  get('review-empty').hidden = moves.length > 0;
+  get('review-content').hidden = moves.length === 0;
+  get('turn-stone').hidden = reviewing || scoring;
+  get('turn-stone').classList.toggle('light', Boolean(cursor % 2));
+  const nextColor = cursor % 2 ? '白' : '黑';
+  let turnLabel = '轮到' + nextColor + '方落子';
+  if (reviewing) turnLabel = lesson ? '关键手前的局面' : '回放局面';
+  else if (scoring) turnLabel = '双方停着，等待数子';
+  get('turn-label').textContent = turnLabel;
+  get('move-number').textContent = cursor ? '第 ' + cursor + ' 手' : '等待首手';
+  const recent = moves.slice(Math.max(0,cursor - 3),cursor);
+  const recentText = recent.map((square,index) => {
+    const start = cursor - recent.length;
+    return ((start + index) % 2 ? '白 ' : '黑 ') + (square ?? '停着');
+  }).join('，');
+  const lastMove = get('last-move');
+  lastMove.textContent = cursor ? '末手 ' + (moves[cursor - 1] ?? '停着') : '';
+  lastMove.title = recentText ? '最近三手：' + recentText : '';
+  lastMove.hidden = !cursor;
+  lastMove.previousElementSibling.hidden = !cursor;
+  get('board-tools').hidden = reviewing || game === variants.gomoku;
+  get('pass').hidden = scoring;
+  get('resume').hidden = !scoring;
+  get('score').hidden = !scoring;
+  get('previous').disabled = cursor === 0;
+  get('next').disabled = cursor === moves.length;
+  get('review-step').textContent = cursor + ' / ' + moves.length;
+  get('key-moves').hidden = !sample;
+  get('review-coach').hidden = !lesson;
+  get('hint').textContent = ['获取提示','标出区域','查看变化','已显示变化'][stage];
+  get('hint').disabled = !sample || !cursor || stage === 3 || (!reviewing && scoring);
+  get('coach-message').textContent = stage ? game.hint : '落子前可向教练获取提示。';
+  get('coach-detail').hidden = stage < 2;
+  get('coach-detail').textContent = stage >= 3 ? game.detail : '观察棋盘上标出的区域。';
+  get('summary-game').textContent = game.meta.split('　')[0];
+  get('summary-side').textContent = settings.side;
+  get('summary-opponent').textContent = settings.opponent;
+  get('side-stone').classList.toggle('light', settings.side === '执白');
+  putLessons();
+  drawBoard();
+}
+
+function setRoute() {
+  const hash = location.hash.slice(1);
+  route = hash === 'report' ? 'report' : hash === 'review' ? 'review' : 'play';
+  get('desk').hidden = route === 'report';
+  get('report-view').hidden = route !== 'report';
+  document.querySelector('.top-actions').hidden = route === 'report';
+  for (const [id, active] of [['play-nav',route !== 'report'],['report-nav',route === 'report']]) {
+    if (active) get(id).setAttribute('aria-current','page');
+    else get(id).removeAttribute('aria-current');
+  }
+  if (route === 'review') {
+    lesson = sample ? game.lessons[0] : undefined;
+    cursor = lesson ? lesson - 1 : moves.length;
+    stage = lesson ? 2 : 0;
+  } else if (route === 'play') {
+    cursor = moves.length;
+    lesson = undefined;
+    stage = sample ? 1 : 0;
+  }
+  window.scrollTo(0,0);
+  update();
+  if (hash === 'setup' && !get('setup-dialog').open) openSetup();
+}
+
+function showDialogue(title, text, canLoadSample = false) {
+  get('demo-title').textContent = title;
+  get('demo-dialog').querySelector('p').textContent = text;
+  get('load-sample').hidden = !canLoadSample;
+  get('demo-dialog').showModal();
+}
+
+function opponents(type) {
+  return type === 'gomoku'
+    ? ['初级实验 · 第 1 轮','中级实验 · 第 30 轮','高级实验 · 第 100 轮','本地双人']
+    : ['KataGo','本地双人'];
+}
+
+function updateSetupFields(preferredOpponent) {
+  const type = get('game').value;
+  const names = opponents(type);
+  get('opponent').replaceChildren(...names.map(name => new Option(name)));
+  if (names.includes(preferredOpponent)) get('opponent').value = preferredOpponent;
+  get('setup-rules').textContent = variants[type].meta.split('　/　').slice(1).join(' · ');
+}
+
+function openSetup() {
+  get('game').value = settings.type;
+  get('side').value = settings.side;
+  updateSetupFields(settings.opponent);
+  get('setup-dialog').querySelector('details').open = false;
+  get('setup-dialog').showModal();
+}
+
+function goToPlay() {
+  if (location.hash !== '#play') location.hash = 'play';
+  else setRoute();
+}
+
+function loadSample() {
+  sample = true;
+  moves = [...game.moves];
+  get('demo-dialog').close();
+  goToPlay();
+}
+
+get('setup-form').onsubmit = event => {
+  event.preventDefault();
+  settings = {type:get('game').value, side:get('side').value, opponent:get('opponent').value};
+  game = variants[settings.type];
+  sample = false;
+  moves = [];
+  cursor = 0;
+  lesson = undefined;
+  stage = 0;
+  get('setup-dialog').close();
+  goToPlay();
+};
+get('game').onchange = () => updateSetupFields();
+get('new-game').onclick = openSetup;
+get('cancel-setup').onclick = () => get('setup-dialog').close();
+get('import-models').onclick = () => showDialogue('导入三档权重','这是界面预览。模型权重可在棋习桌面应用中导入。');
+get('open-record').onclick = () => showDialogue('打开棋谱','可以载入示例棋局继续查看预览。本地棋谱可在棋习桌面应用中打开。',true);
+get('load-sample').onclick = loadSample;
+get('coach-tab').onclick = goToPlay;
+get('review-tab').onclick = () => { location.hash = 'review'; };
+get('original').onclick = goToPlay;
+for (const [from,to,key] of [['coach-tab','review-tab','ArrowRight'],['review-tab','coach-tab','ArrowLeft']]) {
+  get(from).onkeydown = event => {
+    if (event.key !== key) return;
+    event.preventDefault();
+    const tab = get(to);
+    tab.focus();
+    tab.click();
+  };
+}
+get('hint').onclick = () => { stage += 1; update(); };
+get('analyze').onclick = () => selectLesson(game.lessons[0]);
+get('previous').onclick = () => moveReview(-1);
+get('next').onclick = () => moveReview(1);
+get('pass').onclick = () => { moves.push(null); cursor = moves.length; stage = 0; update(); };
+get('resume').onclick = () => { moves.splice(-2); cursor = moves.length; stage = sample ? 1 : 0; update(); };
+get('score').onclick = () => showDialogue('确认数子','可在棋习桌面应用中标记死子并确认数子。');
+for (const button of document.querySelectorAll('[data-demo]')) {
+  button.onclick = () => showDialogue(button.dataset.demo,'这项操作可在棋习桌面应用中使用。');
+}
+window.addEventListener('hashchange',setRoute);
+setRoute();
+</script>
+</body>
+</html>

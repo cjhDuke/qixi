@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>棋习 · 对局室</title>
+<!-- QIXI_SESSION -->
+<link rel="stylesheet" href="/ui/layout.css">
+<link rel="stylesheet" href="/ui/glass.css">
+</head>
+<body class="liquid-controls">
+<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" style="position:absolute">
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 6.5h6l2 2h9v10h-17z"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-left" viewBox="0 0 24 24"><path d="m14 6-6 6 6 6"/></symbol>
+  <symbol id="i-right" viewBox="0 0 24 24"><path d="m10 6 6 6-6 6"/></symbol>
+</svg>
+<header class="topbar">
+  <div class="top-inner">
+    <div class="header-glass-host" id="glass-header-surface" aria-hidden="true"></div>
+    <a class="brand" href="#play" aria-label="棋习对局室">
+      <span class="brand-mark"><svg viewBox="0 0 32 32" aria-hidden="true">
+        <path d="M7 7h18v18H7zm0 9h18M16 7v18" fill="none" stroke="currentColor" stroke-width="1"/>
+        <circle cx="16" cy="16" r="3.7" fill="currentColor"/><circle cx="25" cy="7" r="2.3" fill="#a9583e"/>
+      </svg></span>
+      <span class="brand-name">棋习</span>
+    </a>
+    <div class="nav" id="glass-nav"></div>
+    <div class="top-actions" id="glass-main-actions"></div>
+  </div>
+</header>
+<main class="main">
+  <section id="desk" class="view">
+    <div class="page-head">
+      <h1 id="screen-title">围棋对局</h1>
+      <span class="sample-label glass-chip" id="mode-label" hidden></span>
+    </div>
+    <div class="workspace">
+      <section class="board-card" aria-label="棋盘与对局状态">
+        <div class="glass-layer-host" id="glass-board-surface" aria-hidden="true"></div>
+        <div class="board-area">
+          <canvas class="board-canvas" id="board" width="1184" height="1184" tabindex="0" aria-label="棋盘，使用方向键定位后按回车或空格落子"></canvas>
+        </div>
+        <div class="board-footer">
+          <div class="glass-layer-host" id="glass-board-footer-surface" aria-hidden="true"></div>
+          <span class="turn"><span class="stone" id="turn-stone"></span><span id="turn-label" role="status">正在启动对局室…</span></span>
+          <span class="board-meta"><span id="move-number">等待首手</span><i id="move-separator" aria-hidden="true" hidden></i><span id="last-move" hidden></span></span>
+          <div class="board-tools" id="board-tools">
+            <button type="button" class="button compact glass-control" id="pass">停着</button>
+            <button type="button" class="button compact" id="resume" hidden>恢复对弈</button>
+            <button type="button" class="button compact" id="score" hidden>确认数子</button>
+          </div>
+        </div>
+      </section>
+      <aside class="side-rail" aria-label="对局工具">
+        <div class="sidebar-glass-host" id="glass-sidebar-surface" aria-hidden="true"></div>
+        <div class="tablist" id="glass-side-tabs"></div>
+        <div class="panel-content" id="coach" role="region" aria-label="教练提示">
+          <div id="coach-content">
+            <div class="glass-layer-host" id="glass-coach-surface" aria-hidden="true"></div>
+            <p class="coach-message" id="coach-message" aria-live="polite">落子前可向教练获取提示。</p>
+            <p class="coach-detail" id="coach-detail" hidden></p>
+            <div class="coach-controls" id="glass-hint"></div>
+          </div>
+        </div>
+        <div class="panel-content" id="review" role="region" aria-label="棋谱复盘" hidden>
+          <p class="note" id="review-empty" hidden>这盘棋还没有落子。</p>
+          <div id="review-content">
+            <div class="review-nav">
+              <div id="glass-previous"></div>
+              <p class="glass-chip" id="review-step" aria-live="polite"></p>
+              <div id="glass-next"></div>
+            </div>
+            <section class="review-group" id="key-moves">
+              <div class="glass-layer-host" id="glass-key-moves-surface" aria-hidden="true"></div>
+              <header class="review-head"><h2>关键手</h2><button type="button" class="button text compact glass-control" id="analyze">分析关键手</button></header>
+              <div class="lessons" aria-label="关键手" id="lessons"></div>
+            </section>
+            <section class="review-group review-coach" id="review-coach">
+              <h2>教练提示</h2>
+              <div id="review-hint"></div>
+            </section>
+            <div class="review-group">
+              <div class="review-actions" id="glass-review-actions"></div>
+              <details class="branches"><summary class="glass-control">重下分支</summary><div id="branch-list"></div><p id="branch-empty">当前没有保存的分支。</p></details>
+            </div>
+          </div>
+        </div>
+        <footer class="game-summary" aria-label="本局设置">
+          <div class="glass-layer-host" id="glass-summary-surface" aria-hidden="true"></div>
+          <span id="summary-game">19 路围棋</span><span class="summary-separator" aria-hidden="true">·</span>
+          <span id="summary-opponent">KataGo</span><span class="summary-separator" aria-hidden="true">·</span>
+          <span class="stone" id="side-stone"></span><span id="summary-side">执黑</span>
+        </footer>
+      </aside>
+    </div>
+  </section>
+<section id="report-view" class="view report-view" hidden>
+  <div class="report-shell">
+    <header class="report-heading">
+      <div><h1 class="report-title">训练报告</h1><p class="report-subtitle">9×9 自由五子棋　/　本地训练</p></div>
+    </header>
+    <div class="report-meta" aria-label="训练概要">
+      <div class="report-glass-host" id="glass-report-meta-surface" aria-hidden="true"></div>
+      <div class="report-meta-item"><strong>100</strong>训练轮次</div><div class="report-meta-item"><strong>1,600</strong>自我对弈</div><div class="report-meta-item"><strong>39,780</strong>训练局面</div><div class="report-meta-item"><strong>22 分钟</strong>训练用时</div><div class="report-meta-item"><strong>RTX 4060</strong>Laptop</div>
+    </div>
+    <div class="report-grid">
+      <article class="report-panel report-chart-panel" aria-labelledby="report-chart-title">
+        <div class="report-glass-host" id="glass-report-chart-surface" aria-hidden="true"></div>
+        <div class="report-panel-head"><div><h2 id="report-chart-title" class="report-panel-title">训练损失</h2><p class="report-panel-note">横轴为训练轮次</p></div></div>
+        <svg class="report-chart" viewBox="0 0 760 234" role="img" aria-label="100 轮策略损失由 4.3998 降至 3.1715">
+          <text x="44" y="19">策略损失</text>
+          <g transform="translate(0 19)">
+            <path class="grid" fill="none" d="M44 16H734 M44 99H734 M44 182H734"/>
+            <path class="axis" fill="none" d="M44 16V182H734"/>
+            <text x="36" y="21" text-anchor="end">4.5</text><text x="36" y="104" text-anchor="end">3.75</text><text x="36" y="187" text-anchor="end">3.0</text>
+            <text x="44" y="205" text-anchor="middle">1</text><text x="246" y="205" text-anchor="middle">30</text><text x="455" y="205" text-anchor="middle">60</text><text x="664" y="205" text-anchor="middle">90</text><text x="734" y="205" text-anchor="middle">100</text>
+            <path class="policy-line" d="M 44.0,27.1 L 51.0,28.0 L 57.9,28.2 L 64.9,29.1 L 71.9,29.7 L 78.8,30.0 L 85.8,30.1 L 92.8,30.8 L 99.8,32.0 L 106.7,32.1 L 113.7,32.7 L 120.7,33.2 L 127.6,33.9 L 134.6,35.0 L 141.6,35.4 L 148.5,36.9 L 155.5,37.3 L 162.5,39.3 L 169.5,39.9 L 176.4,41.3 L 183.4,42.4 L 190.4,42.5 L 197.3,44.8 L 204.3,45.6 L 211.3,45.1 L 218.2,48.1 L 225.2,47.8 L 232.2,50.8 L 239.2,52.3 L 246.1,54.2 L 253.1,56.5 L 260.1,56.0 L 267.0,57.3 L 274.0,57.2 L 281.0,59.0 L 287.9,61.6 L 294.9,62.5 L 301.9,63.9 L 308.8,64.0 L 315.8,64.3 L 322.8,66.8 L 329.8,69.6 L 336.7,68.4 L 343.7,68.9 L 350.7,72.9 L 357.6,71.8 L 364.6,74.4 L 371.6,80.9 L 378.5,79.5 L 385.5,82.0 L 392.5,84.1 L 399.5,87.6 L 406.4,88.3 L 413.4,87.9 L 420.4,89.8 L 427.3,93.4 L 434.3,91.2 L 441.3,94.2 L 448.2,93.0 L 455.2,97.1 L 462.2,101.9 L 469.2,100.8 L 476.1,104.4 L 483.1,104.5 L 490.1,103.9 L 497.0,106.7 L 504.0,105.4 L 511.0,111.9 L 517.9,110.1 L 524.9,115.5 L 531.9,113.0 L 538.8,113.1 L 545.8,117.7 L 552.8,120.5 L 559.8,116.7 L 566.7,124.8 L 573.7,123.9 L 580.7,127.5 L 587.6,129.9 L 594.6,125.8 L 601.6,133.0 L 608.5,136.2 L 615.5,136.8 L 622.5,144.5 L 629.5,134.6 L 636.4,143.3 L 643.4,142.9 L 650.4,143.4 L 657.3,149.2 L 664.3,152.8 L 671.3,148.9 L 678.2,149.6 L 685.2,155.9 L 692.2,152.8 L 699.2,159.3 L 706.1,150.9 L 713.1,155.6 L 720.1,160.4 L 727.0,158.6 L 734.0,163.0"/>
+          </g>
+        </svg>
+        <svg class="report-chart" viewBox="0 0 760 234" role="img" aria-label="100 轮价值损失由 0.5305 变化至 0.5127">
+          <text x="44" y="19">价值损失</text>
+          <g transform="translate(0 19)">
+            <path class="grid" fill="none" d="M44 16H734 M44 99H734 M44 182H734"/>
+            <path class="axis" fill="none" d="M44 16V182H734"/>
+            <text x="36" y="21" text-anchor="end">0.80</text><text x="36" y="104" text-anchor="end">0.625</text><text x="36" y="187" text-anchor="end">0.45</text>
+            <text x="44" y="205" text-anchor="middle">1</text><text x="246" y="205" text-anchor="middle">30</text><text x="455" y="205" text-anchor="middle">60</text><text x="664" y="205" text-anchor="middle">90</text><text x="734" y="205" text-anchor="middle">100</text>
+            <path class="value-line" d="M 44.0,143.8 L 51.0,96.2 L 57.9,45.6 L 64.9,56.4 L 71.9,63.1 L 78.8,62.1 L 85.8,89.1 L 92.8,59.4 L 99.8,59.1 L 106.7,72.0 L 113.7,52.6 L 120.7,62.5 L 127.6,62.1 L 134.6,55.6 L 141.6,60.9 L 148.5,47.8 L 155.5,45.1 L 162.5,63.6 L 169.5,56.0 L 176.4,50.9 L 183.4,56.5 L 190.4,47.2 L 197.3,58.7 L 204.3,56.8 L 211.3,46.4 L 218.2,40.4 L 225.2,45.3 L 232.2,41.4 L 239.2,50.0 L 246.1,58.5 L 253.1,45.7 L 260.1,55.6 L 267.0,52.2 L 274.0,48.6 L 281.0,55.8 L 287.9,51.0 L 294.9,58.4 L 301.9,45.7 L 308.8,50.4 L 315.8,57.9 L 322.8,63.2 L 329.8,67.4 L 336.7,66.3 L 343.7,64.8 L 350.7,73.5 L 357.6,72.1 L 364.6,69.8 L 371.6,75.6 L 378.5,72.8 L 385.5,93.2 L 392.5,77.0 L 399.5,73.8 L 406.4,81.2 L 413.4,100.8 L 420.4,80.4 L 427.3,93.6 L 434.3,95.6 L 441.3,105.8 L 448.2,95.5 L 455.2,118.0 L 462.2,112.9 L 469.2,107.0 L 476.1,114.4 L 483.1,111.5 L 490.1,123.8 L 497.0,103.2 L 504.0,127.5 L 511.0,115.1 L 517.9,115.1 L 524.9,119.1 L 531.9,129.0 L 538.8,128.3 L 545.8,128.6 L 552.8,135.0 L 559.8,136.5 L 566.7,146.6 L 573.7,122.5 L 580.7,123.2 L 587.6,129.8 L 594.6,126.0 L 601.6,147.0 L 608.5,141.6 L 615.5,136.5 L 622.5,129.9 L 629.5,130.0 L 636.4,149.2 L 643.4,132.4 L 650.4,140.9 L 657.3,156.3 L 664.3,152.8 L 671.3,144.5 L 678.2,150.5 L 685.2,149.9 L 692.2,148.7 L 699.2,151.6 L 706.1,153.2 L 713.1,150.4 L 720.1,147.3 L 727.0,153.7 L 734.0,152.2"/>
+          </g>
+        </svg>
+        <p class="report-chart-caption">模型棋力由独立对局与战术题衡量。</p>
+      </article>
+      <article class="report-panel report-panel-table" aria-labelledby="report-level-title">
+        <div class="report-glass-host" id="glass-report-surface" aria-hidden="true"></div>
+        <div class="report-panel-head"><div><h2 id="report-level-title" class="report-panel-title">桌面实验档位</h2><p class="report-panel-note">初、中、高三档实验权重</p></div></div>
+        <div class="report-table-wrap"><table class="report-table"><thead><tr><th>实验档位</th><th>轮次</th><th>策略损失</th><th>价值损失</th><th>一步成五</th><th>唯一防点</th></tr></thead>
+          <tbody><tr><td><i class="report-level"></i>初级实验</td><td>1</td><td>4.3998</td><td>0.5305</td><td>50%</td><td>0%</td></tr><tr><td><i class="report-level"></i>中级实验</td><td>30</td><td>4.1549</td><td>0.7103</td><td>8%</td><td>0%</td></tr><tr><td><i class="report-level high"></i>高级实验</td><td>100</td><td>3.1715</td><td>0.5127</td><td>25%</td><td>8%</td></tr></tbody></table></div>
+        <p class="report-footnote"><strong>对局比较</strong>　第 30 轮对第 1 轮得分率 80.00%；第 100 轮对第 30 轮得分率 73.75%。每组 40 个开局、双方换先，共 80 盘。各类战术题各 12 题，原验收结果为未通过。</p>
+        <p class="report-footnote"><strong>运行摘要</strong>　累计训练 22.00 分钟 · 平均 4,364 盘/小时 · PyTorch 张量峰值 51.9 MiB</p>
+      </article>
+    </div>
+    <nav class="report-links" aria-label="报告原始资料"><a class="glass-control" target="_blank" rel="noopener" href="/report-data/metrics.csv">逐轮训练日志 CSV</a><a class="glass-control" target="_blank" rel="noopener" href="/report-data/evaluation-1.html">换色对局与战术题详情</a><a class="glass-control" target="_blank" rel="noopener" href="/report-data/evaluation-1.json">原始评测 JSON</a><a class="glass-control" target="_blank" rel="noopener" href="/report-data/gpu-samples.csv">GPU 采样 CSV</a></nav>
+  </div>
+</section>
+</main>
+<div id="glisse-root"></div>
+<script src="/ui/glisse-controls.js" defer></script>
+<script src="/ui/board.js" defer></script>
+<script src="/ui/desk.js" defer></script>
+</body>
+</html>

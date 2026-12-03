@@ -3,3 +3,4 @@ PyTorch 2.5.0+cpu，https://pytorch.org/。NumPy 与其余 Python 组件的版�
 KataGo v1.16.3（CPU / Eigen） https://github.com/lightvector/KataGo/releases/download/v1.16.3/katago-v1.16.3-eigen-windows-x64.zip
 围棋预训练模型 https://github.com/lightvector/KataGo/releases/tag/v1.4.5
 五子棋三个权重来自本项目 9×9 自我对弈训练，实测成绩见训练报告。
+离线界面使用 Glisse、React、React DOM 与 Scheduler。随包许可证见 ui/THIRD-PARTY-NOTICES.txt。新版界面使用系统已有 Microsoft Edge 作为窗口宿主。

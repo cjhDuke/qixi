@@ -1,0 +1,310 @@
+/* Canvas Go board renderer and input adapter. Load as a classic script. */
+(function (global) {
+  'use strict';
+
+  const COLUMNS = 'ABCDEFGHJKLMNOPQRST';
+  const EMPTY = 0;
+
+  function createQixiBoard(canvas, onMove) {
+    if (!canvas || typeof canvas.getContext !== 'function') {
+      throw new TypeError('createQixiBoard requires a canvas element');
+    }
+    if (typeof onMove !== 'function') {
+      throw new TypeError('createQixiBoard requires an onMove callback');
+    }
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas 2D is unavailable');
+    const baseCanvas = document.createElement('canvas');
+    const base = baseCanvas.getContext('2d');
+    if (!base) throw new Error('Canvas 2D is unavailable');
+
+    let state = null;
+    let target = null;
+    let baseKey = '';
+    let drawnKey = '';
+    let focused = false;
+    let pointerInside = false;
+    const live = document.createElement('span');
+    live.setAttribute('aria-live', 'polite');
+    live.setAttribute('aria-atomic', 'true');
+    live.style.cssText = 'position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0';
+    if (canvas.parentNode) canvas.parentNode.insertBefore(live, canvas.nextSibling);
+
+    canvas.tabIndex = canvas.tabIndex < 0 ? 0 : canvas.tabIndex;
+    canvas.setAttribute('role', 'application');
+    canvas.setAttribute('aria-keyshortcuts', 'ArrowUp ArrowDown ArrowLeft ArrowRight Enter Space');
+    canvas.style.touchAction = canvas.style.touchAction || 'manipulation';
+
+    function geometry() {
+      const size = state.size;
+      const width = canvas.width;
+      const margin = size === 19 ? 74 : 99;
+      const span = width - margin * 2;
+      return { size, width, margin, span, step: span / (size - 1) };
+    }
+
+    function drawBase(g) {
+      const key = `${g.size}:${g.width}:${canvas.height}`;
+      if (baseKey === key) return;
+      baseCanvas.width = g.width;
+      baseCanvas.height = canvas.height;
+      baseKey = key;
+      const width = g.width;
+      const end = g.margin + g.span;
+      base.clearRect(0, 0, width, canvas.height);
+      const wood = base.createLinearGradient(0, 0, width, width);
+      wood.addColorStop(0, '#e9c795');
+      wood.addColorStop(.52, '#e5bb85');
+      wood.addColorStop(1, '#dfb17a');
+      base.fillStyle = wood;
+      base.fillRect(0, 0, width, canvas.height);
+
+      for (let i = 0; i < 134; i += 1) {
+        const y = i * 8.9 + Math.sin(i * 14.16) * 3;
+        base.beginPath();
+        base.moveTo(0, y);
+        base.bezierCurveTo(width * .30, y + Math.sin(i * 71) * 12,
+          width * .68, y + Math.sin(i * 31) * 15, width, y + Math.sin(i) * 6);
+        base.lineWidth = i % 9 === 0 ? 2 : 1;
+        base.strokeStyle = i % 3 === 0 ? '#8e5a2e0e' : '#fef0cd33';
+        base.stroke();
+      }
+      base.strokeStyle = '#80533051';
+      base.lineWidth = 2;
+      base.strokeRect(8, 8, width - 16, width - 16);
+      base.strokeStyle = '#694d34';
+      base.lineWidth = g.size === 19 ? 1.9 : 2.25;
+      base.beginPath();
+      for (let i = 0; i < g.size; i += 1) {
+        const p = g.margin + i * g.step;
+        base.moveTo(g.margin, p);
+        base.lineTo(end, p);
+        base.moveTo(p, g.margin);
+        base.lineTo(p, end);
+      }
+      base.stroke();
+      base.lineWidth = 2.8;
+      base.strokeRect(g.margin, g.margin, g.span, g.span);
+      base.font = '500 23px ' + (getComputedStyle(canvas).getPropertyValue('--board-font').trim() || 'Segoe UI, sans-serif');
+      base.textAlign = 'center';
+      base.textBaseline = 'middle';
+      base.fillStyle = '#66482e';
+      for (let i = 0; i < g.size; i += 1) {
+        const p = g.margin + i * g.step;
+        base.fillText(COLUMNS[i], p, g.margin - 34);
+        base.fillText(COLUMNS[i], p, end + 34);
+        base.fillText(String(g.size - i), g.margin - 37, p);
+        base.fillText(String(g.size - i), end + 37, p);
+      }
+      const stars = g.size === 19
+        ? [3, 9, 15].flatMap(x => [3, 9, 15].map(y => [x, y]))
+        : [[2, 2], [6, 2], [4, 4], [2, 6], [6, 6]];
+      base.fillStyle = '#624730';
+      for (const [x, y] of stars) {
+        base.beginPath();
+        base.arc(g.margin + x * g.step, g.margin + y * g.step, g.size === 19 ? 5.9 : 7, 0, Math.PI * 2);
+        base.fill();
+      }
+    }
+
+    function pointName(point) {
+      const col = point % state.size;
+      return `${COLUMNS[col]}${state.size - Math.floor(point / state.size)}`;
+    }
+
+    function updateLabel() {
+      const modeText = state.mode === 'review' ? '复盘' : state.mode === 'branch' ? '重下分支' : '对局';
+      const positionText = target == null ? '' : `，光标 ${pointName(target)}`;
+      const title = `${state.size} 路棋盘，${modeText}${state.ended ? '，已结束' : ''}${positionText}。方向键移动，回车或空格落子。`;
+      canvas.setAttribute('aria-label', title);
+      live.textContent = target == null ? '' : `光标位于 ${pointName(target)}`;
+    }
+
+    function renderNow() {
+      if (!state || !Number.isInteger(state.size) || state.size < 2 ||
+          !Array.isArray(state.board) || state.board.length !== state.size * state.size) return;
+      const g = geometry();
+      drawBase(g);
+      ctx.save();
+      ctx.setLineDash([]);
+      ctx.shadowBlur = 0;
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = 0;
+      ctx.drawImage(baseCanvas, 0, 0);
+      const radius = g.step * .442;
+      for (let p = 0; p < state.board.length; p += 1) {
+        const color = state.board[p];
+        if (color !== 1 && color !== -1) continue;
+        const x = g.margin + (p % g.size) * g.step;
+        const y = g.margin + Math.floor(p / g.size) * g.step;
+        const black = color === 1;
+        const face = ctx.createRadialGradient(x - radius * .30, y - radius * .38, 0, x, y, radius);
+        face.addColorStop(0, black ? '#4a453e' : '#fffbf0');
+        face.addColorStop(.76, black ? '#2b2926' : '#f6eddf');
+        face.addColorStop(1, black ? '#1b1a18' : '#dfd0b8');
+        ctx.shadowColor = '#321b1271';
+        ctx.shadowBlur = g.size === 19 ? 4 : 8;
+        ctx.shadowOffsetY = g.size === 19 ? 3 : 5;
+        ctx.beginPath();
+        ctx.arc(x, y, radius, 0, Math.PI * 2);
+        ctx.fillStyle = face;
+        ctx.fill();
+        ctx.shadowBlur = 0;
+        ctx.shadowOffsetY = 0;
+        if (p === state.last) {
+          ctx.beginPath();
+          ctx.arc(x, y, Math.max(5, g.step * .13), 0, Math.PI * 2);
+          ctx.strokeStyle = black ? '#f4cca9' : '#9c4d34';
+          ctx.lineWidth = 2.6;
+          ctx.stroke();
+        }
+        if (state.dead && state.dead.includes(p)) {
+          ctx.strokeStyle = '#c53e25';
+          ctx.lineWidth = Math.max(3, g.step * .07);
+          ctx.beginPath();
+          ctx.moveTo(x - g.step * .16, y - g.step * .16);
+          ctx.lineTo(x + g.step * .16, y + g.step * .16);
+          ctx.moveTo(x + g.step * .16, y - g.step * .16);
+          ctx.lineTo(x - g.step * .16, y + g.step * .16);
+          ctx.stroke();
+        }
+      }
+      if (state.marks) {
+        ctx.strokeStyle = '#a94729';
+        ctx.lineWidth = 3;
+        for (const p of state.marks) {
+          if (!Number.isInteger(p) || p < 0 || p >= state.board.length) continue;
+          const x = g.margin + (p % g.size) * g.step;
+          const y = g.margin + Math.floor(p / g.size) * g.step;
+          const r = g.step * .25;
+          ctx.strokeRect(x - r, y - r, r * 2, r * 2);
+        }
+      }
+      if (target != null && (pointerInside || focused)) {
+        const x = g.margin + (target % g.size) * g.step;
+        const y = g.margin + Math.floor(target / g.size) * g.step;
+        const r = g.step * .43;
+        const arm = r * .48;
+        ctx.strokeStyle = focused ? '#265a46' : '#47735f';
+        ctx.lineWidth = Math.max(2, g.step * .04);
+        ctx.lineCap = 'round';
+        for (const [dx, dy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+          ctx.beginPath();
+          ctx.moveTo(x + dx * arm, y + dy * r);
+          ctx.lineTo(x + dx * r, y + dy * r);
+          ctx.lineTo(x + dx * r, y + dy * arm);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+      updateLabel();
+    }
+
+    function stateKey(next) {
+      return [next.size, next.board.join(','), next.last == null ? '' : next.last,
+        (next.marks || []).join(','), (next.dead || []).join(','), next.mode || '',
+        next.ended ? 1 : 0, next.canPass ? 1 : 0].join('|');
+    }
+
+    function redrawIfChanged() {
+      const key = state ? `${stateKey(state)}|${target == null ? '' : target}|${focused ? 1 : 0}|${pointerInside ? 1 : 0}|${canvas.width}x${canvas.height}` : '';
+      if (key === drawnKey) return;
+      drawnKey = key;
+      renderNow();
+    }
+
+    function setTarget(point) {
+      if (target === point) return;
+      target = point;
+      redrawIfChanged();
+    }
+
+    function pointAt(event) {
+      if (!state) return null;
+      const rect = canvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return null;
+      const x = (event.clientX - rect.left) * canvas.width / rect.width;
+      const y = (event.clientY - rect.top) * canvas.height / rect.height;
+      const g = geometry();
+      const col = Math.round((x - g.margin) / g.step);
+      const row = Math.round((y - g.margin) / g.step);
+      if (col < 0 || col >= g.size || row < 0 || row >= g.size) return null;
+      const ix = g.margin + col * g.step;
+      const iy = g.margin + row * g.step;
+      // Avoid treating the wooden frame and the space beyond the end points as intersections.
+      if (Math.abs(x - ix) > g.step * .49 || Math.abs(y - iy) > g.step * .49) return null;
+      return row * g.size + col;
+    }
+
+    function place(point) {
+      if (!state || point == null || point < 0 || point >= state.board.length) return;
+      onMove(point);
+    }
+
+    function onPointerMove(event) {
+      pointerInside = true;
+      setTarget(pointAt(event));
+    }
+
+    function onPointerLeave() {
+      pointerInside = false;
+      if (!focused) setTarget(null);
+      else redrawIfChanged();
+    }
+
+    function onClick(event) {
+      canvas.focus();
+      const point = pointAt(event);
+      if (point !== null) {
+        setTarget(point);
+        place(point);
+      }
+    }
+
+    function onKeyDown(event) {
+      if (!state) return;
+      const moves = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+      if (moves[event.key]) {
+        event.preventDefault();
+        const start = target == null ? Math.floor(state.size * state.size / 2) : target;
+        const col = Math.max(0, Math.min(state.size - 1, start % state.size + moves[event.key][0]));
+        const row = Math.max(0, Math.min(state.size - 1, Math.floor(start / state.size) + moves[event.key][1]));
+        setTarget(row * state.size + col);
+      } else if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        place(target == null ? Math.floor(state.size * state.size / 2) : target);
+      }
+    }
+
+    canvas.addEventListener('pointermove', onPointerMove);
+    canvas.addEventListener('pointerleave', onPointerLeave);
+    canvas.addEventListener('click', onClick);
+    canvas.addEventListener('keydown', onKeyDown);
+    canvas.addEventListener('focus', () => { focused = true; redrawIfChanged(); });
+    canvas.addEventListener('blur', () => { focused = false; pointerInside = false; setTarget(null); redrawIfChanged(); });
+
+    return {
+      render(next) {
+        if (!next || typeof next !== 'object') return;
+        const key = stateKey(next);
+        const previous = state ? stateKey(state) : null;
+        state = {
+          size: next.size,
+          board: Array.isArray(next.board) ? next.board.slice() : [],
+          last: next.last == null ? null : next.last,
+          marks: Array.isArray(next.marks) ? next.marks.slice() : [],
+          dead: Array.isArray(next.dead) ? next.dead.slice() : [],
+          mode: next.mode || 'play',
+          ended: Boolean(next.ended),
+          canPass: Boolean(next.canPass)
+        };
+        if (key !== previous) drawnKey = '';
+        if (target != null && target >= state.size * state.size) target = null;
+        redrawIfChanged();
+      }
+    };
+  }
+
+  global.createQixiBoard = createQixiBoard;
+}(window));
