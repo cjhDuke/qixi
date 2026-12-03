@@ -1,0 +1,31 @@
+# Windows offline distribution artifacts
+/启动棋习.exe
+/runtime/
+
+# Downloaded KataGo engine, network, and engine logs
+/app/models/katago/
+
+# Locally imported models and training output
+/app/models/*
+!/app/models/gomoku-checkpoints/
+/app/models/gomoku-checkpoints/*
+!/app/models/gomoku-checkpoints/manifest.json
+!/app/models/gomoku-checkpoints/round-00001.pt
+!/app/models/gomoku-checkpoints/round-00030.pt
+!/app/models/gomoku-checkpoints/round-00100.pt
+/app/runs/*
+!/app/runs/local-4060/
+/app/runs/local-4060/*
+!/app/runs/local-4060/evaluation-1.html
+!/app/runs/local-4060/evaluation-1.json
+!/app/runs/local-4060/gpu-samples.csv
+!/app/runs/local-4060/loss-curves.png
+!/app/runs/local-4060/metrics.csv
+!/app/runs/local-4060/training-summary.html
+
+# Local game saves and Python caches
+/app/games/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/

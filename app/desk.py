@@ -1,0 +1,744 @@
+"""启动本地双棋种陪练桌面。"""
+import json
+import os
+import queue
+import re
+import threading
+from datetime import datetime
+from pathlib import Path
+from uuid import uuid4
+
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+import torch
+
+from az import best, load_net, searches
+from coach import lessons
+from engines import CHECKPOINTS, Engines, LEVELS, go_point
+from evaluation import qualifies
+from rules import GTP_COLUMNS, PASS, RESUME, RULES, area_score, group, label, replay
+from setup_katago import NETWORK, ROOT, VERSION
+
+GAMES = {"围棋": "go", "围棋（9路）": "go", "五子棋": "gomoku"}
+TRIAL = "实验权重（未定档）"
+HUMAN = "本地双人"
+COLORS = {1: "黑", -1: "白", 0: "和"}
+SAVES = ROOT / "games"
+
+
+def read_record(path):
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not re.fullmatch(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{8}", data["id"]):
+        raise ValueError("无法识别棋谱编号")
+    if data["rules"] != RULES[data["game"]]:
+        raise ValueError("棋谱规则不匹配")
+    size = data.setdefault("size", 9)  # 早期棋谱两种棋均为 9 路。
+    replay(data["game"], data["moves"], size)
+    for branch in data["branches"]:
+        if not 0 <= branch["ply"] <= len(data["moves"]):
+            raise ValueError("重下分支的起点无效")
+        replay(data["game"], data["moves"][:branch["ply"]] + branch["moves"], size)
+    if any(not 0 <= p < size*size for p in data["dead"]):
+        raise ValueError("死子坐标无效")
+    return data
+
+
+class Desk:
+    def __init__(self, root, game="围棋"):
+        self.root = root
+        root.title("棋习 · 对局室")
+        root.geometry("1080x705")
+        root.minsize(850, 570)
+        self.engines = Engines()
+        self.trial_path = ROOT / "runs/local-smoke/round-00003.pt"
+        self.trial_net = None
+        self.ticket = 0
+        self.active = False
+        self.jobs, self.results = queue.Queue(), queue.Queue()
+        self.thread = threading.Thread(target=self.worker, daemon=True)
+        self.thread.start()
+        self.game_var = tk.StringVar(value=game)
+        self.opponent = tk.StringVar(value="KataGo")
+        self.side = tk.StringVar(value="执黑")
+        self.status = tk.StringVar()
+        self.title = tk.StringVar()
+        self.notes = tk.StringVar()
+        self.branch_name = tk.StringVar()
+        self.record = None
+        self.fit_job = None
+        self.layout()
+        self.new_game()
+        root.protocol("WM_DELETE_WINDOW", self.close)
+        self.poll_id = root.after(50, self.poll)
+
+    def layout(self):
+        root = self.root
+        paper, white, ink, muted = "#f2f3ed", "#fffef9", "#18352f", "#50675d"
+        green, dark = "#21664f", "#173c34"
+        body_font = ("Microsoft YaHei UI", -15)
+        small_font = ("Microsoft YaHei UI", -13)
+        root.configure(bg=paper)
+        style = ttk.Style(root)
+        style.theme_use("clam")
+        style.configure(".", font=body_font, background=white, foreground=ink)
+        style.configure("TButton", padding=(10, 6), relief="flat", borderwidth=1,
+                        background="#eef2eb", bordercolor="#c6d1c8", focuscolor=green)
+        style.map("TButton", background=[("pressed", "#cbdad0"), ("active", "#dfeae1")],
+                  foreground=[("disabled", "#78867e")])
+        style.configure("Accent.TButton", background=green, foreground="white", bordercolor=green, focuscolor="white")
+        style.map("Accent.TButton", background=[("pressed", "#164a38"), ("active", "#27795d")])
+        style.configure("Header.TButton", background=dark, foreground="white", bordercolor="#53746a", focuscolor="white")
+        style.map("Header.TButton", background=[("active", "#315a4d")])
+        style.configure("TCombobox", padding=5, arrowsize=14, bordercolor="#bac8be")
+        style.map("TCombobox", fieldbackground=[("readonly", white)], foreground=[("readonly", ink)])
+        style.configure("TNotebook", background=white, borderwidth=0, tabmargins=0)
+        style.configure("TNotebook.Tab", padding=(15, 7), font=("Microsoft YaHei UI", -15, "bold"))
+        style.map("TNotebook.Tab", background=[("selected", "#dceadf"), ("!selected", white)],
+                  foreground=[("selected", "#154f3d"), ("!selected", muted)],
+                  expand=[("selected", (0, 0, 0, 0))])
+        root.option_add("*TCombobox*Listbox.font", body_font)
+
+        header = tk.Frame(root, bg=dark, padx=20, pady=10)
+        header.pack(fill="x")
+        mark = tk.Canvas(header, width=34, height=34, bg=dark, highlightthickness=0)
+        mark.pack(side="left", padx=(0, 10))
+        for n in (7, 17, 27):
+            mark.create_line(n, 5, n, 29, fill="#99b6a3")
+            mark.create_line(5, n, 29, n, fill="#99b6a3")
+        mark.create_oval(11, 11, 23, 23, fill="#faf3d7", outline="")
+        tk.Label(header, text="棋习", font=("Microsoft YaHei UI", -24, "bold"), bg=dark, fg=white).pack(side="left")
+        tk.Label(header, text="对局室", font=small_font, bg=dark, fg="#ccded3").pack(side="left", padx=12)
+        ttk.Button(header, text="新开一局", command=self.new_game, style="Accent.TButton").pack(side="right")
+        report = ROOT / "runs/local-4060/training-summary.html"
+        if report.is_file():
+            ttk.Button(header, text="训练报告", command=lambda: os.startfile(report), style="Header.TButton").pack(side="right", padx=6)
+        ttk.Button(header, text="打开棋谱", command=self.open_game, style="Header.TButton").pack(side="right")
+
+        table = tk.Frame(root, bg=paper, padx=16, pady=14)
+        table.pack(fill="both", expand=True)
+        table.columnconfigure(0, weight=1)
+        table.rowconfigure(0, weight=1)
+        board = tk.Frame(table, bg=white, padx=12, pady=10, highlightthickness=1, highlightbackground="#ced5ca")
+        board.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
+        caption = tk.Frame(board, bg=white)
+        caption.pack(fill="x", pady=(0, 8))
+        tk.Label(caption, textvariable=self.title, bg=white, fg=ink,
+                 font=("Microsoft YaHei UI", -21, "bold")).pack(side="left")
+        self.summary = tk.Label(caption, bg=white, fg=muted, font=small_font)
+        self.summary.pack(side="right")
+        # 先为状态文字保留底部空间，让棋盘使用剩余高度。
+        footer = tk.Frame(board, bg="#e9f0e7", padx=10, pady=6)
+        footer.pack(side="bottom", fill="x", pady=(8, 0))
+        self.turn_stone = tk.Canvas(footer, width=22, height=22, bg="#e9f0e7", highlightthickness=0)
+        self.turn_stone.pack(side="left", padx=(0, 6))
+        self.location = tk.Label(footer, width=3, bg="#e9f0e7", fg=green, font=("Segoe UI", -14, "bold"))
+        self.location.pack(side="right")
+        self.status_label = tk.Label(footer, textvariable=self.status, bg="#e9f0e7", fg=ink, anchor="w",
+                                     font=body_font, justify="left")
+        self.status_label.pack(side="left", expand=True, fill="x")
+        footer.bind("<Configure>", lambda e: self.status_label.configure(wraplength=max(180, e.width-94)))
+        self.canvas = tk.Canvas(board, bg="#f6f1e5", highlightthickness=2, highlightbackground="#e3ddcc",
+                                highlightcolor=green, takefocus=True)
+        self.canvas.pack(fill="both", expand=True)
+        self.target = None
+        self.canvas.bind("<Configure>", lambda _: self.draw())
+        self.canvas.bind("<Button-1>", self.click)
+        self.canvas.bind("<Motion>", self.hover)
+        self.canvas.bind("<Leave>", lambda _: self.set_target(None))
+        self.canvas.bind("<FocusOut>", lambda _: self.set_target(None))
+        for key, direction in {"Left": (-1, 0), "Right": (1, 0), "Up": (0, -1), "Down": (0, 1)}.items():
+            self.canvas.bind("<"+key+">", lambda e, d=direction: self.move_target(*d))
+        for key in ("space", "Return"):
+            self.canvas.bind("<"+key+">", self.play_target)
+
+        panel = tk.Frame(table, bg=white, width=310, padx=14, pady=12,
+                         highlightthickness=1, highlightbackground="#ced5ca")
+        panel.grid(row=0, column=1, sticky="nsew")
+        panel.grid_propagate(False)
+        panel.columnconfigure(0, weight=1)
+        panel.rowconfigure(2, weight=1)
+        self.tabs = ttk.Notebook(panel)
+        self.tabs.grid(row=0, column=0, sticky="ew")
+        self.setup_tab = ttk.Frame(self.tabs, padding=(2, 9))
+        self.review_tab = ttk.Frame(self.tabs, padding=(2, 9))
+        self.tabs.add(self.setup_tab, text="对局设置")
+        self.tabs.add(self.review_tab, text="棋谱复盘")
+        for page in (self.setup_tab, self.review_tab):
+            for col in (0, 1):
+                page.columnconfigure(col, weight=1, uniform="controls")
+        for i, (name, var, values, span) in enumerate([
+            ("棋种", self.game_var, tuple(GAMES), 1), ("执子", self.side, ("执黑", "执白"), 1),
+            ("陪练对手", self.opponent, (), 2)]):
+            row, col = (0, i) if i < 2 else (2, 0)
+            ttk.Label(self.setup_tab, text=name, foreground=muted, font=small_font).grid(row=row, column=col, sticky="w")
+            combo = ttk.Combobox(self.setup_tab, textvariable=var, values=values, width=5,
+                                 state="readonly", font=body_font)
+            combo.grid(row=row+1, column=col, columnspan=span, sticky="ew", padx=(0, 4), pady=(3, 8))
+            combo.bind("<<ComboboxSelected>>", lambda _: self.new_game())
+            if var is self.opponent:
+                self.opp_box = combo
+        ttk.Button(self.setup_tab, text="导入三档权重", command=self.import_models).grid(row=4, column=0, columnspan=2, sticky="ew", pady=2)
+        self.pass_btn = ttk.Button(self.setup_tab, text="停着", command=lambda: self.place(PASS))
+        self.pass_btn.grid(row=5, column=0, columnspan=2, sticky="ew", pady=2)
+        self.score_btn = ttk.Button(self.setup_tab, text="确认数子", command=self.confirm_score)
+        self.resume_btn = ttk.Button(self.setup_tab, text="恢复对弈", command=self.resume_go)
+        for col, btn in enumerate((self.score_btn, self.resume_btn)):
+            btn.grid(row=6, column=col, sticky="ew", padx=2, pady=2)
+        ttk.Separator(self.setup_tab).grid(row=7, column=0, columnspan=2, sticky="ew", pady=(10, 6))
+        ttk.Label(self.setup_tab, text="最近落子", font=small_font, foreground=muted).grid(row=8, column=0, sticky="w")
+        self.recent = ttk.Label(self.setup_tab, font=body_font, foreground=ink)
+        self.recent.grid(row=9, column=0, columnspan=2, sticky="w", pady=(3, 0))
+        self.review_btn = ttk.Button(self.review_tab, text="分析关键手", command=self.review, style="Accent.TButton")
+        self.review_btn.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 4))
+        self.quiz = tk.Listbox(self.review_tab, height=3, exportselection=False, font=small_font, bg="#f5f6f0",
+                               fg=ink, selectbackground=green, selectforeground="white", relief="flat",
+                               highlightthickness=1, highlightbackground="#dae1d7", highlightcolor=green)
+        self.quiz.grid(row=1, column=0, columnspan=2, sticky="ew")
+        self.quiz.bind("<<ListboxSelect>>", self.pick_lesson)
+        for i, (name, action) in enumerate([("上一手", lambda: self.navigate(-1)), ("下一手", lambda: self.navigate(1)),
+                                            ("从此处重下", self.retry), ("对照实战", self.compare)]):
+            ttk.Button(self.review_tab, text=name, command=action).grid(row=2+i//2, column=i%2,
+                                                                        sticky="ew", padx=1, pady=2)
+        self.branch_box = ttk.Combobox(self.review_tab, state="readonly", textvariable=self.branch_name, width=10, font=small_font)
+        self.branch_box.grid(row=4, column=0, columnspan=2, sticky="ew", pady=3)
+        self.branch_box.bind("<<ComboboxSelected>>", lambda _: self.open_branch())
+        ttk.Button(self.review_tab, text="回到原局", command=self.original).grid(row=5, column=0, columnspan=2, sticky="ew")
+
+        coach_head = tk.Frame(panel, bg=white)
+        coach_head.grid(row=1, column=0, sticky="ew", pady=(10, 6))
+        tk.Label(coach_head, text="教练提示", bg=white, fg=ink,
+                 font=("Microsoft YaHei UI", -18, "bold")).pack(side="left")
+        self.hint_btn = ttk.Button(coach_head, text="获取提示", command=self.hint, style="Accent.TButton")
+        self.hint_btn.pack(side="right")
+        notes_frame = tk.Frame(panel, bg="#edf3e9")
+        notes_frame.grid(row=2, column=0, sticky="nsew")
+        notes_frame.rowconfigure(0, weight=1)
+        notes_frame.columnconfigure(0, weight=1)
+        self.note_box = tk.Text(notes_frame, height=3, width=12, wrap="char", font=body_font, bg="#edf3e9",
+                                fg=ink, relief="flat", padx=10, pady=8, spacing3=2, state="disabled")
+        self.note_box.grid(row=0, column=0, sticky="nsew")
+        scroll = ttk.Scrollbar(notes_frame, orient="vertical", command=self.note_box.yview)
+        scroll.grid(row=0, column=1, sticky="ns")
+        def show_scroll(first, last):
+            scroll.set(first, last)
+            if float(first) <= 0 and float(last) >= 1:
+                scroll.grid_remove()
+            else:
+                scroll.grid()
+        self.note_box.configure(yscrollcommand=show_scroll)
+        self.notes.trace_add("write", self.display_notes)
+        self.display_notes()
+        self.tabs.bind("<<NotebookTabChanged>>", self.fit_tab)
+
+    def fit_tab(self, event=None):
+        if event is None:
+            self.fit_job = None
+        page = self.tabs.nametowidget(self.tabs.select())
+        self.tabs.configure(height=page.winfo_reqheight())
+
+    def display_notes(self, *_):
+        self.note_box.configure(state="normal")
+        self.note_box.delete("1.0", "end")
+        self.note_box.insert("1.0", self.notes.get() or "落子前可向教练获取提示。")
+        self.note_box.configure(state="disabled")
+        self.update_hint_button()
+
+    def update_hint_button(self):
+        step = self.stage if getattr(self, "card", None) else 0
+        self.hint_btn.configure(text=("获取提示", "标出区域", "查看变化", "已显示变化")[step])
+        done = step == 3 or (step == 0 and hasattr(self, "state") and self.state.ended)
+        self.hint_btn.state(["disabled" if done or self.active else "!disabled"])
+
+    def worker(self):
+        while True:
+            task = self.jobs.get()
+            if task is None:
+                self.engines.go.close()
+                return
+            ticket, fn, done = task
+            if ticket != self.ticket:
+                continue
+            try:
+                value = fn()
+            except (ValueError, KeyError, IndexError, RuntimeError, OSError) as exc:
+                self.results.put((ticket, None, str(exc), done))
+            else:
+                self.results.put((ticket, value, None, done))
+
+    def poll(self):
+        while not self.results.empty():
+            ticket, value, error, done = self.results.get()
+            if ticket == self.ticket:
+                self.active = False
+                if error:
+                    self.status.set(error)
+                else:
+                    done(value)
+                self.update_hint_button()
+        self.poll_id = self.root.after(50, self.poll)
+
+    def cancel(self):
+        self.ticket += 1
+        self.active = False
+
+    def submit(self, fn, done, status):
+        self.cancel()
+        self.active = True
+        self.status.set(status)
+        self.update_hint_button()
+        self.jobs.put((self.ticket, fn, done))
+
+    def save(self):
+        if self.record and (self.record["moves"] or self.record["branches"]):
+            SAVES.mkdir(exist_ok=True)
+            path = SAVES / (self.record["id"] + ".json")
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.record, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(path)
+
+    def choices(self, game, saved_opponent=None):
+        options = ["KataGo"] if game == "go" else []
+        if game == "gomoku":
+            if (self.engines.folder / "manifest.json").is_file():
+                options.extend(LEVELS)
+            if (self.engines.checkpoints / "manifest.json").is_file():
+                options.extend(CHECKPOINTS)
+        options.append(HUMAN)
+        if game == "gomoku" and self.trial_path.is_file():
+            options.append(TRIAL)
+        if saved_opponent and saved_opponent not in options:
+            options.append(saved_opponent)
+        self.opp_box["values"] = options
+        if self.opponent.get() not in options:
+            self.opponent.set(options[0])
+
+    def new_game(self):
+        self.save()
+        game = GAMES[self.game_var.get()]
+        self.choices(game)
+        self.record = dict(id=datetime.now().strftime("%Y%m%d-%H%M%S-")+uuid4().hex[:8],
+                           game=game, size=19 if self.game_var.get() == "围棋" else 9,
+                           rules=RULES[game], opponent=self.opponent.get(),
+                           player=1 if self.side.get() == "执黑" else -1, moves=[], branches=[], dead=[],
+                           scored=False, model=None)
+        self.reset_view()
+
+    def reset_view(self):
+        self.cancel()
+        self.mode, self.cursor, self.branch = "play", len(self.record["moves"]), None
+        self.cards, self.card, self.stage = [], None, 0
+        self.quiz.delete(0, "end")
+        self.notes.set("")
+        self.tabs.select(self.setup_tab)
+        self.update_board()
+        if self.record["opponent"] in LEVELS and not (self.engines.folder / "manifest.json").exists():
+            self.status.set("正式三档尚未导入。请选择实验权重试玩，或导入远端通过验收的权重。")
+        self.maybe_ai()
+
+    def import_models(self):
+        folder = filedialog.askdirectory(title="选择含 manifest.json 的正式权重目录")
+        if not folder:
+            return
+        candidate = Engines(folder)
+        try:
+            package = Path(folder)
+            manifest = json.loads((package / "manifest.json").read_text(encoding="utf-8"))
+            report = json.loads((package / "evaluation.json").read_text(encoding="utf-8"))
+            rounds = [manifest["levels"][level]["round"] for level in LEVELS]
+            if (not report["passed"] or rounds != report["rounds"] or manifest["run_id"] != report["run_id"]
+                    or not qualifies(report["adjacent"], report["tactics"][str(rounds[-1])])):
+                raise ValueError("此权重包缺少对应的三档通过记录")
+            for level in LEVELS:
+                _, record = candidate.gomoku(level)
+                if report["hashes"][str(record["round"])] != record["sha256"]:
+                    raise ValueError("权重与所附验收报告不匹配")
+        except (OSError, KeyError, RuntimeError, ValueError) as error:
+            messagebox.showerror("权重导入失败", str(error))
+            return
+        # 复制已校验的完整包，下一次启动仍可离线使用。
+        import shutil
+        import tempfile
+        target = ROOT / "models/gomoku"
+        if Path(folder).resolve() != target.resolve():
+            if target.exists():
+                messagebox.showinfo("已有三档", "当前已有正式权重包，请先保留原包并将新包放到 models/gomoku。")
+                return
+            with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+                bundle = Path(tmp) / "gomoku"
+                bundle.mkdir()
+                for filename in ["manifest.json", "evaluation.json", *(manifest["levels"][k]["file"] for k in LEVELS)]:
+                    shutil.copy2(Path(folder) / filename, bundle / filename)
+                bundle.rename(target)
+        self.choices(self.record["game"])
+        self.status.set("三档权重已导入，可以开始五子棋陪练。")
+
+    def open_game(self):
+        name = filedialog.askopenfilename(initialdir=SAVES, filetypes=[("棋习棋谱", "*.json")])
+        if not name:
+            return
+        try:
+            record = read_record(Path(name))
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            messagebox.showerror("无法打开棋谱", str(exc))
+            return
+        self.save()
+        self.record = record
+        self.game_var.set(("围棋" if record["size"] == 19 else "围棋（9路）")
+                          if record["game"] == "go" else "五子棋")
+        self.opponent.set(record["opponent"])
+        self.choices(record["game"], saved_opponent=record["opponent"])
+        self.side.set("执黑" if record["player"] == 1 else "执白")
+        self.reset_view()
+
+    def history(self):
+        if self.mode == "branch":
+            b = self.record["branches"][self.branch]
+            return self.record["moves"][:b["ply"]] + b["moves"]
+        return self.record["moves"][:self.cursor]
+
+    def update_board(self):
+        moves = self.history()
+        self.state = replay(self.record["game"], moves, self.record["size"])[-1]
+        s = self.state
+        self.title.set(f"{self.game_var.get()}  /  {sum(p != RESUME for p in moves)} 手")
+        desc = f"{s.size} 路 · 面积计分 · 白贴 7.5 点" if s.game == "go" else "9 × 9 · 自由规则 · 五连及以上获胜"
+        fmt = {"play": "对局", "review": "回放", "branch": "重下分支"}[self.mode]
+        self.summary.config(text=fmt + "   ·   " + desc)
+        turns = [p for p in moves if p != RESUME]
+        self.recent.configure(text="   ".join(("黑" if i % 2 == 0 else "白") + " " + label(p, s.size)
+                                            for i, p in list(enumerate(turns))[-3:]) or "等待首手")
+        scoring = s.game == "go" and s.passes == 2 and self.mode == "play"
+        self.review_btn.state(["!disabled" if self.record["moves"] else "disabled"])
+        for btn, show in ((self.pass_btn, s.game == "go" and not s.ended),
+                          (self.score_btn, scoring), (self.resume_btn, scoring)):
+            if show:
+                btn.grid()
+            else:
+                btn.grid_remove()
+        for button, enabled in [(self.pass_btn, s.game == "go" and not s.ended and self.mode != "review"),
+                                (self.score_btn, scoring and not self.record["scored"]), (self.resume_btn, scoring)]:
+            button.state(["!disabled" if enabled else "disabled"])
+        self.branch_box["values"] = [f"分支 {i+1} · 第 {b['ply']+1} 手" for i,b in enumerate(self.record["branches"])]
+        if self.mode == "branch":
+            self.branch_box.current(self.branch)
+        else:
+            self.branch_name.set("已保存的重下分支")
+        if s.result is not None:
+            self.status.set("和棋" if s.result == 0 else COLORS[s.result] + "方连五获胜")
+        elif scoring:
+            self.show_score()
+        else:
+            self.status.set("轮到" + COLORS[s.turn] + "方落子")
+        self.turn_stone.delete("all")
+        if not s.ended:
+            self.turn_stone.create_oval(3, 3, 19, 19, fill="#252923" if s.turn == 1 else "#fffefa", outline="#67796d")
+        else:
+            self.turn_stone.create_text(11, 11, text="终", fill="#27573e", font=("Microsoft YaHei UI", -13, "bold"))
+        self.target = None
+        self.update_hint_button()
+        if self.fit_job is None:
+            self.fit_job = self.root.after_idle(self.fit_tab)
+        self.draw()
+
+    def draw(self):
+        if not hasattr(self, "state"):
+            return
+        c = self.canvas
+        w, h = c.winfo_width(), c.winfo_height()
+        size = max(1, min(w, h) - 16)
+        self.step = step = size / (self.state.size + 0.55)
+        self.x0, self.y0 = (w-(self.state.size-1)*step)/2, (h-(self.state.size-1)*step)/2
+        x0, y0 = self.x0, self.y0
+        left, top = (w-size)/2, (h-size)/2
+        right, bottom = left+size, top+size
+        c.delete("all")
+        c.create_rectangle(left+2, top+3, right+2, bottom+3, fill="#c7b79a", outline="")
+        c.create_rectangle(left, top, right, bottom, fill="#e7bd82", outline="#b89362")
+        c.create_rectangle(left+3, top+3, right-3, bottom-3, outline="#f5d7a5")
+        end_x, end_y = x0+(self.state.size-1)*step, y0+(self.state.size-1)*step
+        axis_font = ("Segoe UI", -max(10, min(13, int(step*.25))), "bold")
+        for i in range(self.state.size):
+            x, y = x0+i*step, y0+i*step
+            c.create_line(x, y0, x, end_y, fill="#775b39")
+            c.create_line(x0, y, end_x, y, fill="#775b39")
+            c.create_text(x, y0-step*.54, text=GTP_COLUMNS[i], fill="#61472f", font=axis_font)
+            c.create_text(x0-step*.53, y, text=str(self.state.size-i), fill="#61472f", font=axis_font)
+        stars = ((x, y) for x in (3, 9, 15) for y in (3, 9, 15)) if self.state.size == 19 else (
+            (2, 2), (6, 2), (4, 4), (2, 6), (6, 6))
+        for col, row in stars:
+            x, y = x0+col*step, y0+row*step
+            r = max(2, step*.052)
+            c.create_oval(x-r, y-r, x+r, y+r, fill="#634831", outline="")
+        marked = set(self.state.winning)
+        if self.card and self.stage >= 2:
+            marked.update(self.card.region)
+        dead = self.record["dead"] if self.mode == "play" and self.state.passes == 2 else ()
+        moves = self.history()
+        last = moves[-1] if moves else None
+        for p, color in enumerate(self.state.board):
+            x, y = x0+p%self.state.size*step, y0+p//self.state.size*step
+            if color:
+                r = step*.425
+                c.create_oval(x-r+1, y-r+2, x+r+1, y+r+2, fill="#ac895d", outline="")
+                fill, edge = ("#292e2a", "#171d19") if color == 1 else ("#fffdf6", "#b4a991")
+                c.create_oval(x-r, y-r, x+r, y+r, fill=fill, outline=edge)
+                c.create_arc(x-r+2, y-r+2, x+r-2, y+r-2, start=55, extent=68,
+                             style="arc", outline="#505751" if color == 1 else "white", width=2)
+            if p in marked:
+                r = step*.25
+                c.create_rectangle(x-r, y-r, x+r, y+r, outline="#bf5824", width=3)
+            if p == last and color:
+                r = max(3, step*.105)
+                c.create_oval(x-r, y-r, x+r, y+r, outline="#fff0ab" if color == 1 else "#885024", width=2)
+            if p in dead:
+                c.create_text(x, y, text="×", fill="#c53e25", font=("Segoe UI", -20, "bold"))
+        self.draw_target()
+
+    def draw_target(self):
+        c = self.canvas
+        c.delete("target")
+        self.location.configure(text="" if self.target is None else label(self.target, self.state.size))
+        if self.target is None:
+            return
+        x = self.x0 + (self.target % self.state.size)*self.step
+        y = self.y0 + (self.target // self.state.size)*self.step
+        r = self.step*.43
+        for dx, dy in ((-1,-1), (1,-1), (-1,1), (1,1)):
+            c.create_line(x+dx*r*.48, y+dy*r, x+dx*r, y+dy*r, x+dx*r, y+dy*r*.48,
+                          width=2, fill="#265a46", tags="target")
+
+    def set_target(self, p):
+        if p != self.target:
+            self.target = p
+            self.draw_target()
+
+    def point_at(self, event):
+        x = round((event.x-self.x0)/self.step)
+        y = round((event.y-self.y0)/self.step)
+        return y*self.state.size+x if 0 <= x < self.state.size and 0 <= y < self.state.size else None
+
+    def hover(self, event):
+        self.set_target(self.point_at(event))
+
+    def move_target(self, dx, dy):
+        p = self.target if self.target is not None else (self.state.size*self.state.size)//2
+        x = max(0, min(self.state.size-1, p%self.state.size + dx))
+        y = max(0, min(self.state.size-1, p//self.state.size + dy))
+        self.set_target(y*self.state.size+x)
+        return "break"
+
+    def play_target(self, event):
+        self.place(self.target if self.target is not None else (self.state.size*self.state.size)//2)
+        return "break"
+
+    def click(self, event):
+        self.canvas.focus_set()
+        point = self.point_at(event)
+        if point is not None:
+            self.place(point)
+
+    def place(self, point):
+        s = self.state
+        if self.mode == "review":
+            self.status.set("点击「从此处重下」可以尝试自己的走法。")
+            return
+        if self.mode == "play" and s.passes == 2 and point >= 0 and s.board[point] and not self.record["scored"]:
+            dead = set(self.record["dead"])
+            dead.symmetric_difference_update(group(s.board, point)[0])
+            self.record["dead"] = sorted(dead)
+            self.update_board()
+            self.save()
+            return
+        if self.mode == "play" and self.record["opponent"] != HUMAN and s.turn != self.record["player"]:
+            self.status.set("当前轮到 AI。如权重尚未就绪，可选择本地双人。")
+            return
+        self.append_move(point)
+
+    def append_move(self, point):
+        try:
+            self.state.play(point)
+        except ValueError as exc:
+            self.status.set(str(exc))
+            return
+        self.cancel()
+        if self.mode == "branch":
+            self.record["branches"][self.branch]["moves"].append(point)
+        else:
+            self.record["moves"].append(point)
+            self.cursor += 1
+        self.stage, self.card = 0, None
+        self.notes.set("")
+        self.save()
+        self.update_board()
+        self.maybe_ai()
+
+    def show_score(self):
+        b,w = area_score(self.state.board, self.record["dead"])
+        result = f"黑 {b} · 白 {w:g}（含贴点），{'黑' if b>w else '白'}胜 {abs(b-w):g} 点"
+        self.status.set(result if self.record["scored"] else "待确认 · "+result+"。点击棋块标记死子，或恢复对弈。")
+
+    def confirm_score(self):
+        self.cancel()
+        self.record["scored"] = True
+        self.save()
+        self.update_board()
+
+    def resume_go(self):
+        self.record["dead"], self.record["scored"] = [], False
+        self.append_move(RESUME)
+
+    def trial(self):
+        if self.trial_net is None:
+            self.trial_net = load_net(self.trial_path)[0]
+        return self.trial_net
+
+    def maybe_ai(self):
+        record, s = self.record, self.state
+        if self.mode != "play" or self.active or s.ended or record["opponent"] == HUMAN or s.turn == record["player"]:
+            return
+        moves = self.history()
+        def think():
+            if s.game == "go":
+                r = self.engines.go.analyze(moves, 48, size=s.size)
+                return go_point(min(r["moveInfos"], key=lambda m:m["order"])["move"], s.size), f"{VERSION}/{NETWORK}"
+            if record["opponent"] == TRIAL:
+                net, version = self.trial(), self.trial_path.name
+            else:
+                net, meta = self.engines.gomoku(record["opponent"])
+                version = meta["sha256"]
+            return best(searches(net, [s], 64)[0]), version
+        def done(pair):
+            move, version = pair
+            if record["model"] and record["model"] != version:
+                self.status.set("当前模型版本与保存的对局不同，请新开一局。")
+                return
+            record["model"] = version
+            self.append_move(move)
+        self.submit(think, done, "AI 思考中…")
+
+    def original(self):
+        self.cancel()
+        self.mode, self.cursor = "play", len(self.record["moves"])
+        self.card, self.stage = None, 0
+        self.notes.set("")
+        self.update_board()
+        self.maybe_ai()
+
+    def navigate(self, delta):
+        self.cancel()
+        if self.mode == "branch":
+            self.cursor = self.record["branches"][self.branch]["ply"]
+        self.cursor = max(0, min(len(self.record["moves"]), self.cursor+delta))
+        self.mode, self.card, self.stage = "review", None, 0
+        self.notes.set("")
+        self.update_board()
+
+    def retry(self):
+        if self.state.ended or self.mode == "branch":
+            self.status.set("请先回到原局中想重试的那一手。")
+            return
+        self.cancel()
+        self.record["branches"].append({"ply":self.cursor, "moves":[]})
+        self.branch = len(self.record["branches"])-1
+        self.mode, self.card, self.stage = "branch", None, 0
+        self.notes.set("可替双方试走，原局会保留。")
+        self.save()
+        self.update_board()
+
+    def open_branch(self):
+        self.cancel()
+        self.mode, self.branch = "branch", self.branch_box.current()
+        self.card, self.stage = None, 0
+        self.notes.set("")
+        self.update_board()
+
+    def compare(self):
+        if self.mode != "branch":
+            self.status.set("先选择一个重下分支，即可对照原局相同手数的局面。")
+            return
+        branch = self.record["branches"][self.branch]
+        self.cursor = min(len(self.record["moves"]), branch["ply"] + max(1, len(branch["moves"])))
+        self.mode, self.card, self.stage = "review", None, 0
+        self.notes.set("当前为原局实战。可从分支下拉框切回自己的走法。")
+        self.update_board()
+
+    def get_lessons(self, live, done):
+        moves = self.history() if live else self.record["moves"][:]
+        game, player, size = self.record["game"], self.record["player"], self.record["size"]
+        if self.record["opponent"] == HUMAN:
+            player = 0
+        opponent = self.record["opponent"]
+        ticket = self.ticket + 1
+        def analyze():
+            model = None
+            if opponent == TRIAL:
+                model = self.trial()
+            elif opponent in CHECKPOINTS:
+                model, _ = self.engines.gomoku("高级实验 · 第100轮")
+            return lessons(self.engines, game, moves, player, live, model, lambda: self.ticket != ticket, size=size)
+        self.submit(analyze, done, "教练正在分析局面…")
+
+    def review(self):
+        if not self.record["moves"]:
+            return
+        self.tabs.select(self.review_tab)
+        self.mode, self.cursor = "review", len(self.record["moves"])
+        self.update_board()
+        def done(cards):
+            self.cards = cards
+            self.quiz.delete(0, "end")
+            for card in cards:
+                self.quiz.insert("end", f"第 {card.ply+1} 手 · {label(self.record['moves'][card.ply], self.state.size)}")
+            if cards:
+                self.quiz.selection_set(0)
+                self.pick_lesson()
+            else:
+                self.status.set("本局没有筛出符合当前标准的失误。")
+        self.get_lessons(False, done)
+
+    def pick_lesson(self, event=None):
+        if not self.quiz.curselection():
+            return
+        self.cancel()
+        self.card = self.cards[self.quiz.curselection()[0]]
+        self.stage, self.mode, self.cursor = 1, "review", self.card.ply
+        self.notes.set(self.card.hint)
+        self.update_board()
+
+    def hint(self):
+        if self.card:
+            self.stage = min(3, self.stage+1)
+            text = self.card.hint
+            if self.stage == 2:
+                text += "\n观察棋盘上标出的区域。"
+            if self.stage == 3:
+                text += "\n" + self.card.detail + "\n参考变化：" + " → ".join(label(p, self.state.size) for p in self.card.pv)
+            self.notes.set(text)
+            self.draw()
+        elif not self.state.ended and not self.active:
+            def done(cards):
+                if cards:
+                    self.card, self.stage = cards[0], 1
+                    self.notes.set(self.card.hint)
+                else:
+                    self.notes.set("此处没有可验证的直接战术提示。")
+                self.status.set("可继续提示，或尝试自己的走法。")
+            self.get_lessons(True, done)
+
+    def close(self):
+        self.save()
+        self.cancel()
+        self.root.after_cancel(self.poll_id)
+        if self.fit_job is not None:
+            self.root.after_cancel(self.fit_job)
+        self.jobs.put(None)
+        self.engines.go.stop()
+        self.thread.join(timeout=3)
+        self.root.destroy()
+
+
+if __name__ == "__main__":
+    torch.set_num_threads(1)
+    window = tk.Tk()
+    Desk(window)
+    window.mainloop()

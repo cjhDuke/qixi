@@ -1,0 +1,24 @@
+{
+  "rules": "freestyle-9",
+  "run_id": "c1746e722dc3497bb350628ec64b012d",
+  "visits": 64,
+  "status": "experimental",
+  "evaluation": "runs/local-4060/evaluation-1.json",
+  "levels": {
+    "初级实验 · 第1轮": {
+      "file": "round-00001.pt",
+      "round": 1,
+      "sha256": "333f6617e5d568c3fe848fb8f3f07ec0987eb8486de66548b4aaa23f6d72a7b4"
+    },
+    "中级实验 · 第30轮": {
+      "file": "round-00030.pt",
+      "round": 30,
+      "sha256": "ba6bc03299ce81537373fbd7a5c996cb45e544df383e800355e8652b0d9c28f5"
+    },
+    "高级实验 · 第100轮": {
+      "file": "round-00100.pt",
+      "round": 100,
+      "sha256": "49cacc8ccc225094bec4eb2b30100c869c61a87dd7bf5568682233ce6728150f"
+    }
+  }
+}

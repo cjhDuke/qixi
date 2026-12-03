@@ -1,0 +1,15 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>棋习 · 五子棋训练记录</title>
+<style>body{max-width:940px;margin:40px auto;padding:0 20px;font:16px/1.65 system-ui,sans-serif;color:#233333}
+h1,h2{line-height:1.25}h2{margin-top:30px}table{border-collapse:collapse;width:100%}td,th{padding:6px;border-bottom:1px solid #d5dede;text-align:left}
+img{max-width:100%;height:auto}a{color:#125d68}figure{margin:0}figcaption{color:#526363}</style>
+<h1>9×9 自由五子棋 · 本地训练记录</h1>
+<p>RTX 4060 Laptop · 100 轮 · 1,600 盘自我对弈 · 39,780 个训练局面</p>
+<h2>训练损失</h2><figure><a href="loss-curves.png"><img src="loss-curves.png" alt="每轮策略和价值损失及五轮移动均值"></a>
+<figcaption>两个面板分别使用自己的纵轴。曲线来自每轮的训练批次，模型棋力由下方独立对局与战术题衡量。</figcaption></figure>
+<h2>已装入桌面的实验版本</h2><table><thead><tr><th>档位</th><th>轮次</th><th>策略 loss</th><th>价值 loss</th><th>一步成五</th><th>唯一防点</th></tr></thead>
+<tbody><tr><th>初级实验</th><td>1</td><td>4.3998</td><td>0.5305</td><td>50%</td><td>0%</td></tr><tr><th>中级实验</th><td>30</td><td>4.1549</td><td>0.7103</td><td>8%</td><td>0%</td></tr><tr><th>高级实验</th><td>100</td><td>3.1715</td><td>0.5127</td><td>25%</td><td>8%</td></tr></tbody></table><p>第 30 轮对第 1 轮得分率 80.00%，第 100 轮对第 30 轮得分率 73.75%。每组使用 40 个开局，交换先后共 80 盘。各类独立战术题每类 12 题，原验收结果为未通过。</p>
+<h2>训练日志</h2><p>自我对弈和参数更新累计 22.00 分钟，平均 4,364 盘/小时。
+PyTorch 张量峰值 51.9 MiB。</p>
+<p><a href="metrics.csv">100 轮原始训练日志（CSV）</a> · <a href="evaluation-1.html">换色对局、四类战术题与错题棋盘</a> ·
+<a href="evaluation-1.json">原始评测（JSON）</a> · <a href="gpu-samples.csv">前 3 轮整卡采样（CSV）</a></p></html>
