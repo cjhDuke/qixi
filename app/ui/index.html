@@ -98,23 +98,22 @@
 <section id="report-view" class="view report-view" hidden>
   <div class="report-shell">
     <header class="report-heading">
-      <div><h1 class="report-title">训练报告</h1><p class="report-subtitle">三档权重 · 两种棋盘尺寸 · 交叉对局实测</p></div>
+      <div><h1 class="report-title">训练报告</h1></div>
     </header>
     <section class="report-panel v2-report" aria-labelledby="v2-title">
-      <div class="report-panel-head"><div><h2 id="v2-title" class="report-panel-title">新版权重 · 三档交叉对局</h2><p class="report-panel-note">第 50、125、200 轮；每组 40 个四手开局，双方各先一次，共 80 盘</p></div></div>
-      <p class="report-footnote"><strong>评测设置</strong>　训练棋规 freestyle-9（9×9）；64 visits。15 路为窗口推理：九个重叠 9×9 窗口汇总后做全盘搜索，并优先处理一步成五与防守。15 路评测开局由 9 路坐标平移映射。</p>
-      <div class="report-size-block"><h3>9×9 棋盘</h3><div class="report-table-wrap"><table class="report-table"><thead><tr><th>先列档位</th><th>后列档位</th><th>总战绩</th><th>先列执黑得分率</th><th>先列执白得分率</th><th>总得分率</th></tr></thead><tbody>
+      <div class="report-panel-head"><div><h2 id="v2-title" class="report-panel-title">新版权重对局</h2></div></div>
+      <div class="report-size-block"><div class="report-size-head"><h3>9 路棋盘</h3><a class="v2-data-link" href="/training-report/head-to-head-50-125-200.json" aria-label="9 路棋盘原始对局">原始对局</a></div><div class="report-table-wrap"><table class="report-table"><thead><tr><th>轮次</th><th>对手轮次</th><th>战绩</th><th>执黑得分率</th><th>执白得分率</th><th>总得分率</th></tr></thead><tbody>
         <tr><td>125</td><td>50</td><td>78 胜 · 2 和 · 0 负</td><td>97.50%</td><td>100%</td><td><strong>98.75%</strong></td></tr>
         <tr><td>200</td><td>50</td><td>79 胜 · 0 和 · 1 负</td><td>100%</td><td>97.50%</td><td><strong>98.75%</strong></td></tr>
         <tr><td>200</td><td>125</td><td>40 胜 · 26 和 · 14 负</td><td>71.25%</td><td>61.25%</td><td><strong>66.25%</strong></td></tr>
-      </tbody></table></div><p class="report-footnote">胜和负均以先列轮次档位视角统计；每色 40 盘。总得分率 =（胜 + 和 × 0.5）/ 80。</p><a class="v2-data-link" href="/training-report/head-to-head-50-125-200.json">查看 9×9 原始对局 JSON</a></div>
-      <div class="report-size-block"><h3>15 路棋盘（窗口推理）</h3><div class="report-table-wrap"><table class="report-table"><thead><tr><th>先列档位</th><th>后列档位</th><th>总战绩</th><th>先列执黑得分率</th><th>先列执白得分率</th><th>总得分率</th></tr></thead><tbody>
+      </tbody></table></div></div>
+      <div class="report-size-block"><div class="report-size-head"><h3>15 路棋盘</h3><a class="v2-data-link" href="/training-report/head-to-head-15x15-50-125-200.json" aria-label="15 路棋盘原始对局">原始对局</a></div><div class="report-table-wrap"><table class="report-table"><thead><tr><th>轮次</th><th>对手轮次</th><th>战绩</th><th>执黑得分率</th><th>执白得分率</th><th>总得分率</th></tr></thead><tbody>
         <tr><td>125</td><td>50</td><td>79 胜 · 0 和 · 1 负</td><td>100%</td><td>97.50%</td><td><strong>98.75%</strong></td></tr>
         <tr><td>200</td><td>50</td><td>80 胜 · 0 和 · 0 负</td><td>100%</td><td>100%</td><td><strong>100%</strong></td></tr>
         <tr><td>200</td><td>125</td><td>50 胜 · 0 和 · 30 负</td><td>65%</td><td>60%</td><td><strong>62.50%</strong></td></tr>
-      </tbody></table></div><p class="report-footnote">先列档位执黑、执白各 40 盘。窗口推理适配 15 路棋盘，不代表在 15×15 上训练。</p><a class="v2-data-link" href="/training-report/head-to-head-15x15-50-125-200.json">查看 15 路原始对局 JSON</a></div>
+      </tbody></table></div></div>
     </section>
-    <div class="report-panel legacy-report" id="legacy-report"><div class="report-panel-head"><div><h2 class="report-panel-title">旧版训练档案 · 第 1 / 30 / 100 轮</h2><p class="report-panel-note">旧实验档独立记录；下方曲线和战术评测仅对应旧训练，不代表新版 50 / 125 / 200 轮权重。</p></div></div></div>
+    <h2 class="legacy-report-title" id="legacy-report">旧版训练档案</h2>
     <div class="report-meta" aria-label="训练概要">
       <div class="report-glass-host" id="glass-report-meta-surface" aria-hidden="true"></div>
       <div class="report-meta-item"><strong>100</strong>训练轮次</div><div class="report-meta-item"><strong>1,600</strong>自我对弈</div><div class="report-meta-item"><strong>39,780</strong>训练局面</div><div class="report-meta-item"><strong>22 分钟</strong>训练用时</div><div class="report-meta-item"><strong>RTX 4060</strong>Laptop</div>
@@ -122,7 +121,7 @@
     <div class="report-grid">
       <article class="report-panel report-chart-panel" aria-labelledby="report-chart-title">
         <div class="report-glass-host" id="glass-report-chart-surface" aria-hidden="true"></div>
-        <div class="report-panel-head"><div><h2 id="report-chart-title" class="report-panel-title">训练损失</h2><p class="report-panel-note">横轴为训练轮次</p></div></div>
+        <div class="report-panel-head"><div><h2 id="report-chart-title" class="report-panel-title">训练损失</h2></div></div>
         <svg class="report-chart" viewBox="0 0 760 234" role="img" aria-label="100 轮策略损失由 4.3998 降至 3.1715">
           <text x="44" y="19">策略损失</text>
           <g transform="translate(0 19)">
@@ -143,15 +142,12 @@
             <path class="value-line" d="M 44.0,143.8 L 51.0,96.2 L 57.9,45.6 L 64.9,56.4 L 71.9,63.1 L 78.8,62.1 L 85.8,89.1 L 92.8,59.4 L 99.8,59.1 L 106.7,72.0 L 113.7,52.6 L 120.7,62.5 L 127.6,62.1 L 134.6,55.6 L 141.6,60.9 L 148.5,47.8 L 155.5,45.1 L 162.5,63.6 L 169.5,56.0 L 176.4,50.9 L 183.4,56.5 L 190.4,47.2 L 197.3,58.7 L 204.3,56.8 L 211.3,46.4 L 218.2,40.4 L 225.2,45.3 L 232.2,41.4 L 239.2,50.0 L 246.1,58.5 L 253.1,45.7 L 260.1,55.6 L 267.0,52.2 L 274.0,48.6 L 281.0,55.8 L 287.9,51.0 L 294.9,58.4 L 301.9,45.7 L 308.8,50.4 L 315.8,57.9 L 322.8,63.2 L 329.8,67.4 L 336.7,66.3 L 343.7,64.8 L 350.7,73.5 L 357.6,72.1 L 364.6,69.8 L 371.6,75.6 L 378.5,72.8 L 385.5,93.2 L 392.5,77.0 L 399.5,73.8 L 406.4,81.2 L 413.4,100.8 L 420.4,80.4 L 427.3,93.6 L 434.3,95.6 L 441.3,105.8 L 448.2,95.5 L 455.2,118.0 L 462.2,112.9 L 469.2,107.0 L 476.1,114.4 L 483.1,111.5 L 490.1,123.8 L 497.0,103.2 L 504.0,127.5 L 511.0,115.1 L 517.9,115.1 L 524.9,119.1 L 531.9,129.0 L 538.8,128.3 L 545.8,128.6 L 552.8,135.0 L 559.8,136.5 L 566.7,146.6 L 573.7,122.5 L 580.7,123.2 L 587.6,129.8 L 594.6,126.0 L 601.6,147.0 L 608.5,141.6 L 615.5,136.5 L 622.5,129.9 L 629.5,130.0 L 636.4,149.2 L 643.4,132.4 L 650.4,140.9 L 657.3,156.3 L 664.3,152.8 L 671.3,144.5 L 678.2,150.5 L 685.2,149.9 L 692.2,148.7 L 699.2,151.6 L 706.1,153.2 L 713.1,150.4 L 720.1,147.3 L 727.0,153.7 L 734.0,152.2"/>
           </g>
         </svg>
-        <p class="report-chart-caption">模型棋力由独立对局与战术题衡量。</p>
       </article>
       <article class="report-panel report-panel-table" aria-labelledby="report-level-title">
         <div class="report-glass-host" id="glass-report-surface" aria-hidden="true"></div>
-        <div class="report-panel-head"><div><h2 id="report-level-title" class="report-panel-title">桌面实验档位</h2><p class="report-panel-note">初、中、高三档实验权重</p></div></div>
+        <div class="report-panel-head"><div><h2 id="report-level-title" class="report-panel-title">桌面实验档位</h2></div></div>
         <div class="report-table-wrap"><table class="report-table"><thead><tr><th>实验档位</th><th>轮次</th><th>策略损失</th><th>价值损失</th><th>一步成五</th><th>唯一防点</th></tr></thead>
           <tbody><tr><td><i class="report-level"></i>初级实验</td><td>1</td><td>4.3998</td><td>0.5305</td><td>50%</td><td>0%</td></tr><tr><td><i class="report-level"></i>中级实验</td><td>30</td><td>4.1549</td><td>0.7103</td><td>8%</td><td>0%</td></tr><tr><td><i class="report-level high"></i>高级实验</td><td>100</td><td>3.1715</td><td>0.5127</td><td>25%</td><td>8%</td></tr></tbody></table></div>
-        <p class="report-footnote"><strong>对局比较</strong>　第 30 轮对第 1 轮得分率 80.00%；第 100 轮对第 30 轮得分率 73.75%。每组 40 个开局、双方换先，共 80 盘。各类战术题各 12 题，原验收结果为未通过。</p>
-        <p class="report-footnote"><strong>运行摘要</strong>　累计训练 22.00 分钟 · 平均 4,364 盘/小时 · PyTorch 张量峰值 51.9 MiB</p>
       </article>
     </div>
     <nav class="report-links" aria-label="报告原始资料"><a class="glass-control" target="_blank" rel="noopener" href="/report-data/metrics.csv">逐轮训练日志 CSV</a><a class="glass-control" target="_blank" rel="noopener" href="/report-data/evaluation-1.html">换色对局与战术题详情</a><a class="glass-control" target="_blank" rel="noopener" href="/report-data/evaluation-1.json">原始评测 JSON</a><a class="glass-control" target="_blank" rel="noopener" href="/report-data/gpu-samples.csv">GPU 采样 CSV</a></nav>

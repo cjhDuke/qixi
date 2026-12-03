@@ -54,6 +54,9 @@ class WebDesk(Desk):
     def present_lessons(self):
         self.lesson_index = None
 
+    def present_selected_lesson(self, index):
+        self.lesson_index = index
+
     def present_branch(self):
         self.branch_options = list(range(len(self.record["branches"])))
 
@@ -185,11 +188,6 @@ class WebDesk(Desk):
         self.card, self.stage, self.lesson_index = None, 0, None
         self.notes.set("")
         self.update_board()
-
-    def select_lesson(self, index):
-        self._index(index, len(self.cards), "lesson")
-        super().select_lesson(index)
-        self.lesson_index = index
 
     def navigate(self, delta):
         self.lesson_index = None

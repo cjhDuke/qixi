@@ -369,14 +369,6 @@ body.liquid-controls dialog[open] .lg-dialog-card.lg-glass {
   box-shadow: inset 0 1px 0 rgb(255 255 255 / .72), 0 10px 24px rgb(78 62 43 / .07);
 }
 
-#report-view .report-chart-panel .report-panel-note,
-#report-view .report-chart-caption { color: #62584e; }
-
-#report-view .report-chart-caption {
-  border-color: rgb(116 97 75 / .2);
-  font-size: 12px;
-}
-
 #report-view .report-chart .grid { stroke: #cfc7bc; }
 #report-view .report-chart .axis { stroke: #8d8173; }
 #report-view .report-chart text { fill: #51483f; font-size: 13px; }

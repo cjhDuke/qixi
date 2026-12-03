@@ -13,6 +13,10 @@
 
 [layout.css](../app/ui/layout.css) 定义字号和页面网格。[glass.css](../app/ui/glass.css) 管理纯暖白配色、描边、焦点和回弹。字体优先使用思源宋体，未安装时回退到系统宋体。大面积面板绘制半透明底色和边缘高光，弹窗可用一层轻模糊。新增动效须遵循 `prefers-reduced-motion`。
 
+「分析关键手」复用原生玻璃按钮，字号和留白由 `layout.css` 的 `.review-head .button` 控制。
+
+训练报告位于 `index.html` 的 `#report-view`，展示新版对局成绩和旧版训练档案。页面保留图表、统计和原始数据入口，详细评测资料随包放在 `app/runs/`。
+
 修改 JSX 后，在开发环境运行下面两条命令。
 
 ```powershell
