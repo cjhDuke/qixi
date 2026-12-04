@@ -1,0 +1,45 @@
+name: 功能建议
+description: 提出一项新功能或改进
+title: "[功能] "
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 需求背景
+      description: 你遇到了什么问题？这项功能会如何帮助你？
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望方案
+      description: 描述你希望出现的行为或界面。
+    validations:
+      required: true
+  - type: dropdown
+    id: module
+    attributes:
+      label: 涉及模块
+      options:
+        - 棋盘与对局
+        - 复盘与棋谱
+        - 引擎与分析
+        - 桌面界面
+        - 安装与离线运行
+        - 其他或不确定
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收条件
+      description: 列出完成后可以观察或验证的结果。
+    validations:
+      required: true
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: 依赖与注意事项
+      description: 相关功能、外部依赖、兼容性或其他限制；没有可留空。
+    validations:
+      required: false

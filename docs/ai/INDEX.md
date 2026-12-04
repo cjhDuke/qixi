@@ -1,5 +1,9 @@
 # 棋习代码索引
 
+源码环境、前端构建和离线打包的准备步骤见[开发指南](../development.md)。桌面调度和棋规边界见[系统架构](../architecture.md)及[内部界面接口](../api.md)。
+
+GitHub 的 `Windows checks` 在针对 `main` 的 PR 和 `main` 更新时运行前端构建、核对生成文件并执行现有 Python 单元测试。首次建库和设置审查门槛见 [GitHub 设置指南](../github-setup.md)。
+
 | 模块 | 入口与约定 |
 | --- | --- |
 | Windows 启动 | `启动棋习.vbs` 和 `备用启动.cmd` 调用 `app/desk.py`，优先打开本地 Edge 应用窗口。Edge 不可用时使用 Tk 桌面。 |

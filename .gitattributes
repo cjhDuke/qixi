@@ -1,0 +1,16 @@
+# Store text with LF in Git and check Windows launch scripts out with CRLF.
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.vbs text eol=crlf
+
+# Checkpoints and media must retain their original bytes.
+*.pt binary
+*.png binary
+*.gif binary
+*.jpg binary
+*.jpeg binary
+*.zip binary
+*.gz binary
+*.exe binary
+*.dll binary

@@ -1,0 +1,43 @@
+# 本机 Web JSON 接口
+
+本文描述 `app/web_host.py` 与 `app/web_desk.py` 的内部协议，仅供随桌面程序运行的 UI 和维护者使用，不是远程服务 API。宿主只绑定 `127.0.0.1` 随机端口，通过 Edge 应用窗口提供页面。端口、会话令牌和隔离 profile 在每次启动时生成。请求不得转发到外部网络或硬编码端口。
+
+## 会话与传输
+
+首页 `GET /` 在 HTML 中注入 `qixi-session` meta。UI 同源请求携带 `X-Qixi-Session`。JSON 状态禁止缓存。所有请求都要求正确的 `Host`（`127.0.0.1:<本次端口>`）。POST 还要求精确匹配本次 Origin 和会话令牌。状态 GET 在有 Origin 时校验其同源性，也必须携带令牌。令牌使用常量时间比较。没有登录账户或跨设备认证流程。不得把此本机信任边界当作可公开部署的鉴权方案。
+
+POST 请求必须是 `application/json`，正文上限 64 KiB，顶层必须为对象。重复 JSON 键和 NaN/Infinity 常量均拒绝。客户端不得依赖超时来取消动作：打开棋谱等对话框动作会等待用户关闭后才响应。
+
+## 路由
+
+| 方法与路径 | 用途及成功响应 |
+| --- | --- |
+| `GET /` | 返回注入会话 meta 的 `app/ui/index.html`。 |
+| `GET /ui/{name}` | 返回静态 UI 白名单文件：`index.html`、`layout.css`、`glass.css`、`desk.js`、`board.js`、`glisse-controls.js`、`component-template.html`。路径不接受子目录。 |
+| `GET /api/state` | 返回当前状态快照 JSON。尚未初始化时返回 503 `starting`。 |
+| `POST /api/action` | 正文形如 `{"action":"…","args":{…}}`。成功返回操作后的状态快照。 |
+| `POST /api/close` | 正文必须是 `{}`。排队关闭窗口/桌面并返回当前快照。 |
+| `GET /training-report/{name}` | 只提供 `head-to-head-50-125-200.json`、`head-to-head-15x15-50-125-200.json`。 |
+| `GET /report-data/{name}` | 只提供旧训练报告文件 `metrics.csv`、`evaluation-1.html`、`evaluation-1.json`、`gpu-samples.csv`。 |
+
+静态路径在解码后做白名单匹配，并拒绝根目录外或经过符号链接的文件。报告文件使用固定根目录和白名单。除此之外均为 404。
+
+## 动作与参数
+
+无参数动作的 `args` 必须是空对象。动作名和参数由 `WebDesk.dispatch` 严格校验，未知字段或缺字段会被拒绝。
+
+| 动作 | 参数 | 说明 |
+| --- | --- | --- |
+| `newGame` | `game`、`side`、`opponent` | `game` 为 `go19`、`go9`、`gomoku`、`gomoku15`。`side` 为 `执黑`/`执白`。`opponent` 必须属于该棋种当前可用对手。 |
+| `place` | `point` | 从 0 开始的线性棋盘索引，必须在当前棋盘范围内。 |
+| `lesson`、`branch` | `index` | 分别选择提示/复盘条目或棋谱分支，必须是有效的非负整数索引。 |
+| `openRecord`、`importModels` | 无 | 打开棋谱选择器或导入模型。可能等待用户处理对话框。 |
+| `pass`、`score`、`resume`、`previous`、`next`、`play`、`review`、`analyze`、`hint`、`restart`、`compare` | 无 | 具体可用性取决于棋种、当前局面、模式和异步任务状态。无效状态按动作错误返回。 |
+
+状态对象由 `WebDesk.snapshot()` 构造。字段为：`game`（上述棋种标识）、`size`、`board`（扁平棋盘）、`mode`、`turn`、`ended`、`moves`、`total`、`last`、`lastLabel`、`status`、`notes`、`marks`、`dead`、`opponent`、`side`、`opponents`、`canPrevious`、`canNext`、`hintLabel`、`hintDisabled`、`canAnalyze`、`canPass`、`canScore`、`canResume`、`busy`、`lessons`、`selectedLesson`、`branches`、`activeBranch`。`opponents` 按四种棋种标识映射对手列表。`lessons` 项含 `index`、`ply`、`position`，`branches` 项含 `index`、`ply`。布尔能力字段是 UI 提示，不替代服务端动作校验。
+
+## 错误与同步语义
+
+错误响应体为 `{"error":"代码"}`。实现中可见的状态码与错误为：421 `invalid_host`。403 `unauthorized`。400 `invalid_json`、`invalid_body`、`invalid_action`、`action_failed`。413 `too_large`。415 `json_required`。404 `not_found`。503 `starting`。500 `invalid_ui`。无法序列化快照时 `_safe_json` 返回 200 和 `state_unavailable` 错误体。动作参数/状态校验失败映射为 `invalid_action`。分发期间其他异常映射为 `action_failed`，均为 400。不要向调用者暴露 Python 异常。
+
+HTTP 处理线程把动作排进队列。Tk 每 40 ms 在主线程处理队列。动作处理后发布快照，再以该快照回应。引擎任务可异步运行：提交后状态可能显示 `busy`，后续 `GET /api/state` 反映完成结果。当前 UI 在忙碌状态延迟 190 ms 轮询，否则延迟 650 ms（`desk.js` 的 `setTimeout`）。这是客户端调度值，不是服务端保证。维护动作分发或快照时，保持 Tk 主线程边界、动作前置条件校验、状态字段与 UI 消费处同步更新。

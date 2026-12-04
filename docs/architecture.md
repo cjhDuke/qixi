@@ -1,0 +1,20 @@
+# 架构概览
+
+棋习是 Windows 本机桌面程序。`app/desk.py` 创建 Tk 根窗口与 `Desk`，负责棋局生命周期、棋谱、复盘、训练权重导入和工作线程。`app/rules.py` 实现围棋/五子棋规则与棋谱回放，`app/engines.py` 管理 KataGo 子进程及五子棋 checkpoint，`app/az.py` 提供五子棋推理，`app/coach.py` 生成教练提示。界面资源位于 `app/ui/`。
+
+## 界面与线程边界
+
+正常启动时，`app/web_host.py` 在 `127.0.0.1` 的系统分配端口启动仅供本机使用的 HTTP 服务，创建隔离的临时 Edge profile 并打开应用窗口。Edge 不可用或启动失败则回退 Tk。`QIXI_LEGACY_UI=1` 也显式选择 Tk 旧界面。服务生命周期与窗口关闭绑定。
+
+浏览器的 `app/ui/desk.js` 轮询状态并提交动作。`web_host` 的 HTTP 处理线程做输入校验后将请求排队。Tk 主线程定时 drain 队列，`app/web_desk.py` 的 `WebDesk.dispatch` 在主线程调用继承自 `Desk` 的业务操作并发布只读快照。耗时推理由 `Desk` 工作线程处理，结果经 Tk 的轮询机制回到主线程，再更新快照。Tk/文件对话框及界面状态不得由 HTTP 或引擎工作线程直接操作。
+
+五子棋 9 路和 15 路界面使用同一套后端和规则模块。棋谱记录实际尺寸，旧五子棋棋谱缺少尺寸时按 9 路处理。围棋 AI 使用 KataGo 的 analysis JSON 协议。`app/engines.py` 向子进程的 stdin 写入 JSON 行，从 stdout 读取响应。五子棋 AI 从本地 checkpoint 加载权重，本地双人无需 AI 模型。
+
+## 数据与打包
+
+- 用户棋谱 JSON 存放于 `app/games/`。读入时验证棋种规则、落子回放、分支起点和死子坐标。复盘分支与原对局数据分开维护。
+- 内置五子棋权重与清单在 `app/models/gomoku-checkpoints/`。训练/评测报告位于 `app/runs/`。Web 报告只通过主机允许名单中的静态文件提供。
+- Web 会话状态是从 `Desk` 生成的内存快照。棋谱和模型等文件各自仍由业务层管理。程序没有部署服务端或远程后端。
+- `tools/build_offline_zip.py` 从源码树的显式资源清单及 `runtime/` 收集文件，验证后生成离线 ZIP。它要求预先存在嵌入式 CPython、Tcl/Tk、CPU PyTorch、CPU Eigen KataGo 等资源。源码仓库本身不保证这些第三方二进制均随 Git 克隆提供。
+
+开发 KataGo 安装脚本 `app/setup_katago.py` 下载 OpenCL 包。离线分发清单使用 Eigen CPU KataGo，二者用途和产物不同，官方 CPU 发布链接见 [第三方说明](../app/第三方说明.txt)。源码开发与离线构建命令见[开发指南](development.md)，界面组件约定见 [UI 组件](ui-components.md)，关键文件导航见 [代码索引](ai/INDEX.md)。

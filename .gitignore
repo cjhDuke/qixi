@@ -35,3 +35,37 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .venv/
+
+# Local development tools, caches and editor settings
+/.agents/
+/skills-lock.json
+node_modules/
+.npm-cache/
+.vscode/
+.idea/
+*.swp
+*~
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Local configuration, credentials and runtime files
+.env
+.env.*
+!.env.example
+.envrc
+*.pem
+*.key
+*.p12
+*.pfx
+*.log
+*.tmp
+*.sqlite
+*.sqlite3
+*.db
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
+*.db-wal
+*.db-shm

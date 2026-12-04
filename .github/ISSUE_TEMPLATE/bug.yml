@@ -1,0 +1,55 @@
+name: 问题报告
+description: 报告可复现的问题
+title: "[问题] "
+body:
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: 复现步骤
+      description: 按顺序列出触发问题的操作。
+      placeholder: |
+        1. 打开……
+        2. 点击……
+        3. 观察……
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期结果
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果
+      description: 可附错误提示或日志片段。
+    validations:
+      required: true
+  - type: dropdown
+    id: module
+    attributes:
+      label: 涉及模块
+      options:
+        - 棋盘与对局
+        - 复盘与棋谱
+        - 引擎与分析
+        - 桌面界面
+        - 安装与离线运行
+        - 其他或不确定
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 环境信息
+      description: Windows 版本、软件版本及相关配置；不确定的内容可留空。
+    validations:
+      required: false
+  - type: textarea
+    id: cautions
+    attributes:
+      label: 影响与注意事项
+      description: 发生频率、影响范围、临时绕过方式或敏感信息说明；没有可留空。
+    validations:
+      required: false
