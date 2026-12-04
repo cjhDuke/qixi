@@ -1,0 +1,357 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light" class="cancel-glass-preview">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>棋习 · 新开一局动效预览</title>
+<link rel="stylesheet" href="../../../app/ui/layout.css">
+<link rel="stylesheet" href="../../../app/ui/glass.css">
+<link rel="stylesheet" href="cancel-glass.css">
+<style>
+  .preview-stage { position:relative; width:min(100%, 1280px); margin:auto; }
+  .preview-stage > img { display:block; width:100%; height:auto; }
+  #glass-main-actions {
+    position:absolute;
+    inset:2.81% 5.08% auto auto;
+    width:11.1%;
+    height:4.5%;
+    padding:0;
+    border-radius:12px;
+    background:#f8f7f3;
+  }
+  #glass-main-actions button:first-child { display:none; }
+  #glass-main-actions button:last-child {
+    position:absolute;
+    inset:0;
+    width:100%;
+    height:100%;
+    min-height:0;
+    font-size:clamp(9px, 1.2vw, 15px);
+  }
+  #glass-main-actions:has(:focus-visible) { outline:2px solid var(--accent); border-radius:12px; }
+
+  #glass-setup-dialog .lg-modal-card,
+  #glass-setup-dialog .lg-dialog-scrim {
+    animation:none !important;
+    transition:none !important;
+  }
+  #glass-setup-dialog .lg-modal-card {
+    opacity:var(--preview-card-opacity, var(--preview-settled, 0)) !important;
+    transform:var(--preview-card-transform, none) !important;
+  }
+  #glass-setup-dialog .lg-dialog-scrim {
+    opacity:var(--preview-scrim-opacity, calc(var(--preview-settled, 0) * .6)) !important;
+  }
+  #glass-setup-dialog[data-preview-motion] .lg-modal-card {
+    filter:blur(var(--preview-card-blur, 0px));
+    pointer-events:none;
+  }
+  #glass-setup-dialog[data-preview-settled] { --preview-settled:1; }
+  .preview-motion-sheet {
+    position:fixed;
+    inset:0;
+    width:100vw;
+    height:100vh;
+    z-index:10;
+    pointer-events:none;
+  }
+  .preview-capture,
+  .preview-capture body { background:transparent !important; }
+  .preview-capture .preview-stage,
+  .preview-capture .lg-dialog-scrim { visibility:hidden; }
+</style>
+<script src="../../../app/ui/glisse-controls.js" defer></script>
+</head>
+<body class="liquid-controls">
+<svg width="0" height="0" aria-hidden="true" style="position:absolute">
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+</svg>
+<main class="preview-stage">
+  <img src="02-glass-review.png" alt="" width="1280" height="890">
+  <div id="glass-main-actions"></div>
+</main>
+<div id="glisse-root"></div>
+<div hidden>
+  <div id="glass-nav"></div>
+  <div id="glass-side-tabs"></div>
+  <div id="glass-previous"></div>
+  <div id="glass-next"></div>
+  <div id="glass-hint"></div>
+  <div id="glass-review-actions"></div>
+</div>
+<script>
+  addEventListener("DOMContentLoaded", () => {
+    const duration = 560;
+    const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+    const texture = new Image();
+    texture.src = "setup-motion-card.png";
+    const sample = {
+      route: "review",
+      hintLabel: "查看变化",
+      draft: null,
+    };
+    const gameRules = {
+      go19: "面积计分 · 白贴 7.5 点",
+      go9: "面积计分 · 白贴 7.5 点",
+      gomoku15: "15 × 15 自由规则 · 五连及以上获胜",
+      gomoku: "9 × 9 自由规则 · 五连及以上获胜",
+    };
+    const gomokuOpponents = ["初级 · 第50轮", "中级 · 第125轮", "高级 · 第200轮"];
+    const entry = () => document.querySelector("#glass-main-actions button:last-child");
+    const render = () => window.renderQixiGlass(sample, actions);
+    const blend = (a, b, amount) => a + (b - a) * amount;
+    const unit = value => Math.min(1, Math.max(0, value));
+    function ease(from, to, value) {
+      const p = unit((value - from) / (to - from));
+      return p * p * p * (p * (p * 6 - 15) + 10);
+    }
+
+    let surface;
+    let progress = 0;
+    let request = 0;
+    let closing = false;
+    const actions = {
+      openSetup: () => openSetup(),
+      closeSetup,
+      startGame: closeSetup,
+      changeSetting(patch) {
+        Object.assign(sample.draft, patch);
+        render();
+      },
+      changeType(type) {
+        const options = actions.opponents(type);
+        actions.changeSetting({ type, opponent: options.includes(sample.draft.opponent)
+          ? sample.draft.opponent : options[0] });
+      },
+      rules: type => gameRules[type],
+      opponents: type => type === "go19" || type === "go9" ? ["KataGo"] : gomokuOpponents,
+    };
+    render();
+
+    function findCard() {
+      return document.querySelector("#glass-setup-dialog[open] .lg-modal-card:not([data-ahead] *)");
+    }
+
+    function waitForCard() {
+      return new Promise(resolve => {
+        const nextFrame = () => {
+          const card = findCard();
+          if (card?.offsetHeight) resolve(card);
+          else requestAnimationFrame(nextFrame);
+        };
+        nextFrame();
+      });
+    }
+
+    function createSurface(card) {
+      const dialog = card.closest("dialog");
+      const target = card.getBoundingClientRect();
+      const source = entry().getBoundingClientRect();
+      const canvas = document.createElement("canvas");
+      canvas.className = "preview-motion-sheet";
+      canvas.setAttribute("aria-hidden", "true");
+      const scale = Math.min(devicePixelRatio || 1, 2);
+      canvas.width = Math.round(innerWidth * scale);
+      canvas.height = Math.round(innerHeight * scale);
+      const paint = canvas.getContext("2d");
+      paint.setTransform(scale, 0, 0, scale, 0, 0);
+      paint.imageSmoothingQuality = "high";
+      return { card, dialog, target, source, canvas, paint };
+    }
+
+    function paintSheet(p, opacity) {
+      const { target, source, canvas, paint } = surface;
+      paint.clearRect(0, 0, innerWidth, innerHeight);
+      if (opacity < .005 || p <= 0) {
+        canvas.hidden = true;
+        return;
+      }
+      canvas.hidden = false;
+
+      // The leading edge gets to the destination first. The narrow end follows.
+      const lead = ease(0, .64, p);
+      const tail = ease(.31, .7, p);
+      const pinch = ease(.045, .35, p);
+      const rim = ease(.04, .62, p);
+      const sourceCenter = source.left + source.width / 2;
+      const targetCenter = target.left + target.width / 2;
+      const top = blend(source.bottom - 2, target.top, tail);
+      const bottom = blend(source.bottom + 2, target.bottom, lead);
+      const topCenter = blend(sourceCenter, targetCenter, tail);
+      const bottomCenter = blend(sourceCenter, targetCenter, lead);
+      const topWidth = blend(blend(source.width * .72, source.width * .32, pinch), target.width, tail);
+      const bottomWidth = blend(source.width * .61, target.width, rim);
+      const height = bottom - top;
+      const radius = Math.min(21, height * .22, topWidth * .19);
+      const rows = 92;
+      const crossSections = [];
+
+      for (let i = 0; i <= rows; i++) {
+        const v = i / rows;
+        const center = blend(topCenter, bottomCenter, v * v * (3 - 2 * v));
+        const width = blend(topWidth, bottomWidth, Math.pow(v, 1.85));
+        const cornerDistance = Math.max(0, radius - Math.min(v, 1 - v) * height);
+        const cornerInset = radius - Math.sqrt(radius * radius - cornerDistance * cornerDistance);
+        crossSections.push({ x: center - width / 2 + cornerInset, y: top + height * v,
+          width: Math.max(1, width - cornerInset * 2) });
+      }
+
+      const shape = new Path2D();
+      crossSections.forEach(({ x, y }, i) => i === 0 ? shape.moveTo(x, y) : shape.lineTo(x, y));
+      for (let i = rows; i >= 0; i--) {
+        const { x, y, width } = crossSections[i];
+        shape.lineTo(x + width, y);
+      }
+      shape.closePath();
+
+      paint.save();
+      paint.globalAlpha = opacity;
+      paint.fillStyle = "rgba(255, 253, 249, .91)";
+      paint.shadowColor = "rgba(44, 34, 27, .17)";
+      paint.shadowBlur = 18;
+      paint.shadowOffsetY = 5;
+      paint.fill(shape);
+      paint.shadowColor = "transparent";
+
+      if (texture.complete && texture.naturalWidth) {
+        paint.save();
+        paint.clip(shape);
+        paint.globalAlpha = opacity * ease(.12, .48, p);
+        const sourceHeight = texture.naturalHeight / rows;
+        const rowHeight = height / rows;
+        for (let i = 0; i < rows; i++) {
+          const { x, y, width } = crossSections[i];
+          paint.drawImage(texture, 0, i * sourceHeight, texture.naturalWidth, sourceHeight,
+            x, y, width, rowHeight + .36);
+        }
+        paint.restore();
+      }
+      paint.strokeStyle = "rgba(255, 255, 255, .8)";
+      paint.lineWidth = 1;
+      paint.stroke(shape);
+      paint.restore();
+    }
+
+    function frame(p) {
+      progress = unit(p);
+      const { dialog } = surface;
+      const reveal = ease(.65, .73, progress);
+      const bounceTime = unit((progress - .70) / .30);
+      const spring = Math.sin(bounceTime * 3 * Math.PI) * Math.pow(1 - bounceTime, 1.8);
+      dialog.dataset.previewMotion = "";
+      dialog.style.setProperty("--preview-card-opacity", reveal);
+      dialog.style.setProperty("--preview-scrim-opacity", ease(.06, .74, progress));
+      dialog.style.setProperty("--preview-card-blur", ((1 - reveal) * 2.5) + "px");
+      dialog.style.setProperty("--preview-card-transform",
+        "translateY(" + (spring * 4) + "px) scale(" + (1 + spring * .042) + "," + (1 + spring * .091) + ")");
+      paintSheet(progress, (1 - reveal) * ease(0, .10, progress));
+    }
+
+    function releaseSurface() {
+      if (!surface) return;
+      const { canvas, dialog } = surface;
+      canvas.remove();
+      delete dialog.dataset.previewMotion;
+      if (progress === 1) dialog.dataset.previewSettled = "";
+      for (const property of ["opacity", "blur", "transform"]) {
+        dialog.style.removeProperty("--preview-card-" + property);
+      }
+      dialog.style.removeProperty("--preview-scrim-opacity");
+      surface = undefined;
+    }
+
+    function moveTo(destination, time, done) {
+      cancelAnimationFrame(request);
+      const start = progress;
+      const started = performance.now();
+      const animate = now => {
+        const amount = unit((now - started) / time);
+        frame(blend(start, destination, amount));
+        if (amount < 1) request = requestAnimationFrame(animate);
+        else done();
+      };
+      request = requestAnimationFrame(animate);
+    }
+
+    async function openSetup(paused = null) {
+      if (sample.draft) return;
+      document.querySelector("#glass-setup-dialog")?.removeAttribute("data-preview-settled");
+      sample.draft = { type: "go19", side: "执黑", opponent: "KataGo" };
+      progress = 0;
+      render();
+      const card = await waitForCard();
+      if (reducedMotion.matches && paused === null) {
+        progress = 1;
+        card.closest("dialog").dataset.previewSettled = "";
+        return;
+      }
+      surface = createSurface(card);
+      if (paused !== null) {
+        frame(paused);
+        card.closest("dialog").append(surface.canvas);
+        return;
+      }
+      frame(0);
+      card.closest("dialog").append(surface.canvas);
+      moveTo(1, duration, releaseSurface);
+    }
+
+    function closeSetup() {
+      if (!sample.draft || closing) return;
+      closing = true;
+      const finish = () => {
+        releaseSurface();
+        document.querySelector("#glass-setup-dialog")?.removeAttribute("data-preview-settled");
+        sample.draft = null;
+        render();
+        closing = false;
+      };
+      const card = findCard();
+      if (reducedMotion.matches || !card) {
+        cancelAnimationFrame(request);
+        finish();
+        return;
+      }
+      if (!surface) {
+        surface = createSurface(card);
+        surface.dialog.append(surface.canvas);
+      }
+      moveTo(0, Math.max(90, 385 * progress), finish);
+    }
+
+    // The Glisse arrow already toggles the menu. The input click uses that same path.
+    document.addEventListener("click", event => {
+      const input = event.target.closest("#glass-setup-dialog .setup-dropdown input");
+      if (!input || input.getAttribute("aria-expanded") !== "true") return;
+      const toggle = input.closest(".setup-dropdown").querySelector(".lg-combobox-toggle");
+      event.preventDefault();
+      event.stopPropagation();
+      toggle.click();
+    }, true);
+
+    const params = new URLSearchParams(location.search);
+    const capture = params.get("frame");
+    if (capture === "texture") {
+      document.documentElement.classList.add("preview-capture");
+      openSetup(1).then(() => {
+        releaseSurface();
+        document.documentElement.dataset.previewReady = "";
+      });
+    } else if (capture === "finish") {
+      openSetup(1).then(() => {
+        releaseSurface();
+        document.querySelector("#glass-game").click();
+        document.documentElement.dataset.previewReady = "";
+      });
+    } else if (capture === "timeline") {
+      openSetup(0).then(() => {
+        window.setPreviewTime = ms => frame(ms / duration);
+        document.documentElement.dataset.previewReady = "";
+      });
+    } else if (params.get("open") === "1") {
+      openSetup();
+    }
+  });
+</script>
+</body>
+</html>

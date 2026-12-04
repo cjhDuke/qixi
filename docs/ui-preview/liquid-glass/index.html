@@ -149,6 +149,12 @@ h1,h2,p { margin:0; }
 
 </style>
 <link rel="stylesheet" href="glass.css">
+<link rel="stylesheet" href="cancel-glass.css">
+<script>
+  if (new URLSearchParams(location.search).get("buttons") === "cancel") {
+    document.documentElement.classList.add("cancel-glass-preview");
+  }
+</script>
 </head>
 <body class="liquid-controls">
 <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" style="position:absolute">
@@ -567,6 +573,10 @@ function opponents(type) {
 }
 
 function openSetup() {
+  if (document.documentElement.classList.contains("cancel-glass-preview")) {
+    location.href = "setup-motion.html?open=1";
+    return;
+  }
   draft = { ...settings };
   renderGlassControls();
 }

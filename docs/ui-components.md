@@ -5,13 +5,16 @@
 | 场景 | 复用方式 |
 | --- | --- |
 | 页面、状态区和表格外框 | 给容器建立定位上下文，放置空的 `.glass-layer-host[aria-hidden="true"]` 作为底层，再放标题或内容。用 `--qixi-panel-fill` 调节表面色。 |
-| 普通按钮和主操作 | 使用 Glisse `Button`。每个操作区的主按钮用 `variant="filled"`。使用原生按钮时加 `.glass-control`。 |
+| 普通按钮和主操作 | 使用 Glisse `Button`。每个操作区的主按钮用 `variant="filled"`。使用原生按钮时加 `.glass-control`。共用边缘高光和浅投影，各按钮沿用自己的填色、文字和选中状态。 |
 | 两至五项同级切换 | 复用 `SegmentedControl`，传入 `value`、`onValueChange` 和 `aria-label`。 |
-| 弹窗里的选项 | 复用 `SetupChoice`，使选项列表能在弹窗内呈现并接受键盘选择。 |
+| 弹窗里的选项 | 复用 `SetupChoice`。点字段或箭头均可开合，也可用键盘选择。字段和选项沿用原有样式。 |
+| 弹窗、页面和折叠区域 | 弹窗复用 `RevealModal`。页面和面板用 `animateReveal`，传入实际触发控件的视口矩形。`details` 的正文用 `.reveal-content` 包裹。 |
 | 小状态或计数 | 使用 `.glass-chip`，状态更新用 `role="status"` 或合适的 `aria-live`。 |
 | 复盘选中行 | 保留原生按钮和 `aria-pressed`。棋谱跳转由后端处理，行回弹由 CSS 处理。 |
 
 [layout.css](../app/ui/layout.css) 定义字号和页面网格。[glass.css](../app/ui/glass.css) 管理纯暖白配色、描边、焦点和回弹。字体优先使用思源宋体，未安装时回退到系统宋体。大面积面板绘制半透明底色和边缘高光，弹窗可用一层轻模糊。新增动效须遵循 `prefers-reduced-motion`。
+
+[reveal.js](../app/ui/reveal.js) 维护展开动效，随组件一起打包。开局弹窗从触发按钮拉开，取消时沿来路收回。训练报告、对局室、教练提示、棋谱复盘及下拉和折叠内容也共用展开逻辑。Tk 备用界面的按钮用原生主题色和细高光呈现。
 
 「分析关键手」复用原生玻璃按钮，字号和留白由 `layout.css` 的 `.review-head .button` 控制。
 
@@ -24,4 +27,4 @@ npm.cmd --prefix app/ui ci
 npm.cmd --prefix app/ui run build
 ```
 
-正式软件直接加载随包分发的 `app/ui/glisse-controls.js` 和本地 CSS、JS。开发依赖用于生成组件包。修改界面后，实际点击模板下拉、分段按钮和正式软件的主要流程，至少检查一次窄窗口。
+正式软件直接加载随包分发的 `app/ui/glisse-controls.js` 和本地 CSS、JS。开发依赖用于生成组件包。修改界面后，用字段和箭头各点两次检查下拉开合，再检查键盘选择、取消后的焦点，以及正式软件的 9 路和 15 路开局。检查一次窄窗口和系统减少动态效果的设置。
