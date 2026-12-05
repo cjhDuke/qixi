@@ -70,6 +70,6 @@ npm.cmd --prefix app/ui run build
 
 ## 团队协作
 
-从 Issue 认领一项工作，从最新 `main` 创建短期分支，通过 PR 提交测试结果及相关截图。由另一位成员审查，检查通过后使用 Squash 合并。详细命令和规则见[贡献指南](CONTRIBUTING.md)，仓库管理员见 [GitHub 设置指南](docs/github-setup.md)，使用 AI 编程工具的成员见 [AGENTS.md](AGENTS.md)。
+从 Issue 认领一项工作，从最新 `main` 创建短期分支，通过 PR 提交测试结果及相关截图。仓库拥有者可自行审查自己提交的 PR，并在 PR 留下审查记录。其他协作者须获得至少一位同伴批准。检查通过、讨论解决后使用 Squash 合并。详细命令和规则见[贡献指南](CONTRIBUTING.md)，仓库管理员见 [GitHub 设置指南](docs/github-setup.md)，使用 AI 编程工具的成员见 [AGENTS.md](AGENTS.md)。
 
 第三方组件来源见[离线组件说明](app/第三方说明.txt)和[界面许可声明](app/ui/THIRD-PARTY-NOTICES.txt)。项目自身的授权方式由团队决定。

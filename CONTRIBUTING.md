@@ -113,7 +113,10 @@ gh pr create --base main --title "feat(game): save active game" --body "Closes #
 
 ### 5. 评审、CI 和冲突
 
-指定一位与作者不同的同学评审。作者不能批准自己的 PR。评审者检查行为和边界、兼容性、测试、接口与文档，并在行内讨论处给出可执行意见。逐条回复并解决讨论。修改后重新运行相关本地检查并推送更新。等待至少一位同伴批准、所有讨论解决和 CI 通过后再合并。若 CI 尚未配置或无法在当前计划强制执行，应在 PR 中如实说明，由同伴核对本地检查。
+- **仓库拥有者提交的 PR**可以由拥有者自行审查。拥有者按同样标准核对改动、兼容性、测试、接口和文档，并在 PR 留言记录审查结论和验证结果。GitHub 不允许 PR 作者给自己的 PR 提交 **Approve**，自行审查以 PR 留言为准。[GitHub 评审说明](https://docs.github.com/en/pull-requests/how-tos/review-pull-requests/reviewing-proposed-changes-in-a-pull-request)
+- **其他协作者提交的 PR**继续由与作者不同的同伴评审，至少获得一位同伴的 **Approve**。评审者检查行为和边界、兼容性、测试、接口与文档，并在行内讨论处给出可执行意见。
+
+两类 PR 均须逐条回复并解决讨论，修改后重新运行相关本地检查并推送更新。在完成相应评审并确认 `Windows checks` 通过后，使用 Squash 合并。若 CI 尚未配置或无法在当前计划强制执行，应在 PR 中如实说明，由对应评审者核对本地检查。
 
 同步 `main` 时如遇冲突，先查看状态和冲突文件：
 
