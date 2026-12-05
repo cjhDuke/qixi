@@ -3,6 +3,7 @@ import threading
 import tkinter as tk
 
 from desk import Desk, GAMES, PASS, RESUME, label, replay
+from game_library import is_record_id
 
 
 _GAME_NAMES = {"go19": "围棋", "go9": "围棋（9路）",
@@ -80,7 +81,7 @@ class WebDesk(Desk):
         s = self.state
         if s.result is not None:
             self.status.set("和棋" if s.result == 0 else ("黑" if s.result == 1 else "白") + "方连五获胜")
-        elif s.game == "go" and s.passes == 2 and self.mode == "play":
+        elif (s.game == "go" and s.passes == 2 and self.mode == "play") or self.at_final_score():
             self.show_score()
         else:
             self.status.set("轮到" + ("黑" if s.turn == 1 else "白") + "方落子")
@@ -132,6 +133,14 @@ class WebDesk(Desk):
         elif action == "openRecord":
             self._args(args)
             self.open_game()
+        elif action == "refreshRecentRecords":
+            self._args(args)
+            self.refresh_recent_records()
+        elif action == "openRecentRecord":
+            self._args(args, ("id",))
+            if not is_record_id(args["id"]):
+                raise ValueError("棋谱编号无效")
+            self.open_recent_record(args["id"])
         elif action == "importModels":
             self._args(args)
             self.import_models()
@@ -229,7 +238,9 @@ class WebDesk(Desk):
             "turn": s.turn, "ended": s.ended, "moves": len(counted), "total": len(original),
             "last": last, "lastLabel": "" if last is None else label(last, s.size),
             "status": self.status.get(), "notes": self.notes.get(), "marks": sorted(marks),
-            "dead": list(self.record["dead"] if scoring else []),
+            "dead": list(self.record["dead"] if scoring or self.at_final_score() else []),
+            "recentRecords": self.recent_records, "continueRecordId": self.continue_record_id,
+            "recentRecordsWarning": self.recent_records_warning, "recentRecordError": self.recent_record_error,
             "opponent": self.record["opponent"], "side": "执黑" if self.record["player"] == 1 else "执白",
             "opponents": {"go19": go_opponents, "go9": go_opponents,
                           "gomoku": gomoku_opponents, "gomoku15": gomoku_opponents},

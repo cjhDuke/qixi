@@ -33,7 +33,10 @@
   <section id="desk" class="view">
     <div class="page-head">
       <h1 id="screen-title">围棋对局</h1>
-      <span class="sample-label glass-chip" id="mode-label" hidden></span>
+      <div class="page-head-actions">
+        <span class="sample-label glass-chip" id="mode-label" hidden></span>
+        <button type="button" class="button compact glass-control" id="jump-to-recent-records" aria-controls="recent-records">最近棋谱</button>
+      </div>
     </div>
     <div class="workspace">
       <section class="board-card" aria-label="棋盘与对局状态">
@@ -103,6 +106,16 @@
         </footer>
       </aside>
     </div>
+    <section class="recent-records" id="recent-records" aria-labelledby="recent-records-title">
+      <div class="recent-records-head">
+        <h2 id="recent-records-title" tabindex="-1">最近棋谱</h2>
+        <button type="button" class="button compact glass-control" id="refresh-recent-records" aria-label="刷新最近棋谱">刷新</button>
+      </div>
+      <p class="recent-records-message" id="recent-records-warning" role="status" hidden></p>
+      <p class="recent-records-message recent-records-error" id="recent-record-error" role="status" hidden></p>
+      <p class="recent-records-empty" id="recent-records-empty" hidden>暂无保存的棋谱。</p>
+      <ul class="recent-record-list" id="recent-record-list"></ul>
+    </section>
   </section>
 <section id="report-view" class="view report-view" hidden>
   <div class="report-shell">

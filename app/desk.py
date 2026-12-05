@@ -2,9 +2,10 @@
 import json
 import os
 import queue
-import re
 import sys
+import tempfile
 import threading
+from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -19,8 +20,9 @@ from az import best, load_net, searches
 from coach import lessons, practice_commentary, practice_reply
 from engines import CHECKPOINTS, LEGACY_OPPONENTS, Engines, LEVELS, go_point
 from evaluation import qualifies
+from game_library import RecordLibrary, read_record, summarize_record
 from rules import GTP_COLUMNS, PASS, RESUME, Position, area_score, group, label, replay, rules_for
-from setup_katago import NETWORK, ROOT, VERSION
+from setup_katago import ASSETS, NETWORK, ROOT, VERSION
 
 if __name__ == "__main__":
     # WebDesk 按模块名导入 Desk 时复用当前主模块，避免脚本执行产生第二份模块。
@@ -33,6 +35,7 @@ TRIAL = "实验权重（未定档）"
 HUMAN = "本地双人"
 COLORS = {1: "黑", -1: "白", 0: "和"}
 SAVES = ROOT / "games"
+RECENT_LIMIT = 6
 
 
 @dataclass
@@ -48,23 +51,6 @@ class Practice:
 
 def new_record_id():
     return datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid4().hex[:8]
-
-
-def read_record(path):
-    data = json.loads(path.read_text(encoding="utf-8"))
-    if not re.fullmatch(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{8}", data["id"]):
-        raise ValueError("无法识别棋谱编号")
-    size = data.setdefault("size", 9)  # 早期棋谱两种棋均为 9 路。
-    if data["rules"] != rules_for(data["game"], size):
-        raise ValueError("棋谱规则不匹配")
-    replay(data["game"], data["moves"], size)
-    for branch in data["branches"]:
-        if not 0 <= branch["ply"] <= len(data["moves"]):
-            raise ValueError("重下分支的起点无效")
-        replay(data["game"], data["moves"][:branch["ply"]] + branch["moves"], size)
-    if any(not 0 <= p < size*size for p in data["dead"]):
-        raise ValueError("死子坐标无效")
-    return data
 
 
 class Desk:
@@ -91,8 +77,14 @@ class Desk:
         self.opponent_options = []
         self.record = None
         self.fit_job = None
+        self.record_library = RecordLibrary(SAVES)
+        self.recent_records = []
+        self.continue_record_id = None
+        self.recent_records_warning = self.recent_record_error = ""
+        self.recent_continue_button = None
         self.layout()
         self.new_game()
+        self.refresh_recent_records()
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.poll_id = root.after(50, self.poll)
 
@@ -141,6 +133,12 @@ class Desk:
         if report.is_file():
             ttk.Button(header, text="训练报告", command=lambda: os.startfile(report), style="Header.TButton").pack(side="right", padx=6)
         ttk.Button(header, text="打开棋谱", command=self.open_game, style="Header.TButton").pack(side="right")
+        self.recent_button = ttk.Button(header, text="最近棋谱", command=self.show_recent_records,
+                                        style="Header.TButton")
+        self.recent_button.pack(side="right", padx=(6, 0))
+        self.recent_continue_button = ttk.Button(
+            header, text="继续上局", command=lambda: self.open_recent_record(self.continue_record_id),
+            style="Header.TButton")
 
         table = tk.Frame(root, bg=paper, padx=16, pady=14)
         table.pack(fill="both", expand=True)
@@ -365,9 +363,119 @@ class Desk:
         if record and (record["moves"] or record["branches"]):
             SAVES.mkdir(exist_ok=True)
             path = SAVES / (record["id"] + ".json")
-            tmp = path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
-            tmp.replace(path)
+            try:
+                saved = json.loads(path.read_text(encoding="utf-8"))
+            except (FileNotFoundError, ValueError, RecursionError):
+                saved = None
+            if isinstance(saved, dict):
+                saved.setdefault("size", 9)
+                saved.setdefault("scored", False)
+                saved.setdefault("model", None)
+                if saved == record:
+                    return
+            tmp = None
+            try:
+                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=SAVES,
+                                                 suffix=".tmp", delete=False) as stream:
+                    tmp = Path(stream.name)
+                    json.dump(record, stream, ensure_ascii=False, indent=2)
+                tmp.replace(path)
+            finally:
+                if tmp is not None:
+                    with suppress(OSError):
+                        tmp.unlink(missing_ok=True)
+            self.refresh_recent_records(clear_error=False)
+
+    def saved_model_version(self, game, opponent):
+        try:
+            if game == "go" and opponent == "KataGo":
+                if all(path.is_file() for path in (ASSETS / "katago.exe", ASSETS / NETWORK, ROOT / "go_analysis.cfg")):
+                    return f"{VERSION}/{NETWORK}"
+            elif game == "gomoku" and opponent == TRIAL and self.trial_path.is_file():
+                return self.trial_path.name
+            elif game == "gomoku" and (opponent in CHECKPOINTS or opponent in LEVELS):
+                path, meta = self.engines.gomoku_metadata(opponent)
+                if path.is_file() and isinstance(meta["sha256"], str):
+                    return meta["sha256"]
+        except (OSError, ValueError, KeyError, TypeError, RecursionError, OverflowError):
+            pass  # The record still opens for review when its saved model is unavailable.
+        return None
+
+    @staticmethod
+    def record_availability(record, version):
+        if record["opponent"] == HUMAN:
+            return "ready"
+        if record["game"] == "gomoku" and record["opponent"] in LEGACY_OPPONENTS:
+            return "legacy"
+        return "ready" if version and record["model"] in (None, version) else "missing"
+
+    @staticmethod
+    def can_continue_record(status, availability):
+        return status == "scoring" or (status == "playing" and availability == "ready")
+
+    def refresh_recent_records(self, *, clear_error=True):
+        summaries, skipped = self.record_library.refresh()
+        self.recent_records_warning = f"有 {skipped} 份棋谱无法读取，已跳过。" if skipped else ""
+        if clear_error:
+            self.recent_record_error = ""
+        self.recent_records = []
+        self.continue_record_id = None
+        versions = {}
+        for summary in summaries:
+            keep = len(self.recent_records) < RECENT_LIMIT
+            if not keep and self.continue_record_id:
+                break
+            game, opponent = summary["game"], summary["opponent"]
+            key = (game, opponent)
+            if key not in versions:
+                versions[key] = self.saved_model_version(game, opponent)
+            availability = self.record_availability(summary, versions[key])
+            if self.continue_record_id is None and self.can_continue_record(summary["status"], availability):
+                self.continue_record_id = summary["id"]
+            if keep:
+                row = {field: summary[field] for field in ("id", "game", "size", "moves", "status")}
+                self.recent_records.append(dict(row, availability=availability))
+        if self.recent_continue_button is not None:
+            if self.continue_record_id:
+                self.recent_continue_button.pack(side="right", padx=(6, 0), after=self.recent_button)
+            else:
+                self.recent_continue_button.pack_forget()
+
+    def show_recent_records(self):
+        self.refresh_recent_records()
+        window = tk.Toplevel(self.root)
+        window.title("最近棋谱")
+        window.transient(self.root)
+        panel = ttk.Frame(window, padding=16)
+        panel.pack(fill="both", expand=True)
+
+        def open_row(record_id):
+            if self.open_recent_record(record_id):
+                window.destroy()
+            else:
+                render()
+
+        def render():
+            for child in panel.winfo_children():
+                child.destroy()
+            state_labels = {"playing": "进行中", "scoring": "待数子", "finished": "已结束"}
+            model_labels = {"ready": "", "legacy": " · 旧版权重", "missing": " · 原引擎或权重不可用"}
+            for row in self.recent_records:
+                game = "围棋" if row["game"] == "go" else "五子棋"
+                text = f"{game} · {row['size']} 路 · {row['moves']} 手 · {state_labels[row['status']]}"
+                ttk.Button(panel, text=text + model_labels[row["availability"]],
+                           command=lambda item=row["id"]: open_row(item)).pack(fill="x", pady=(0, 6))
+            if not self.recent_records:
+                ttk.Label(panel, text="暂无保存的棋谱。").pack(anchor="w")
+            if self.recent_records_warning:
+                ttk.Label(panel, text=self.recent_records_warning).pack(anchor="w")
+            ttk.Button(panel, text="关闭", command=window.destroy).pack(anchor="e", pady=(8, 0))
+            window.after_idle(panel.winfo_children()[0].focus_set)
+
+        window.bind("<Escape>", lambda _event: window.destroy())
+        render()
+        window.wait_visibility()
+        window.grab_set()
 
     def opponent_choices(self, game):
         options = ["KataGo"] if game == "go" else []
@@ -436,15 +544,16 @@ class Desk:
                            scored=False, model=None)
         self.reset_view()
 
-    def reset_view(self):
+    def reset_view(self, *, review_only=False):
         self.cancel()
         legacy = self.record["game"] == "gomoku" and self.record["opponent"] in LEGACY_OPPONENTS
-        self.mode, self.cursor, self.branch = ("review" if legacy else "play"), len(self.record["moves"]), None
+        reviewing = legacy or review_only
+        self.mode, self.cursor, self.branch = ("review" if reviewing else "play"), len(self.record["moves"]), None
         self.practice, self.lesson_index = None, None
         self.cards, self.card, self.stage = [], None, 0
         self.clear_lessons()
         self.notes.set("")
-        if legacy:
+        if reviewing:
             self.show_review()
         else:
             self.show_setup()
@@ -490,6 +599,7 @@ class Desk:
                     shutil.copy2(Path(folder) / filename, bundle / filename)
                 bundle.rename(target)
         self.choices(self.record["game"])
+        self.refresh_recent_records()
         self.status.set("三档权重已导入，可以开始五子棋陪练。")
 
     def select_record_file(self, *, parent=None):
@@ -506,13 +616,53 @@ class Desk:
         except (OSError, ValueError, KeyError, TypeError) as exc:
             self.show_error("无法打开棋谱", str(exc))
             return
-        self.save()
+        self.load_record(record)
+
+    def open_recent_record(self, record_id):
+        self.recent_record_error = ""
+        try:
+            record = self.record_library.read_saved(record_id)
+        except FileNotFoundError:
+            message = "找不到这份棋谱，已刷新最近棋谱。"
+        except (OSError, ValueError, KeyError, TypeError):
+            message = "这份棋谱无法读取，已刷新最近棋谱。"
+        else:
+            return self.load_record(record, from_library=True)
+        self.refresh_recent_records()
+        self.recent_record_error = message
+        self.show_error("无法打开棋谱", message)
+        return False
+
+    def load_record(self, record, *, from_library=False):
+        try:
+            self.save()
+        except OSError:
+            message = "当前对局无法保存。请检查棋谱目录后重试。"
+            if from_library:
+                self.recent_record_error = message
+            self.show_error("无法切换棋谱", message)
+            return False
+        review_only = False
+        availability = "ready"
+        if from_library:
+            if self.record and self.record["id"] == record["id"]:
+                record = self.record  # The save above may have advanced this record.
+            availability = self.record_availability(record, self.saved_model_version(record["game"], record["opponent"]))
+            status = summarize_record(record)["status"]
+            review_only = not self.can_continue_record(status, availability)
         self.record = record
         self.game_var.set(GAME_LABELS[record["game"], record["size"]])
         self.opponent.set(record["opponent"])
         self.choices(record["game"], saved_opponent=record["opponent"])
         self.side.set("执黑" if record["player"] == 1 else "执白")
-        self.reset_view()
+        self.reset_view(review_only=review_only)
+        if from_library and availability == "missing" and status == "playing":
+            self.status.set("原陪练引擎或权重不可用，已打开棋谱复盘。")
+        return True
+
+    def at_final_score(self):
+        return (self.mode == "review" and self.cursor == len(self.record["moves"])
+                and self.state.game == "go" and self.state.passes == 2 and self.record["scored"])
 
     def history(self):
         if self.mode == "branch":
@@ -556,7 +706,7 @@ class Desk:
         self.present_branch()
         if s.result is not None:
             self.status.set("和棋" if s.result == 0 else COLORS[s.result] + "方连五获胜")
-        elif scoring:
+        elif scoring or self.at_final_score():
             self.show_score()
         else:
             self.status.set("轮到" + COLORS[s.turn] + "方落子")

@@ -247,6 +247,7 @@ function DeskControls({ view, actions }) {
       {portal("glass-main-actions",
         <>
           <Button size="lg" icon={<Icon name="folder" />} onClick={actions.openRecord}>打开棋谱</Button>
+          {view.continueRecordId && <Button size="lg" onClick={() => actions.openRecentRecord(view.continueRecordId)}>继续上局</Button>}
           <Button size="lg" variant="filled" icon={<Icon name="plus" />}
             onClick={event => actions.openSetup(event.currentTarget)}>新开一局</Button>
         </>

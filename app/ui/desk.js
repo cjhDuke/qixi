@@ -21,6 +21,7 @@ let reportVisible = false;
 let pending = false;
 let requestVersion = 0;
 let connectionLost = false;
+let recentRowsText;
 
 function updateText(element, value) {
   const text = String(value ?? "");
@@ -82,6 +83,21 @@ async function runAction(action, args = {}, origin) {
     return false;
   } finally {
     pending = false;
+  }
+}
+
+function focusRecentRecords() {
+  byId("recent-records-title").focus();
+}
+
+async function openRecentRecord(id) {
+  if (await runAction("openRecentRecord", { id })) {
+    if (state.recentRecordError) {
+      focusRecentRecords();
+    } else {
+      window.scrollTo(0, 0);
+      byId("board").focus({ preventScroll: true });
+    }
   }
 }
 
@@ -152,6 +168,8 @@ const actions = {
   practiceSave: () => runAction("practiceSave"),
   practiceLine: line => runAction("practiceLine", { line }),
   openRecord: () => runAction("openRecord"),
+  openRecentRecord,
+  refreshRecentRecords: () => runAction("refreshRecentRecords"),
   importModels: () => runAction("importModels"),
   openSetup,
   closeSetup() {
@@ -279,6 +297,7 @@ function render(origin) {
     byId("side-stone").classList.toggle("light", state.side === "执白");
     renderLessons();
     renderBranches();
+    renderRecentRecords();
     boardView.render(state);
   }
 
@@ -293,10 +312,52 @@ function render(origin) {
     reviewActionsHidden: mode === "practice",
     hintLabel: state?.hintLabel || "获取提示",
     hintDisabled: !state || state.hintDisabled || mode === "practice",
+    continueRecordId: state?.continueRecordId,
   }, actions);
   if (origin && reveal) {
     window.qixiAnimateReveal(reveal, origin, { kind: revealingPage ? "page" : "inline" });
   }
+}
+
+function renderRecentRecords() {
+  const records = state.recentRecords || [];
+  const nextRowsText = JSON.stringify(records);
+  if (recentRowsText !== nextRowsText) {
+    recentRowsText = nextRowsText;
+    const games = { go: "围棋", gomoku: "五子棋" };
+    const statuses = { playing: "进行中", scoring: "待数子", finished: "已结束" };
+    byId("recent-record-list").replaceChildren(...records.map(record => {
+      const row = document.createElement("li");
+      row.className = "recent-record-row";
+      const details = document.createElement("div");
+      details.className = "recent-record-details";
+      const title = document.createElement("strong");
+      title.textContent = `${games[record.game]} · ${record.size} 路`;
+      const meta = document.createElement("span");
+      meta.textContent = `${record.moves} 手 · ${statuses[record.status]}`;
+      details.append(title, meta);
+      if (record.availability !== "ready") {
+        const availability = document.createElement("span");
+        availability.className = "glass-chip recent-record-availability";
+        availability.textContent = record.availability === "legacy" ? "旧版权重" : "原引擎或权重不可用";
+        details.append(availability);
+      }
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "button compact glass-control";
+      const canResume = record.availability === "ready" && record.status === "playing";
+      button.textContent = record.status === "scoring" ? "继续数子" : (canResume ? "续下" : "打开复盘");
+      button.setAttribute("aria-label", `${button.textContent} · ${title.textContent} · ${meta.textContent}`);
+      button.addEventListener("click", () => openRecentRecord(record.id));
+      row.append(details, button);
+      return row;
+    }));
+  }
+  byId("recent-records-empty").hidden = records.length !== 0;
+  updateText(byId("recent-records-warning"), state.recentRecordsWarning || "");
+  byId("recent-records-warning").hidden = !state.recentRecordsWarning;
+  updateText(byId("recent-record-error"), state.recentRecordError || "");
+  byId("recent-record-error").hidden = !state.recentRecordError;
 }
 
 function haveOriginalMoves() {
@@ -306,6 +367,8 @@ function haveOriginalMoves() {
 for (const [id, action] of [["pass", "pass"], ["score", "score"], ["resume", "resume"], ["analyze", "analyze"]]) {
   byId(id).addEventListener("click", () => runAction(action));
 }
+byId("refresh-recent-records").addEventListener("click", actions.refreshRecentRecords);
+byId("jump-to-recent-records").addEventListener("click", focusRecentRecords);
 document.querySelector(".brand").addEventListener("click", event => {
   event.preventDefault();
   actions.play(event.currentTarget);

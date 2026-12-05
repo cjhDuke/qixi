@@ -1,0 +1,144 @@
+"""Test the recent-record actions through the shared desktop flow."""
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "app"))
+
+import desk
+from rules import PASS, rules_for
+from web_desk import WebDesk
+
+
+class RecentRecordTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(dir=ROOT / "tests")
+        self.addCleanup(folder.cleanup)
+        self.saves = Path(folder.name)
+        savedir = patch.object(desk, "SAVES", self.saves)
+        savedir.start()
+        self.addCleanup(savedir.stop)
+        self.root = desk.tk.Tk()
+        self.root.withdraw()
+        self.web = WebDesk(self.root)
+        self.addCleanup(self.close_desk)
+
+    def close_desk(self):
+        if self.web is not None:
+            self.web.close()
+            self.web = None
+
+    def record_file(self, suffix, game, size, moves, *, scored=False, opponent=desk.HUMAN, model=None):
+        record_id = f"20260101-010101-{suffix:08x}"
+        path = self.saves / (record_id + ".json")
+        record = dict(id=record_id, game=game, size=size, rules=rules_for(game, size),
+                      opponent=opponent, player=1, moves=moves, branches=[], dead=[],
+                      scored=scored, model=model)
+        path.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+        return path
+
+    def refresh(self):
+        self.web.dispatch("refreshRecentRecords", {})
+        return self.web.snapshot()
+
+    def open_recent(self, path):
+        self.web.dispatch("openRecentRecord", {"id": path.stem})
+        return self.web.snapshot()
+
+    def test_go_scoring_resumes_and_confirmed_go_opens_in_review(self):
+        path = self.record_file(1, "go", 19, [0, PASS, PASS], opponent="KataGo", model="旧版引擎")
+        self.assertEqual(self.refresh()["continueRecordId"], path.stem)
+        snapshot = self.open_recent(path)
+        self.assertEqual((snapshot["mode"], snapshot["moves"], snapshot["canScore"]), ("play", 3, True))
+        self.assertFalse(snapshot["busy"])
+        self.web.dispatch("score", {})
+        self.assertIsNone(self.web.snapshot()["continueRecordId"])
+        saved = path.stat().st_mtime_ns
+        snapshot = self.open_recent(path)
+        self.assertEqual((snapshot["mode"], snapshot["total"], snapshot["canScore"]), ("review", 3, False))
+        self.assertEqual(path.stat().st_mtime_ns, saved)
+
+    def test_old_and_unavailable_models_remain_browsable(self):
+        ready = self.record_file(1, "gomoku", 15, [0, 1])
+        old = self.record_file(2, "gomoku", 9, [0, 1], opponent=next(iter(desk.LEGACY_OPPONENTS)))
+        missing = self.record_file(3, "gomoku", 15, [0, 1], opponent="初级", model="0" * 64)
+        changed = self.record_file(4, "gomoku", 9, [0, 1], opponent=next(iter(desk.CHECKPOINTS)), model="0" * 64)
+        self.web.engines.folder = self.saves / "missing-models"
+        snapshot = self.refresh()
+        rows = {row["id"]: row for row in snapshot["recentRecords"]}
+        self.assertEqual([rows[item.stem]["availability"] for item in (ready, old, missing, changed)],
+                         ["ready", "legacy", "missing", "missing"])
+        self.assertEqual(snapshot["continueRecordId"], ready.stem)
+        self.assertEqual(self.open_recent(old)["mode"], "review")
+        snapshot = self.open_recent(missing)
+        self.assertEqual(snapshot["mode"], "review")
+        self.assertIn("权重", snapshot["status"])
+        self.assertFalse(snapshot["busy"])
+
+    def test_disappearing_file_or_save_failure_preserves_active_game(self):
+        target = self.record_file(1, "gomoku", 9, [0, 1])
+        missing = self.record_file(2, "go", 9, [0])
+        self.refresh()
+        active = self.web.record
+        missing.unlink()
+        snapshot = self.open_recent(missing)
+        self.assertIs(self.web.record, active)
+        self.assertNotIn(missing.stem, [row["id"] for row in snapshot["recentRecords"]])
+        self.assertIn("找不到", snapshot["recentRecordError"])
+        with patch.object(self.web, "save", side_effect=PermissionError):
+            snapshot = self.open_recent(target)
+        self.assertIs(self.web.record, active)
+        self.assertIn("保存", snapshot["recentRecordError"])
+        self.assertFalse(self.open_recent(target)["recentRecordError"])
+
+    def test_open_unchanged_file_preserves_timestamp_and_rejects_paths(self):
+        path = self.record_file(1, "gomoku", 15, [0, 1])
+        saved = path.stat().st_mtime_ns
+        self.open_recent(path)
+        self.open_recent(path)
+        self.assertEqual(path.stat().st_mtime_ns, saved)
+        with self.assertRaises(ValueError):
+            self.web.dispatch("openRecentRecord", {"id": "../elsewhere.json"})
+
+    def test_continuable_game_below_recent_limit_and_bad_record_warning_clears(self):
+        ready = self.record_file(1, "go", 9, [0])
+        os.utime(ready, (1700000000, 1700000000))
+        won = [0, 9, 1, 10, 2, 11, 3, 12, 4]
+        for suffix in range(2, 8):
+            self.record_file(suffix, "gomoku", 9, won)
+        bad = self.record_file(8, "gomoku", 9, ["x"])
+        snapshot = self.refresh()
+        self.assertEqual(snapshot["continueRecordId"], ready.stem)
+        self.assertEqual(len(snapshot["recentRecords"]), 6)
+        self.assertEqual({row["status"] for row in snapshot["recentRecords"]}, {"finished"})
+        self.assertIn("1 份棋谱", snapshot["recentRecordsWarning"])
+        bad.unlink()
+        self.assertFalse(self.refresh()["recentRecordsWarning"])
+
+    def test_saved_game_is_available_on_restart(self):
+        self.web.dispatch("newGame", {"game": "gomoku15", "side": "执黑", "opponent": desk.HUMAN})
+        self.web.dispatch("place", {"point": 0})
+        self.web.dispatch("place", {"point": 1})
+        record_id = self.web.record["id"]
+        self.close_desk()
+        self.root = desk.tk.Tk()
+        self.root.withdraw()
+        self.web = WebDesk(self.root)
+        self.assertEqual(self.web.snapshot()["continueRecordId"], record_id)
+        self.web.dispatch("openRecentRecord", {"id": record_id})
+        self.assertEqual((self.web.mode, self.web.history()), ("play", [0, 1]))
+
+    def test_external_file_still_opens_through_the_dialog(self):
+        original = self.record_file(1, "go", 9, [0])
+        folder = self.saves / "external"
+        folder.mkdir()
+        renamed = original.rename(folder / "外部棋谱.json")
+        self.assertFalse(self.refresh()["recentRecords"])
+        with patch.object(self.web, "select_record_file", return_value=str(renamed)):
+            self.web.dispatch("openRecord", {})
+        self.assertEqual((self.web.mode, self.web.history()), ("play", [0]))
