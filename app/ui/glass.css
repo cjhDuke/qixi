@@ -165,7 +165,13 @@ body.liquid-controls dialog[open] .lg-dialog-card.lg-glass {
   }
 }
 
-/* Segmented controls (main nav & side tabs) use Glisse's native Liquid Glass lens. */
+/* Segmented controls (main nav & side tabs) use Glisse's native Liquid Glass lens,
+   with a slower, bouncier spring for click transitions when not dragging. */
+@property --qixi-seg-pos {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
 :is(#glass-nav, #glass-side-tabs) .lg-segmented {
   --lg-glass: rgb(255 254 250 / .28);
   --lg-blur: 10px;
@@ -173,6 +179,22 @@ body.liquid-controls dialog[open] .lg-dialog-card.lg-glass {
   --lg-glass-dispersion: .72;
   --lg-rim-shine: .92;
   --lg-press-stretch: normal;
+  --qixi-seg-pos: 0;
+}
+:is(#glass-nav, #glass-side-tabs) .lg-segmented:has(.lg-tab:nth-of-type(2)[aria-checked="true"]) {
+  --qixi-seg-pos: 1;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :is(#glass-nav, #glass-side-tabs) .lg-segmented {
+    transition: --qixi-seg-pos 580ms cubic-bezier(.18, .74, .33, 1.14);
+    transition-timing-function: linear(0, .19 13%, .74 31%, 1.14 51%, 1.06 65%, .97 79%, 1.015 90%, 1);
+  }
+}
+:is(#glass-nav, #glass-side-tabs) .lg-segmented:not([data-lifted]) .lg-segmented-thumb {
+  --qixi-jelly: sin(calc(clamp(0, var(--qixi-seg-pos), 1) * 180deg));
+  transform:
+    translateX(calc(var(--lg-tab-width) * var(--qixi-seg-pos)))
+    scale(calc(1 + .16 * var(--qixi-jelly)), calc(1 - .14 * var(--qixi-jelly))) !important;
 }
 :is(#glass-nav, #glass-side-tabs) .lg-glass {
   backdrop-filter: revert;
