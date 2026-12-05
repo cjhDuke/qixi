@@ -1,5 +1,6 @@
 """Web 复盘应从手动选择和分析结果进入关键手。"""
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -9,12 +10,14 @@ sys.path.insert(0, str(PROJECT / "app"))
 
 import desk
 from coach import Lesson
+from rules import PASS
 from web_desk import WebDesk
 
 
 class WebReviewTests(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch.object(WebDesk, "save"))
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory(dir=PROJECT / "tests")))
+        self.enterContext(patch.object(desk, "SAVES", folder / "games"))
         self.root = desk.tk.Tk()
         self.published = []
         self.web = WebDesk(self.root, lambda: self.published.append(self.web.snapshot()))
@@ -44,5 +47,122 @@ class WebReviewTests(unittest.TestCase):
 
         state = self.published[-1]
         self.assertFalse(state["busy"])
-        self.assertEqual(state["lessons"], [{"index": 0, "ply": 3, "position": "H7"}])
+        self.assertEqual(state["lessons"], [{"index": 0, "ply": 3}])
         self.assertEqual((state["moves"], state["selectedLesson"]), (2, 0))
+
+    def start_practice(self):
+        self.web.cards = [self.lesson]
+        self.web.dispatch("lesson", {"index": 0})
+        self.web.dispatch("hint", {})  # 练习入口应清除已经显示的提示。
+        self.web.dispatch("restart", {})
+        self.assertEqual(self.web.mode, "practice")
+
+    def publish_reply(self):
+        result = self.web.results.get(timeout=5)
+        self.web.results.put(result)
+        self.root.after_cancel(self.web.poll_id)
+        self.web.poll()
+
+    def test_practice_accepts_one_legal_move_without_revealing_or_saving(self):
+        self.start_practice()
+        state = self.published[-1]
+        self.assertEqual((state["moves"], state["selectedLesson"]), (2, 0))
+        self.assertEqual(state["marks"], [])
+        self.assertEqual(state["board"][127], 0)
+        self.assertEqual(state["branches"], [])
+        self.assertTrue(state["practice"]["awaitingMove"])
+        self.assertTrue(state["hintDisabled"])
+        self.assertNotIn(self.lesson.hint, state["notes"])
+        self.web.dispatch("place", {"point": 112})
+        self.assertTrue(self.published[-1]["practice"]["awaitingMove"])
+        self.web.dispatch("place", {"point": 129})
+        self.web.dispatch("place", {"point": 130})
+        self.assertEqual(self.web.history(), [112, 113, 129])
+        self.assertFalse(self.published[-1]["practice"]["awaitingMove"])
+        self.web.dispatch("practiceExit", {})
+        self.assertEqual(self.web.history(), [112, 113])
+        self.assertEqual(self.published[-1]["selectedLesson"], 0)
+        self.assertEqual(self.web.record["branches"], [])
+
+    def test_practice_lines_keep_separate_histories_and_save_only_the_trial(self):
+        self.start_practice()
+        self.web.dispatch("place", {"point": 129})
+        with patch.object(desk, "practice_reply", create=True, return_value=130) as reply:
+            self.web.dispatch("practiceStep", {})
+            with self.assertRaises(ValueError):
+                self.web.dispatch("practiceStep", {})
+            self.publish_reply()
+        self.assertEqual(reply.call_args.args[1], [112, 113, 129])
+        self.assertEqual(self.web.history(), [112, 113, 129, 130])
+        self.web.dispatch("compare", {})
+        self.assertEqual(self.web.history(), [112, 113, 127])
+        with patch.object(desk, "practice_reply", create=True, return_value=131) as reply:
+            self.web.dispatch("practiceStep", {})
+            self.publish_reply()
+        self.assertEqual(reply.call_args.args[1], [112, 113, 127])
+        self.assertEqual(self.web.history(), [112, 113, 127, 131])
+        self.web.dispatch("practiceLine", {"line": "reference"})
+        self.assertEqual(self.web.history(), [112, 113])
+        self.web.dispatch("practiceStep", {})
+        self.assertEqual(self.web.history(), [112, 113, 128])
+        self.web.dispatch("practiceSave", {})
+        with self.assertRaises(ValueError):
+            self.web.dispatch("practiceSave", {})
+        record = desk.read_record(desk.SAVES / (self.web.record["id"] + ".json"))
+        self.assertEqual(record["moves"], [112, 113, 127])
+        self.assertEqual(record["branches"], [{"ply": 2, "moves": [129, 130]}])
+        self.web.dispatch("practiceLine", {"line": "trial"})
+        self.assertEqual(self.web.history(), [112, 113, 129, 130])
+
+    def test_selecting_another_key_move_discards_a_queued_reply(self):
+        self.start_practice()
+        self.web.cards.append(Lesson(1, 1.0, "观察白棋。", (), [114], ""))
+        self.web.dispatch("place", {"point": 129})
+        with patch.object(desk, "practice_reply", create=True, return_value=130):
+            self.web.dispatch("practiceStep", {})
+            result = self.web.results.get(timeout=5)
+        self.web.dispatch("lesson", {"index": 1})
+        self.web.dispatch("restart", {})
+        self.web.results.put(result)
+        self.publish_reply()
+        self.assertEqual(self.web.history(), [112])
+        self.assertTrue(self.published[-1]["practice"]["awaitingMove"])
+        self.assertEqual(self.web.record["branches"], [])
+
+    def test_actual_comparison_shows_the_recorded_reply_when_available(self):
+        self.web.record["moves"].append(131)
+        self.start_practice()
+        self.web.dispatch("place", {"point": 129})
+        with patch.object(desk, "practice_reply", return_value=130) as reply:
+            self.web.dispatch("practiceStep", {})
+            self.publish_reply()
+            self.web.dispatch("compare", {})
+            self.web.dispatch("practiceStep", {})
+        self.assertEqual(self.web.history(), [112, 113, 127, 131])
+        self.assertIn("实战应手", self.published[-1]["status"])
+        reply.assert_called_once()
+
+    def test_practice_pass_can_end_go_and_still_allow_comparison(self):
+        self.web.record.update(game="go", size=9, rules="chinese-ogs", moves=[PASS, 40])
+        self.web.dispatch("review", {})
+        self.lesson = Lesson(1, 1.0, "观察局面。", (), [41], "")
+        self.start_practice()
+        self.assertTrue(self.published[-1]["canPass"])
+        self.web.dispatch("pass", {})
+        self.assertEqual(self.web.history(), [PASS, PASS])
+        self.assertTrue(self.published[-1]["ended"])
+        self.assertFalse(self.published[-1]["canPass"])
+        self.assertTrue(self.published[-1]["practice"]["canCompare"])
+        self.web.dispatch("practiceReset", {})
+        self.assertEqual(self.web.history(), [PASS])
+        self.assertTrue(self.published[-1]["canPass"])
+
+    def test_missing_engine_keeps_the_trial_available_for_comparison(self):
+        self.start_practice()
+        self.web.dispatch("place", {"point": 129})
+        with patch.object(desk, "practice_reply", create=True, side_effect=FileNotFoundError):
+            self.web.dispatch("practiceStep", {})
+            self.publish_reply()
+        self.assertEqual(self.web.history(), [112, 113, 129])
+        self.assertTrue(self.published[-1]["practice"]["canCompare"])
+        self.assertIn("暂时无法", self.published[-1]["status"])

@@ -14,7 +14,6 @@ class WebDesk(Desk):
         self.on_change = on_change
         self.main_thread = threading.get_ident()
         self.view = "play"
-        self.lesson_index = None
         self.branch_options = []
         root.withdraw()
         super().__init__(root)
@@ -49,13 +48,13 @@ class WebDesk(Desk):
         self.view = "review"
 
     def clear_lessons(self):
-        self.cards, self.lesson_index = [], None
+        pass
 
     def present_lessons(self):
-        self.lesson_index = None
+        pass
 
     def present_selected_lesson(self, index):
-        self.lesson_index = index
+        pass
 
     def present_branch(self):
         self.branch_options = list(range(len(self.record["branches"])))
@@ -144,14 +143,18 @@ class WebDesk(Desk):
             self.place(p)
         elif action in ("pass", "score", "resume", "previous", "next", "play", "review", "analyze", "hint", "restart", "compare"):
             self._args(args)
+            if self.mode == "practice":
+                if action in ("previous", "next", "analyze", "hint", "restart"):
+                    raise ValueError("练习中不可使用普通复盘操作")
+                if action == "compare" and not self.practice_controls()["canCompare"]:
+                    raise ValueError("请先完成试走")
             if action == "score" and not (self.state.game == "go" and self.state.passes == 2
                                            and self.mode == "play" and not self.record["scored"]):
                 raise ValueError("当前局面不可确认数子")
             if action == "resume" and not (self.state.game == "go" and self.state.passes == 2
                                             and self.mode == "play"):
                 raise ValueError("当前局面不可恢复对弈")
-            if action == "pass" and not (self.state.game == "go" and not self.state.ended
-                                          and self.mode != "review"):
+            if action == "pass" and not self.can_pass():
                 raise ValueError("当前局面不可停着")
             if action == "restart" and (self.state.ended or self.mode == "branch"):
                 raise ValueError("当前局面不可创建重下分支")
@@ -166,6 +169,23 @@ class WebDesk(Desk):
                 "review": self.enter_review, "analyze": self.review, "hint": self.hint,
                 "restart": self.retry, "compare": self.compare,
             }[action]()
+        elif action in ("practiceStep", "practiceReset", "practiceExit", "practiceSave", "practiceLine"):
+            self._args(args, ("line",) if action == "practiceLine" else ())
+            controls = self.practice_controls()
+            if controls is None:
+                raise ValueError("当前未进入关键手练习")
+            if action == "practiceLine":
+                if args["line"] not in ("trial", "actual", "reference") or not controls["canCompare"]:
+                    raise ValueError("当前不可切换练习变化")
+                self.show_practice_line(args["line"])
+            else:
+                capabilities = {"practiceStep": "canStep", "practiceSave": "canSave"}
+                if action in capabilities and not controls[capabilities[action]]:
+                    raise ValueError("当前不可执行该练习操作")
+                {
+                    "practiceStep": self.practice_step, "practiceReset": self.practice_reset,
+                    "practiceExit": self.practice_exit, "practiceSave": self.practice_save,
+                }[action]()
         elif action == "lesson":
             self._args(args, ("index",))
             index = self._index(args["index"], len(self.cards), "lesson")
@@ -173,33 +193,18 @@ class WebDesk(Desk):
         elif action == "branch":
             self._args(args, ("index",))
             index = self._index(args["index"], len(self.record["branches"]), "branch")
-            self.cancel()
-            self.mode, self.branch = "branch", index
-            self.card, self.stage = None, 0
-            self.notes.set("")
-            self.update_board()
+            self.open_saved_branch(index)
         else:
             raise ValueError("未知动作")
         self._sync()
 
     def enter_review(self):
+        self.cancel()
         self.show_review()
         self.mode, self.cursor = "review", len(self.record["moves"])
-        self.card, self.stage, self.lesson_index = None, 0, None
+        self.card, self.stage, self.lesson_index, self.practice = None, 0, None, None
         self.notes.set("")
         self.update_board()
-
-    def navigate(self, delta):
-        self.lesson_index = None
-        super().navigate(delta)
-
-    def original(self):
-        self.lesson_index = None
-        super().original()
-
-    def retry(self):
-        self.lesson_index = None
-        super().retry()
 
     def snapshot(self):
         s = self.state
@@ -209,7 +214,8 @@ class WebDesk(Desk):
         last = counted[-1] if counted else None
         scoring = s.game == "go" and s.passes == 2 and self.mode == "play"
         step = self.stage if self.card else 0
-        hint_disabled = self.active or step == 3 or (step == 0 and s.ended)
+        practice = self.practice_controls()
+        hint_disabled = practice is not None or self.active or step == 3 or (step == 0 and s.ended)
         game = next(api_name for api_name, name in _GAME_NAMES.items()
                     if GAMES[name] == (s.game, s.size))
         go_opponents = self.opponent_choices("go")
@@ -217,6 +223,7 @@ class WebDesk(Desk):
         marks = set(s.winning)
         if self.card and self.stage >= 2:
             marks.update(self.card.region)
+        cursor = self.record["branches"][self.branch]["ply"] if self.mode == "branch" else self.cursor
         return {
             "game": game, "size": s.size, "board": list(s.board), "mode": self.mode,
             "turn": s.turn, "ended": s.ended, "moves": len(counted), "total": len(original),
@@ -226,18 +233,16 @@ class WebDesk(Desk):
             "opponent": self.record["opponent"], "side": "执黑" if self.record["player"] == 1 else "执白",
             "opponents": {"go19": go_opponents, "go9": go_opponents,
                           "gomoku": gomoku_opponents, "gomoku15": gomoku_opponents},
-            "canPrevious": (self.cursor > 0 if self.mode != "branch" else self.record["branches"][self.branch]["ply"] > 0),
-            "canNext": (self.cursor < len(self.record["moves"]) if self.mode != "branch"
-                        else self.record["branches"][self.branch]["ply"] < len(self.record["moves"])),
+            "canPrevious": practice is None and cursor > 0,
+            "canNext": practice is None and cursor < len(self.record["moves"]),
             "hintLabel": ("获取提示", "标出区域", "查看变化", "已显示变化")[step],
-            "hintDisabled": hint_disabled, "canAnalyze": bool(self.record["moves"]) and not self.active,
-            "canPass": s.game == "go" and not s.ended and self.mode != "review",
+            "hintDisabled": hint_disabled, "canAnalyze": bool(self.record["moves"]) and not self.active and practice is None,
+            "canPass": self.can_pass(),
             "canScore": scoring and not self.record["scored"], "canResume": scoring,
             "busy": self.active,
-            "lessons": [{"index": i, "ply": card.ply + 1,
-                         "position": label(self.record["moves"][card.ply], s.size)}
-                        for i, card in enumerate(self.cards)],
-            "selectedLesson": (self.lesson_index if self.card and self.mode == "review"
+            "practice": practice,
+            "lessons": [{"index": i, "ply": self.move_number(card.ply)} for i, card in enumerate(self.cards)],
+            "selectedLesson": (self.lesson_index if self.card and self.mode in ("review", "practice")
                                and self.cursor == self.card.ply else None),
             "branches": [{"index": i, "ply": b["ply"] + 1} for i, b in enumerate(self.record["branches"])],
             "activeBranch": self.branch if self.mode == "branch" else None,
