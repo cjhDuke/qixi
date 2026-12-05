@@ -1,7 +1,7 @@
 import React, { useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { createPortal } from "react-dom";
-import { Button, Combobox, ContextMenu, Dialog, Input, Modal, SegmentedControl, Toolbar } from "glisse";
+import { Button, Combobox, Dialog, Input, Menu, Modal, SegmentedControl, Toolbar } from "glisse";
 import { animateReveal } from "./reveal.js";
 
 const tools = [
@@ -239,21 +239,46 @@ function Notice({ notice, actions }) {
 }
 
 function RecordActions({ label, busy, items }) {
-  const [open, setOpen] = useState(false);
-  const pressedWhileOpen = useRef(false);
-  return <ContextMenu aria-label={label} className="record-library-menu" disabled={busy}
-    items={items} onOpenChange={setOpen}>
-    <Button aria-label={label} aria-haspopup="menu" aria-expanded={open} disabled={busy}
-      icon={<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7" /><circle cx="12" cy="12" r="1.7" /><circle cx="19" cy="12" r="1.7" /></svg>}
-      onPointerDown={() => { pressedWhileOpen.current = open; }}
-      onClick={event => {
-        if (event.detail && pressedWhileOpen.current) return;
-        // Use the accessible ContextMenu opening path for both pointer and keyboard activation.
-        const trigger = event.currentTarget;
-        trigger.focus({ preventScroll: true });
-        trigger.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-      }} />
-  </ContextMenu>;
+  const menuRef = useRef(null);
+  useLayoutEffect(() => {
+    const menu = menuRef.current;
+    const trigger = menu.querySelector("button");
+    let card = null;
+    const position = () => {
+      const box = trigger.getBoundingClientRect();
+      const width = card.offsetWidth;
+      const height = card.offsetHeight;
+      const top = card.dataset.side === "top" ? box.bottom - height : box.top;
+      const clamp = (value, limit) => Math.max(8, Math.min(value, limit - 8));
+      card.style.setProperty("--qixi-menu-left", `${clamp(box.right - width, innerWidth - width)}px`);
+      card.style.setProperty("--qixi-menu-top", `${clamp(top, innerHeight - height)}px`);
+    };
+    const detach = () => {
+      window.removeEventListener("resize", position);
+      window.removeEventListener("scroll", position, true);
+    };
+    const observer = new MutationObserver(() => {
+      const next = menu.querySelector('.lg-menu-card:not([data-phase="ahead"])');
+      if (card !== next) {
+        detach();
+        card = next;
+        if (!card) return;
+        // Keep Glisse's original morph and focus handling. Only move its card out of the scroll layout.
+        if (typeof card.showPopover === "function") {
+          card.setAttribute("popover", "manual");
+          card.showPopover();
+        }
+        window.addEventListener("resize", position);
+        window.addEventListener("scroll", position, true);
+      }
+      if (card) position();
+    });
+    observer.observe(menu, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-phase", "data-side"] });
+    return () => { observer.disconnect(); detach(); };
+  }, []);
+
+  return <Menu ref={menuRef} className="record-library-menu" aria-label={label}
+    items={items.map(item => busy && item !== "separator" ? { ...item, disabled: true } : item)} />;
 }
 
 function RecordLibrary({ view, actions }) {
