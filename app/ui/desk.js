@@ -21,6 +21,16 @@ let reportVisible = false;
 let pending = false;
 let requestVersion = 0;
 let connectionLost = false;
+let recentRowsText;
+let recordLibrary = null;
+let recordLibraryError = "";
+let recordLibraryBusy = false;
+let recordLibraryTrigger;
+let recordLibraryFilters = { game: "all", status: "all" };
+let recordLibraryOpen = false;
+let recordLibraryInstance = 0;
+let branchDeleteError = "";
+let branchDeleteTarget = null;
 
 function updateText(element, value) {
   const text = String(value ?? "");
@@ -85,8 +95,76 @@ async function runAction(action, args = {}, origin) {
   }
 }
 
+async function runLibraryAction(action, args = {}) {
+  if (!state || pending || !session) return false;
+  const managing = action === "renameRecord" || action === "deleteRecord";
+  pending = recordLibraryBusy = true;
+  recordLibraryError = "";
+  requestVersion += 1;
+  render();
+  try {
+    const { recordLibrary: library, recordOpened, recordOpenError, recordManageError: manageError, ...snapshot } =
+      await api("/api/action", { action, args });
+    if (library) recordLibrary = library;
+    applyState(snapshot);
+    if (action === "openRecord") {
+      if (recordOpened) showOpenedGame();
+      else recordLibraryError = recordOpenError;
+    } else if (action === "openRecentRecord") {
+      if (snapshot.recentRecordError) {
+        recordLibraryError = snapshot.recentRecordError;
+      } else {
+        showOpenedGame();
+      }
+    }
+    return manageError || true;
+  } catch {
+    if (!managing) recordLibraryError = "棋谱操作未完成，请重试。";
+    return false;
+  } finally {
+    pending = recordLibraryBusy = false;
+    render();
+  }
+}
+
+function openRecordLibrary(trigger) {
+  if (!state || pending) return;
+  recordLibraryTrigger = trigger;
+  recordLibraryError = "";
+  recordLibraryOpen = true;
+  // A previous native dialog may still be dispatching its final close event.
+  recordLibraryInstance += 1;
+  runLibraryAction("listRecords");
+}
+
+async function openRecentRecord(id) {
+  if (recordLibraryOpen) return runLibraryAction("openRecentRecord", { id });
+  if (await runAction("openRecentRecord", { id })) {
+    if (state.recentRecordError) byId("recent-records-title").focus();
+    else showOpenedGame();
+  }
+}
+
 function currentOpponents(type) {
   return state?.opponents[type] || [];
+}
+
+function closeRecordLibrary(onClose) {
+  const dialog = byId("glass-record-library-dialog");
+  const isOpen = dialog?.open;
+  recordLibraryOpen = false;
+  recordLibraryError = "";
+  if (isOpen) dialog.addEventListener("close", onClose, { once: true });
+  render();
+  if (!isOpen) requestAnimationFrame(onClose);
+}
+
+function showOpenedGame() {
+  reportVisible = false;
+  closeRecordLibrary(() => {
+    window.scrollTo(0, 0);
+    byId("board").focus({ preventScroll: true });
+  });
 }
 
 function openSetup(trigger) {
@@ -151,7 +229,48 @@ const actions = {
   practiceExit: () => runAction("practiceExit"),
   practiceSave: () => runAction("practiceSave"),
   practiceLine: line => runAction("practiceLine", { line }),
-  openRecord: () => runAction("openRecord"),
+  openRecordLibrary,
+  openRecentRecord,
+  manageRecord: (kind, record, title) => runLibraryAction(kind === "rename" ? "renameRecord" : "deleteRecord",
+    kind === "rename" ? { id: record.id, revision: record.revision, title } : { id: record.id, revision: record.revision }),
+  confirmDeleteBranch(index) {
+    const branch = state?.branches?.find(item => item.index === index);
+    if (!branch || state.branchRevision == null) return;
+    branchDeleteError = "";
+    branchDeleteTarget = { index, revision: state.branchRevision, ply: branch.ply };
+    render();
+  },
+  closeDeleteBranch() { branchDeleteTarget = null; branchDeleteError = ""; render(); requestAnimationFrame(() => byId("branch-list")?.closest("details")?.querySelector("summary")?.focus()); },
+  async deleteBranch() {
+    if (!branchDeleteTarget || pending) return;
+    const target = branchDeleteTarget;
+    pending = true;
+    requestVersion += 1;
+    branchDeleteError = "";
+    render();
+    try {
+      const { branchDeleteError: deleteError, ...snapshot } = await api("/api/action", { action: "deleteBranch", args: { index: target.index, revision: target.revision } });
+      branchDeleteError = deleteError || "";
+      applyState(snapshot);
+      if (!branchDeleteError) {
+        branchDeleteTarget = null;
+        requestAnimationFrame(() => byId("branch-list")?.closest("details")?.querySelector("summary")?.focus());
+      }
+    } catch {
+      branchDeleteError = "分支删除未完成，请检查后端连接并重试。";
+    } finally { pending = false; render(); }
+  },
+  refreshRecentRecords: () => runAction("refreshRecentRecords"),
+  closeRecordLibrary() {
+    const trigger = recordLibraryTrigger;
+    closeRecordLibrary(() => trigger?.focus({ preventScroll: true }));
+  },
+  changeRecordLibraryFilter(key, value) {
+    recordLibraryFilters = { ...recordLibraryFilters, [key]: value };
+    render();
+  },
+  refreshRecordLibrary: () => runLibraryAction("listRecords"),
+  openExternalRecord: () => runLibraryAction("openRecord"),
   importModels: () => runAction("importModels"),
   openSetup,
   closeSetup() {
@@ -209,15 +328,25 @@ function renderBranches() {
     branchSignature = signature;
     branchList.replaceChildren(...state.branches.map(({ index, ply }) => {
       const row = document.createElement("button");
+      const wrapper = document.createElement("div");
+      wrapper.className = "branch-row-wrap";
       row.type = "button";
       row.className = "glass-control branch-row";
       row.dataset.index = index;
       row.textContent = "分支 " + (index + 1) + " · 第 " + ply + " 手";
       row.addEventListener("click", () => runAction("branch", { index }));
-      return row;
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "glass-control branch-delete-button";
+      remove.textContent = "删除";
+      remove.setAttribute("aria-label", `删除分支 ${index + 1}，第 ${ply} 手`);
+      remove.addEventListener("click", () => actions.confirmDeleteBranch(index));
+      wrapper.append(row, remove);
+      return wrapper;
     }));
   }
-  for (const row of branchList.children) {
+  for (const wrapper of branchList.children) {
+    const row = wrapper.querySelector(".branch-row");
     row.setAttribute("aria-pressed", String(Number(row.dataset.index) === state.activeBranch));
   }
   byId("branch-empty").hidden = state.branches.length !== 0;
@@ -279,11 +408,14 @@ function render(origin) {
     byId("side-stone").classList.toggle("light", state.side === "执白");
     renderLessons();
     renderBranches();
+    renderRecentRecords();
     boardView.render(state);
   }
 
   window.renderQixiGlass({
     route, draft, setupTrigger, notice,
+    recordLibraryOpen, recordLibraryInstance, recordLibraryTrigger, recordLibrary, recordLibraryFilters,
+    recordLibraryError, recordLibraryBusy, branchDeleteTarget, branchDeleteError, pending,
     canPrevious: Boolean(state?.canPrevious),
     canNext: Boolean(state?.canNext),
     canRestart: Boolean(state && !state.ended && state.mode === "review"),
@@ -293,10 +425,52 @@ function render(origin) {
     reviewActionsHidden: mode === "practice",
     hintLabel: state?.hintLabel || "获取提示",
     hintDisabled: !state || state.hintDisabled || mode === "practice",
+    continueRecordId: state?.continueRecordId,
   }, actions);
   if (origin && reveal) {
     window.qixiAnimateReveal(reveal, origin, { kind: revealingPage ? "page" : "inline" });
   }
+}
+
+function renderRecentRecords() {
+  const records = state.recentRecords || [];
+  const nextRowsText = JSON.stringify(records);
+  if (recentRowsText !== nextRowsText) {
+    recentRowsText = nextRowsText;
+    const games = { go: "围棋", gomoku: "五子棋" };
+    const statuses = { playing: "进行中", scoring: "待数子", finished: "已结束" };
+    byId("recent-record-list").replaceChildren(...records.map(record => {
+      const row = document.createElement("li");
+      row.className = "recent-record-row";
+      const details = document.createElement("div");
+      details.className = "recent-record-details";
+      const title = document.createElement("strong");
+      title.textContent = record.title || `${games[record.game]} · ${record.size} 路`;
+      const meta = document.createElement("span");
+      meta.textContent = `${record.title ? `${games[record.game]} · ${record.size} 路 · ` : ""}${record.moves} 手 · ${statuses[record.status]}`;
+      details.append(title, meta);
+      if (record.availability !== "ready") {
+        const availability = document.createElement("span");
+        availability.className = "glass-chip recent-record-availability";
+        availability.textContent = record.availability === "legacy" ? "旧版权重" : "原引擎或权重不可用";
+        details.append(availability);
+      }
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "button compact glass-control";
+      const canResume = record.availability === "ready" && record.status === "playing";
+      button.textContent = record.status === "scoring" ? "继续数子" : (canResume ? "续下" : "打开复盘");
+      button.setAttribute("aria-label", `${button.textContent} · ${title.textContent} · ${meta.textContent}`);
+      button.addEventListener("click", () => openRecentRecord(record.id));
+      row.append(details, button);
+      return row;
+    }));
+  }
+  byId("recent-records-empty").hidden = records.length !== 0;
+  updateText(byId("recent-records-warning"), state.recentRecordsWarning || "");
+  byId("recent-records-warning").hidden = !state.recentRecordsWarning;
+  updateText(byId("recent-record-error"), state.recentRecordError || "");
+  byId("recent-record-error").hidden = !state.recentRecordError;
 }
 
 function haveOriginalMoves() {
@@ -306,6 +480,8 @@ function haveOriginalMoves() {
 for (const [id, action] of [["pass", "pass"], ["score", "score"], ["resume", "resume"], ["analyze", "analyze"]]) {
   byId(id).addEventListener("click", () => runAction(action));
 }
+byId("refresh-recent-records").addEventListener("click", actions.refreshRecentRecords);
+byId("open-record-library").addEventListener("click", event => openRecordLibrary(event.currentTarget));
 document.querySelector(".brand").addEventListener("click", event => {
   event.preventDefault();
   actions.play(event.currentTarget);

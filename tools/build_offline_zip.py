@@ -20,6 +20,8 @@ APP_FILES = (
     "desk.py",
     "engines.py",
     "evaluation.py",
+    "game_library.py",
+    "recycle_bin.py",
     "rules.py",
     "setup_katago.py",
     "web_desk.py",

@@ -27,7 +27,7 @@ npm.cmd --prefix app/ui run build
 
 以下按建议优先级列出，具体排序由团队在 Project 看板讨论。创建后添加类别和 `priority: high/medium/low` 标签，并把对应 Issue 编号写入分支名和 PR。
 
-建议先处理 PyTorch 升级、棋谱保存失败和离线流程验收。用户功能优先做关键手重练，其次是「继续上局」和「最近棋谱」。
+建议先处理 PyTorch 升级、棋谱保存失败和离线流程验收。关键手练习、继续上局、最近棋谱和应用内棋谱库已实现；后续优先级以本路线图中尚未完成的事项为准。
 
 2026-12-04 用随包 `runtime\python.exe -B -X utf8 -m unittest discover -s tests -v` 运行了现有 19 项单元测试，全部通过。真实 Edge、Tk 窗口和干净 Windows 环境的断网验收仍待验证。
 
@@ -60,9 +60,10 @@ npm.cmd --prefix app/ui run build
    - 当前行为：选中关键手会回到该手之前，「从此处重下」允许替双方试走，并可和原局对照。分阶段提示已支持棋盘标记与参考变化。 [复盘与提示实现](../app/desk.py)
    - 首版范围：从五子棋明确的「漏挡一步成五」局面开始。先让用户自己下一手，再展示对手应手与参考变化，说明哪一个成五点必须挡。复用 `Desk.select_lesson`、`Desk.retry` 及 `coach.gomoku_lesson`，合法性和战术判定沿用 Python。 [桌面实现](../app/desk.py) · [教练逻辑](../app/coach.py) · [棋规](../app/rules.py)
    - 完成条件：用一个只有唯一防点的局面验证正确防守和漏挡均有对应反馈，用户可再试一次并返回原局，原始落子记录完整保留。覆盖 9 路和 15 路的坐标及战术判定。
-7. **增加「继续上局」和「最近棋谱」**（`enhancement`）
-   - 当前行为：棋谱自动写入 `app/games/`，通过文件对话框选择 JSON。首版在首页列出最近对局的棋种、路数、手数和状态，给最近一盘可续下的棋局提供入口。 [桌面棋谱入口](../app/desk.py) · [Web 界面](../app/ui/components.jsx)
-   - 完成条件：退出重开后能经列表打开棋谱，从最后一手续下或查看已结束对局。旧档沿用现有兼容与续下逻辑。缺失、损坏或旧版权重的单条记录有明确反馈，其他棋谱仍可浏览。复用 `read_record` 和现有打开流程。
+7. **棋谱入口与管理**（`enhancement`，已在 v0.5.0 完成）
+   - 首页提供「继续上局」和「最近棋谱」；应用内棋谱库支持按棋种和状态筛选、打开外部 JSON、识别手动放入 `app/games/` 的棋谱、重命名对局、删除对局及删除复盘分支。
+   - 重下分支支持 AI 陪下；切换分支、对照实战或回到原局时，过期的后台应手会被丢弃。继续上局按钮保持单行，棋谱库菜单和复盘页签布局问题已修复。
+   - 相关实现见[代码索引](ai/INDEX.md)、[棋谱库界面](ui-components.md)和[内部界面接口](api.md)。回归覆盖见 `tests/test_game_library.py`、`tests/test_recent_records.py`、`tests/test_branch_ai.py`、`tests/test_recycle_bin.py` 和 `tests/test_web_modal.py`。
 
 ### 优先级中：降低维护和使用成本
 

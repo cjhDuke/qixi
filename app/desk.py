@@ -2,7 +2,6 @@
 import json
 import os
 import queue
-import re
 import sys
 import threading
 from copy import deepcopy
@@ -12,15 +11,17 @@ from pathlib import Path
 from uuid import uuid4
 
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 import torch
 
 from az import best, load_net, searches
 from coach import lessons, practice_commentary, practice_reply
 from engines import CHECKPOINTS, LEGACY_OPPONENTS, Engines, LEVELS, go_point
 from evaluation import qualifies
+from game_library import RecordLibrary, normalize_record_title, read_record, summarize_record
+from recycle_bin import recycle_file
 from rules import GTP_COLUMNS, PASS, RESUME, Position, area_score, group, label, replay, rules_for
-from setup_katago import NETWORK, ROOT, VERSION
+from setup_katago import ASSETS, NETWORK, ROOT, VERSION
 
 if __name__ == "__main__":
     # WebDesk 按模块名导入 Desk 时复用当前主模块，避免脚本执行产生第二份模块。
@@ -33,6 +34,10 @@ TRIAL = "实验权重（未定档）"
 HUMAN = "本地双人"
 COLORS = {1: "黑", -1: "白", 0: "和"}
 SAVES = ROOT / "games"
+RECENT_LIMIT = 6
+RECORD_GAMES = {"go": "围棋", "gomoku": "五子棋"}
+RECORD_STATES = {"playing": "进行中", "scoring": "待数子", "finished": "已结束"}
+SWITCH_SAVE_ERROR = "当前对局无法保存。请检查棋谱目录后重试。"
 
 
 @dataclass
@@ -48,23 +53,6 @@ class Practice:
 
 def new_record_id():
     return datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid4().hex[:8]
-
-
-def read_record(path):
-    data = json.loads(path.read_text(encoding="utf-8"))
-    if not re.fullmatch(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{8}", data["id"]):
-        raise ValueError("无法识别棋谱编号")
-    size = data.setdefault("size", 9)  # 早期棋谱两种棋均为 9 路。
-    if data["rules"] != rules_for(data["game"], size):
-        raise ValueError("棋谱规则不匹配")
-    replay(data["game"], data["moves"], size)
-    for branch in data["branches"]:
-        if not 0 <= branch["ply"] <= len(data["moves"]):
-            raise ValueError("重下分支的起点无效")
-        replay(data["game"], data["moves"][:branch["ply"]] + branch["moves"], size)
-    if any(not 0 <= p < size*size for p in data["dead"]):
-        raise ValueError("死子坐标无效")
-    return data
 
 
 class Desk:
@@ -90,9 +78,18 @@ class Desk:
         self.branch_name = tk.StringVar()
         self.opponent_options = []
         self.record = None
+        self.record_source = None
+        self.branch_revision = 0
         self.fit_job = None
+        self.record_library = RecordLibrary(SAVES)
+        self.library_records = []
+        self.recent_records = []
+        self.continue_record_id = None
+        self.recent_records_warning = self.recent_record_error = ""
+        self.recent_continue_button = None
         self.layout()
         self.new_game()
+        self.refresh_recent_records()
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.poll_id = root.after(50, self.poll)
 
@@ -140,7 +137,12 @@ class Desk:
         report = ROOT / "runs/gomoku-v2-50-125-200/training-summary.html"
         if report.is_file():
             ttk.Button(header, text="训练报告", command=lambda: os.startfile(report), style="Header.TButton").pack(side="right", padx=6)
-        ttk.Button(header, text="打开棋谱", command=self.open_game, style="Header.TButton").pack(side="right")
+        self.library_button = ttk.Button(header, text="打开棋谱", command=self.show_record_library,
+                                         style="Header.TButton")
+        self.library_button.pack(side="right")
+        self.recent_continue_button = ttk.Button(
+            header, text="继续上局", command=lambda: self.open_recent_record(self.continue_record_id),
+            style="Header.TButton")
 
         table = tk.Frame(root, bg=paper, padx=16, pady=14)
         table.pack(fill="both", expand=True)
@@ -232,7 +234,9 @@ class Desk:
         self.branch_box = ttk.Combobox(self.review_tab, state="readonly", textvariable=self.branch_name, width=10, font=small_font)
         self.branch_box.grid(row=4, column=0, columnspan=2, sticky="ew", pady=3)
         self.branch_box.bind("<<ComboboxSelected>>", lambda _: self.open_branch())
-        ttk.Button(self.review_tab, text="回到原局", command=self.original).grid(row=5, column=0, columnspan=2, sticky="ew")
+        self.delete_branch_button = ttk.Button(self.review_tab, text="删除分支…", command=self.confirm_branch_deletion)
+        self.delete_branch_button.grid(row=5, column=0, sticky="ew")
+        ttk.Button(self.review_tab, text="回到原局", command=self.original).grid(row=5, column=1, sticky="ew")
         self.practice_panel = ttk.Frame(self.review_tab)
         self.practice_panel.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(3, 0))
         self.practice_panel.grid_remove()
@@ -362,12 +366,280 @@ class Desk:
     def save(self, record=None):
         if record is None:
             record = self.record
-        if record and (record["moves"] or record["branches"]):
-            SAVES.mkdir(exist_ok=True)
-            path = SAVES / (record["id"] + ".json")
-            tmp = path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
-            tmp.replace(path)
+        source = self.record_source if record is self.record else None
+        if not record or not (source or record["moves"] or record["branches"]):
+            return None
+        path, previous = source or (self.record_library.directory / (record["id"] + ".json"), None)
+        if previous == record:
+            return source
+        try:
+            self.record_library.write_local(path, record, previous=previous)
+        except ValueError as exc:
+            raise OSError("原棋谱路径或内容已更改，无法写回。") from exc
+        saved = (path, deepcopy(record))
+        if record is self.record:
+            self.record_source = saved
+        self.refresh_recent_records(clear_error=False)
+        return saved
+
+    def saved_model_version(self, game, opponent):
+        try:
+            if game == "go" and opponent == "KataGo":
+                if all(path.is_file() for path in (ASSETS / "katago.exe", ASSETS / NETWORK, ROOT / "go_analysis.cfg")):
+                    return f"{VERSION}/{NETWORK}"
+            elif game == "gomoku" and opponent == TRIAL and self.trial_path.is_file():
+                return self.trial_path.name
+            elif game == "gomoku" and (opponent in CHECKPOINTS or opponent in LEVELS):
+                path, meta = self.engines.gomoku_metadata(opponent)
+                if path.is_file() and isinstance(meta["sha256"], str):
+                    return meta["sha256"]
+        except (OSError, ValueError, KeyError, TypeError, RecursionError, OverflowError):
+            pass  # The record still opens for review when its saved model is unavailable.
+        return None
+
+    @staticmethod
+    def record_availability(record, version):
+        if record["opponent"] == HUMAN:
+            return "ready"
+        if record["game"] == "gomoku" and record["opponent"] in LEGACY_OPPONENTS:
+            return "legacy"
+        return "ready" if version and record["model"] in (None, version) else "missing"
+
+    @staticmethod
+    def can_continue_record(status, availability):
+        return status == "scoring" or (status == "playing" and availability == "ready")
+
+    def refresh_recent_records(self, *, clear_error=True):
+        summaries, skipped = self.record_library.refresh()
+        duplicates = self.record_library.duplicate_count
+        warnings = []
+        if skipped:
+            warnings.append(f"有 {skipped} 份棋谱无法读取，已跳过。")
+        if duplicates:
+            warnings.append(f"有 {duplicates} 份棋谱编号重复，列表中每个编号仅显示一份。")
+        self.recent_records_warning = "".join(warnings)
+        if clear_error:
+            self.recent_record_error = ""
+        self.library_records = []
+        self.continue_record_id = None
+        versions = {}
+        for summary in summaries:
+            game, opponent = summary["game"], summary["opponent"]
+            key = (game, opponent)
+            if key not in versions:
+                versions[key] = self.saved_model_version(game, opponent)
+            availability = self.record_availability(summary, versions[key])
+            if self.continue_record_id is None and self.can_continue_record(summary["status"], availability):
+                self.continue_record_id = summary["id"]
+            row = {field: summary[field] for field in
+                   ("id", "game", "size", "moves", "status", "opponent", "savedAt", "title", "revision")}
+            self.library_records.append(dict(row, availability=availability))
+        fields = ("id", "game", "size", "moves", "status", "availability", "title")
+        self.recent_records = [{field: row[field] for field in fields} for row in self.library_records[:RECENT_LIMIT]]
+        if self.recent_continue_button is not None:
+            if self.continue_record_id:
+                self.recent_continue_button.pack(side="right", padx=6, before=self.library_button)
+            else:
+                self.recent_continue_button.pack_forget()
+
+    def list_records(self):
+        self.refresh_recent_records()
+        return {"records": self.library_records, "warning": self.recent_records_warning}
+
+    def rename_saved_record(self, record_id, revision, title):
+        try:
+            title = normalize_record_title(title)
+        except ValueError:
+            return "棋谱标题请使用 80 个以内的字符，不能含有换行或控制字符。"
+        try:
+            disk_record, path = self.record_library.read_managed(record_id, revision)
+        except (OSError, ValueError):
+            return "这份棋谱已移动或更改。请从刷新后的列表重新选择。"
+        active = self.record_source is not None and self.record_source[0] == path
+        updated = dict(self.record if active else disk_record)
+        if title:
+            updated["title"] = title
+        else:
+            updated.pop("title", None)
+        try:
+            if active and self.record_source[1] != disk_record:
+                return "这份棋谱正在使用且已被外部修改。请重新打开后再编辑标题。"
+            if updated != disk_record:
+                self.record_library.write_local(path, updated, previous=disk_record)
+        except (OSError, ValueError):
+            return "无法保存棋谱标题，请检查棋谱文件后重试。"
+        if active:
+            if title:
+                self.record["title"] = title
+            else:
+                self.record.pop("title", None)
+            self.record_source = (path, deepcopy(updated))
+        return ""
+
+    def delete_saved_record(self, record_id, revision):
+        try:
+            disk_record, path = self.record_library.read_managed(record_id, revision)
+        except (OSError, ValueError):
+            return "这份棋谱已移动或更改。请从刷新后的列表重新选择。"
+        active = self.record_source is not None and self.record_source[0] == path
+        if active and self.record_source[1] != disk_record:
+            return "这份棋谱正在使用且已被外部修改。请重新打开后再删除。"
+        try:
+            if active:
+                self.save()
+            recycle_file(path)
+        except OSError:
+            return "无法将棋谱移到 Windows 回收站，请检查棋谱文件后重试。"
+        if active:
+            self.cancel()
+            self.record = self.record_source = None
+            self.side.set("执黑")
+            self.new_game()
+            self.status.set("棋谱已移到回收站。")
+        return ""
+
+    def show_record_library(self):
+        window = tk.Toplevel(self.root)
+        window.title("棋谱库")
+        window.transient(self.root)
+        window.geometry("900x420")
+        window.minsize(720, 320)
+        panel = ttk.Frame(window, padding=16)
+        panel.pack(fill="both", expand=True)
+
+        filters = ttk.Frame(panel)
+        filters.pack(fill="x", pady=(0, 10))
+        game_filter = ttk.Combobox(filters, values=("全部", *RECORD_GAMES.values()), state="readonly", width=9)
+        state_filter = ttk.Combobox(filters, values=("全部", *RECORD_STATES.values()), state="readonly", width=9)
+        for title, control in (("棋种", game_filter), ("状态", state_filter)):
+            ttk.Label(filters, text=title).pack(side="left", padx=(0, 6))
+            control.current(0)
+            control.pack(side="left", padx=(0, 16))
+
+        entries = ttk.Frame(panel)
+        entries.pack(fill="both", expand=True)
+        headings = ("棋谱标题", "棋种与路数", "手数", "状态", "对手", "保存时间")
+        table = ttk.Treeview(entries, columns=headings, show="headings", selectmode="browse")
+        for heading, width in zip(headings, (156, 112, 60, 74, 150, 140)):
+            table.heading(heading, text=heading, anchor="w")
+            table.column(heading, width=width, minwidth=54, stretch=True)
+        scrollbar = ttk.Scrollbar(entries, orient="vertical", command=table.yview)
+        table.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        table.pack(fill="both", expand=True)
+
+        feedback = ttk.Label(panel, wraplength=610)
+        feedback.pack(fill="x", pady=(6, 0))
+        footer = ttk.Frame(panel)
+        footer.pack(fill="x", pady=(10, 0))
+        rows = {}
+
+        def close(focus):
+            window.destroy()
+            focus.focus_set()
+
+        def selected_row():
+            selection = table.selection()
+            return rows.get(selection[0]) if selection else None
+
+        def select(_event=None):
+            row = selected_row()
+            for button in (action, more):
+                button.state(["!disabled" if row else "disabled"])
+            label = "打开选中棋谱"
+            if row:
+                label = "打开复盘"
+                if self.can_continue_record(row["status"], row["availability"]):
+                    label = "继续数子" if row["status"] == "scoring" else "续下"
+            action.configure(text=label)
+
+        def render(_event=None, error=""):
+            previous = table.selection()
+            rows.clear()
+            table.delete(*table.get_children())
+            for row in self.library_records:
+                game, status = RECORD_GAMES[row["game"]], RECORD_STATES[row["status"]]
+                if game_filter.current() and game_filter.get() != game:
+                    continue
+                if state_filter.current() and state_filter.get() != status:
+                    continue
+                saved = datetime.fromtimestamp(row["savedAt"] / 1000).strftime("%Y-%m-%d %H:%M")
+                model = {"legacy": "（旧版权重）", "missing": "（权重不可用）"}.get(row["availability"], "")
+                rows[row["id"]] = row
+                table.insert("", "end", iid=row["id"], values=(
+                    row["title"] or f"{game} · {row['size']} 路",
+                    f"{game} · {row['size']} 路", row["moves"], status, row["opponent"] + model, saved))
+            if previous and previous[0] in rows:
+                table.selection_set(previous)
+            messages = [error, self.recent_records_warning]
+            if not rows:
+                messages.append("没有符合条件的棋谱。" if self.library_records else "暂无保存的棋谱。")
+            feedback.configure(text="\n".join(filter(None, messages)))
+            select()
+
+        def open_selected(_event=None):
+            selection = table.selection()
+            if selection:
+                if self.open_recent_record(selection[0], notify=False):
+                    close(self.canvas)
+                else:
+                    render(error=self.recent_record_error)
+            return "break"
+
+        def open_external():
+            opened, error = self.open_game(parent=window, notify=False)
+            if opened:
+                close(self.canvas)
+            elif error:
+                render(error=error)
+
+        def refresh():
+            self.list_records()
+            render()
+
+        def rename():
+            row = selected_row()
+            if not row:
+                return
+            title = simpledialog.askstring("重命名棋谱", "棋谱标题（留空恢复默认）", parent=window, initialvalue=row["title"])
+            if title is not None:
+                error = self.rename_saved_record(row["id"], row["revision"], title)
+                self.list_records()
+                render(error=error)
+
+        def delete():
+            row = selected_row()
+            if not row:
+                return
+            name = row["title"] or f"{RECORD_GAMES[row['game']]} · {row['size']} 路"
+            if messagebox.askyesno("删除对局", f"将「{name}」及其重下分支移到 Windows 回收站？",
+                                   parent=window, icon=messagebox.WARNING, default=messagebox.NO):
+                error = self.delete_saved_record(row["id"], row["revision"])
+                self.list_records()
+                render(error=error)
+
+        ttk.Button(filters, text="刷新", command=refresh).pack(side="right")
+        ttk.Button(footer, text="打开外部 JSON…", command=open_external).pack(side="left")
+        ttk.Button(footer, text="关闭", command=lambda: close(self.library_button)).pack(side="right")
+        action = ttk.Button(footer, command=open_selected, style="Accent.TButton")
+        action.pack(side="right", padx=6)
+        more = ttk.Menubutton(footer, text="更多")
+        menu = tk.Menu(more, tearoff=False)
+        menu.add_command(label="重命名…", command=rename)
+        menu.add_command(label="删除对局…", command=delete)
+        more.configure(menu=menu)
+        more.pack(side="right")
+        game_filter.bind("<<ComboboxSelected>>", render)
+        state_filter.bind("<<ComboboxSelected>>", render)
+        table.bind("<<TreeviewSelect>>", select)
+        table.bind("<Double-1>", open_selected)
+        table.bind("<Return>", open_selected)
+        window.bind("<Escape>", lambda _event: close(self.library_button))
+        window.protocol("WM_DELETE_WINDOW", lambda: close(self.library_button))
+        refresh()
+        window.wait_visibility()
+        window.grab_set()
+        table.focus_set()
 
     def opponent_choices(self, game):
         options = ["KataGo"] if game == "go" else []
@@ -420,7 +692,9 @@ class Desk:
                                    parent=self.root)
 
     def present_branch(self):
-        self.branch_box["values"] = [f"分支 {i+1} · 第 {b['ply']+1} 手" for i,b in enumerate(self.record["branches"])]
+        self.branch_box["values"] = [f"分支 {i+1} · 第 {self.move_number(b['ply'])} 手"
+                                     for i, b in enumerate(self.record["branches"])]
+        self.delete_branch_button.state(["!disabled" if self.mode == "branch" else "disabled"])
         if self.mode == "branch":
             self.branch_box.current(self.branch)
         else:
@@ -434,17 +708,20 @@ class Desk:
                            game=game, size=size, rules=rules_for(game, size), opponent=self.opponent.get(),
                            player=1 if self.side.get() == "执黑" else -1, moves=[], branches=[], dead=[],
                            scored=False, model=None)
+        self.record_source = None
         self.reset_view()
 
-    def reset_view(self):
+    def reset_view(self, *, review_only=False):
         self.cancel()
+        self.branch_revision += 1
         legacy = self.record["game"] == "gomoku" and self.record["opponent"] in LEGACY_OPPONENTS
-        self.mode, self.cursor, self.branch = ("review" if legacy else "play"), len(self.record["moves"]), None
+        reviewing = legacy or review_only
+        self.mode, self.cursor, self.branch = ("review" if reviewing else "play"), len(self.record["moves"]), None
         self.practice, self.lesson_index = None, None
         self.cards, self.card, self.stage = [], None, 0
         self.clear_lessons()
         self.notes.set("")
-        if legacy:
+        if reviewing:
             self.show_review()
         else:
             self.show_setup()
@@ -490,6 +767,7 @@ class Desk:
                     shutil.copy2(Path(folder) / filename, bundle / filename)
                 bundle.rename(target)
         self.choices(self.record["game"])
+        self.refresh_recent_records()
         self.status.set("三档权重已导入，可以开始五子棋陪练。")
 
     def select_record_file(self, *, parent=None):
@@ -497,22 +775,77 @@ class Desk:
                                           filetypes=[("棋习棋谱", "*.json")],
                                           parent=self.root if parent is None else parent)
 
-    def open_game(self):
-        name = self.select_record_file()
-        if not name:
-            return
+    def open_game(self, *, parent=None, notify=True):
+        def fail(message):
+            if notify:
+                self.show_error("无法打开棋谱", message)
+            return False, message
+
         try:
-            record = read_record(Path(name))
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            self.show_error("无法打开棋谱", str(exc))
-            return
-        self.save()
+            name = self.select_record_file() if parent is None else self.select_record_file(parent=parent)
+            if not name:
+                return False, ""
+            path = Path(name).absolute()
+            local = path.parent == self.record_library.directory.absolute()
+            record = self.record_library.read_local(path) if local else read_record(path)
+        except (OSError, ValueError, KeyError, TypeError, tk.TclError):
+            return fail("无法读取所选文件，请选择有效的棋习 JSON 棋谱。")
+        if not local:
+            self.refresh_recent_records(clear_error=False)
+            if (any(row["id"] == record["id"] for row in self.library_records)
+                    or os.path.lexists(SAVES / (record["id"] + ".json"))):
+                record["id"] = new_record_id()
+        opened = self.load_record(record, path=path if local else None, notify=False)
+        return (True, "") if opened else fail(SWITCH_SAVE_ERROR)
+
+    def open_recent_record(self, record_id, *, notify=True):
+        self.recent_record_error = ""
+        try:
+            record, path = self.record_library.read_saved_entry(record_id)
+        except FileNotFoundError:
+            message = "找不到这份棋谱，已刷新棋谱库。"
+        except (OSError, ValueError, KeyError, TypeError):
+            message = "这份棋谱已变更或无法读取，已刷新棋谱库。"
+        else:
+            return self.load_record(record, path=path, from_library=True, notify=notify)
+        self.refresh_recent_records()
+        self.recent_record_error = message
+        if notify:
+            self.show_error("无法打开棋谱", message)
+        return False
+
+    def load_record(self, record, *, path=None, from_library=False, notify=True):
+        same_source = self.record_source == (path, record)
+        try:
+            self.save()
+        except OSError:
+            if from_library:
+                self.recent_record_error = SWITCH_SAVE_ERROR
+            if notify:
+                self.show_error("无法切换棋谱", SWITCH_SAVE_ERROR)
+            return False
+        if same_source:
+            record = self.record  # Saving above may have advanced this particular file.
+        review_only = False
+        availability = "ready"
+        if from_library:
+            availability = self.record_availability(record, self.saved_model_version(record["game"], record["opponent"]))
+            status = summarize_record(record)["status"]
+            review_only = not self.can_continue_record(status, availability)
         self.record = record
+        self.record_source = (path, deepcopy(record)) if path is not None else None
         self.game_var.set(GAME_LABELS[record["game"], record["size"]])
         self.opponent.set(record["opponent"])
         self.choices(record["game"], saved_opponent=record["opponent"])
         self.side.set("执黑" if record["player"] == 1 else "执白")
-        self.reset_view()
+        self.reset_view(review_only=review_only)
+        if from_library and availability == "missing" and status == "playing":
+            self.status.set("原陪练引擎或权重不可用，已打开棋谱复盘。")
+        return True
+
+    def at_final_score(self):
+        return (self.mode == "review" and self.cursor == len(self.record["moves"])
+                and self.state.game == "go" and self.state.passes == 2 and self.record["scored"])
 
     def history(self):
         if self.mode == "branch":
@@ -527,6 +860,8 @@ class Desk:
 
     def can_pass(self):
         if self.state.game != "go" or self.state.ended or self.mode == "review":
+            return False
+        if self.ai_turn():
             return False
         return self.mode != "practice" or self.practice.move is None
 
@@ -556,7 +891,9 @@ class Desk:
         self.present_branch()
         if s.result is not None:
             self.status.set("和棋" if s.result == 0 else COLORS[s.result] + "方连五获胜")
-        elif scoring:
+        elif self.mode == "branch" and s.game == "go" and s.passes == 2:
+            self.status.set("双方停着，分支对局结束。")
+        elif scoring or self.at_final_score():
             self.show_score()
         else:
             self.status.set("轮到" + COLORS[s.turn] + "方落子")
@@ -689,8 +1026,9 @@ class Desk:
             self.update_board()
             self.save()
             return
-        if self.mode == "play" and self.record["opponent"] != HUMAN and s.turn != self.record["player"]:
-            self.status.set("当前轮到 AI。如权重尚未就绪，可选择本地双人。")
+        if self.ai_turn():
+            if self.mode == "play" and not self.active:
+                self.status.set("当前轮到 AI。如权重尚未就绪，可选择本地双人。")
             return
         self.append_move(point)
 
@@ -702,13 +1040,23 @@ class Desk:
             return
         self.cancel()
         if self.mode == "branch":
-            self.record["branches"][self.branch]["moves"].append(point)
+            branch = self.record["branches"][self.branch]
+            branch["moves"].append(point)
+            try:
+                self.save()
+            except OSError:
+                branch["moves"].pop()
+                self.update_board()
+                self.status.set("分支未能保存，重新选择分支后可重试。" if self.ai_turn()
+                                else "分支未能保存，请重试。")
+                return
         else:
             self.record["moves"].append(point)
             self.cursor += 1
         self.stage, self.card = 0, None
         self.notes.set("")
-        self.save()
+        if self.mode != "branch":
+            self.save()
         self.update_board()
         self.maybe_ai()
 
@@ -734,9 +1082,15 @@ class Desk:
 
     def maybe_ai(self):
         record, s = self.record, self.state
-        if self.mode != "play" or self.active or s.ended or record["opponent"] == HUMAN or s.turn == record["player"]:
+        if not self.ai_turn() or self.active:
             return
+        if self.mode == "branch":
+            availability = self.record_availability(record, self.saved_model_version(record["game"], record["opponent"]))
+            if availability != "ready":
+                self.status.set("原陪练引擎或权重不可用，或权重版本不匹配。")
+                return
         moves = self.history()
+        mode, branch = self.mode, self.branch
         def think():
             if s.game == "go":
                 r = self.engines.go.analyze(moves, 48, size=s.size)
@@ -748,13 +1102,23 @@ class Desk:
                 version = meta["sha256"]
             return best(searches(net, [s], 64)[0]), version
         def done(pair):
+            if (self.record is not record or self.mode != mode or self.branch != branch
+                    or self.history() != moves):
+                return
             move, version = pair
             if record["model"] and record["model"] != version:
-                self.status.set("当前模型版本与保存的对局不同，请新开一局。")
+                self.status.set("原陪练权重版本不匹配。" if mode == "branch"
+                                else "当前模型版本与保存的对局不同，请新开一局。")
                 return
-            record["model"] = version
+            if mode == "play":
+                record["model"] = version
             self.append_move(move)
         self.submit(think, done, "AI 思考中…")
+
+    def ai_turn(self):
+        return (self.mode in ("play", "branch") and not self.state.ended
+                and self.record["opponent"] != HUMAN
+                and self.state.turn != self.record["player"])
 
     def original(self):
         record = self.record
@@ -768,11 +1132,13 @@ class Desk:
             continued = deepcopy(record)
             continued.update(id=new_record_id(), opponent=opponent, model=None)
             try:
-                self.save(continued)
+                source = self.save(continued)
             except OSError as exc:
                 self.show_error("无法另存棋谱", str(exc))
                 return
             self.record = continued
+            self.record_source = source
+            self.branch_revision += 1
             self.opponent.set(opponent)
             self.choices("gomoku")
             self.show_setup()
@@ -803,14 +1169,16 @@ class Desk:
         if self.mode == "review" and self.lesson_index is not None and self.cursor == self.card.ply:
             self.practice_reset()
             return
-        self.cancel()
-        self.record["branches"].append({"ply":self.cursor, "moves":[]})
-        self.branch = len(self.record["branches"])-1
-        self.mode, self.card, self.stage = "branch", None, 0
-        self.lesson_index = None
-        self.notes.set("可替双方试走，原局会保留。")
-        self.save()
-        self.update_board()
+        branches = self.record["branches"]
+        branches.append({"ply": self.cursor, "moves": []})
+        try:
+            self.save()
+        except OSError:
+            branches.pop()
+            self.status.set("未能保存新分支，请重试。")
+            return
+        self.branch_revision += 1
+        self.open_saved_branch(len(branches) - 1)
 
     def open_branch(self):
         index = self.branch_box.current()
@@ -824,6 +1192,46 @@ class Desk:
         self.card, self.stage = None, 0
         self.notes.set("")
         self.update_board()
+        self.maybe_ai()
+
+    def confirm_branch_deletion(self):
+        if self.mode != "branch":
+            return
+        index, revision = self.branch, self.branch_revision
+        move = self.move_number(self.record["branches"][index]["ply"])
+        if messagebox.askyesno("删除重下分支", f"删除「分支 {index + 1} · 第 {move} 手」？",
+                               parent=self.root, icon=messagebox.WARNING, default=messagebox.NO):
+            error = self.delete_saved_branch(index, revision)
+            if error:
+                self.show_error("无法删除分支", error)
+
+    def delete_saved_branch(self, index, revision):
+        branches = self.record["branches"]
+        if (self.mode not in ("review", "branch") or revision != self.branch_revision
+                or not 0 <= index < len(branches)):
+            return "分支列表已变更，请重新选择要删除的分支。"
+        removed = branches.pop(index)
+        try:
+            self.save()
+        except OSError:
+            branches.insert(index, removed)
+            return "无法保存分支变更，请检查棋谱文件后重试。"
+        self.branch_revision += 1
+        if self.mode == "branch" and self.branch == index:
+            self.cancel()
+            self.mode, self.cursor, self.branch = "review", removed["ply"], None
+            self.card, self.lesson_index, self.stage = None, None, 0
+            self.notes.set("")
+            self.show_review()
+            self.update_board()
+        elif self.mode == "branch" and self.branch > index:
+            self.cancel()
+            self.branch -= 1
+            self.update_board()
+            self.maybe_ai()
+        else:
+            self.present_branch()
+        return ""
 
     def compare(self):
         if self.mode == "practice":
@@ -832,6 +1240,7 @@ class Desk:
         if self.mode != "branch":
             self.status.set("先选择一个重下分支，即可对照原局相同手数的局面。")
             return
+        self.cancel()
         branch = self.record["branches"][self.branch]
         self.cursor = min(len(self.record["moves"]), branch["ply"] + max(1, len(branch["moves"])))
         self.mode, self.card, self.stage = "review", None, 0
@@ -1000,6 +1409,7 @@ class Desk:
             branches.pop()
             self.status.set("保存分支失败，请重试。")
             return
+        self.branch_revision += 1
         self.practice.saved = True
         self.present_branch()
         self.update_hint_button()

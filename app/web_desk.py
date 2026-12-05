@@ -3,6 +3,7 @@ import threading
 import tkinter as tk
 
 from desk import Desk, GAMES, PASS, RESUME, label, replay
+from game_library import is_record_id, is_record_revision
 
 
 _GAME_NAMES = {"go19": "围棋", "go9": "围棋（9路）",
@@ -80,7 +81,9 @@ class WebDesk(Desk):
         s = self.state
         if s.result is not None:
             self.status.set("和棋" if s.result == 0 else ("黑" if s.result == 1 else "白") + "方连五获胜")
-        elif s.game == "go" and s.passes == 2 and self.mode == "play":
+        elif self.mode == "branch" and s.game == "go" and s.passes == 2:
+            self.status.set("双方停着，分支对局结束。")
+        elif (s.game == "go" and s.passes == 2 and self.mode == "play") or self.at_final_score():
             self.show_score()
         else:
             self.status.set("轮到" + ("黑" if s.turn == 1 else "白") + "方落子")
@@ -131,7 +134,29 @@ class WebDesk(Desk):
             self.new_game()
         elif action == "openRecord":
             self._args(args)
-            self.open_game()
+            opened, error = self.open_game()
+            return {"recordOpened": opened, "recordOpenError": error}
+        elif action == "listRecords":
+            self._args(args)
+            return {"recordLibrary": self.list_records()}
+        elif action in ("renameRecord", "deleteRecord"):
+            fields = ("id", "revision", "title") if action == "renameRecord" else ("id", "revision")
+            self._args(args, fields)
+            if not is_record_id(args["id"]) or not is_record_revision(args["revision"]):
+                raise ValueError("棋谱编号或版本无效")
+            if action == "renameRecord":
+                error = self.rename_saved_record(args["id"], args["revision"], args["title"])
+            else:
+                error = self.delete_saved_record(args["id"], args["revision"])
+            return {"recordManageError": error, "recordLibrary": self.list_records()}
+        elif action == "refreshRecentRecords":
+            self._args(args)
+            self.refresh_recent_records()
+        elif action == "openRecentRecord":
+            self._args(args, ("id",))
+            if not is_record_id(args["id"]):
+                raise ValueError("棋谱编号无效")
+            self.open_recent_record(args["id"])
         elif action == "importModels":
             self._args(args)
             self.import_models()
@@ -194,6 +219,12 @@ class WebDesk(Desk):
             self._args(args, ("index",))
             index = self._index(args["index"], len(self.record["branches"]), "branch")
             self.open_saved_branch(index)
+        elif action == "deleteBranch":
+            self._args(args, ("index", "revision"))
+            if type(args["index"]) is not int or type(args["revision"]) is not int:
+                raise ValueError("分支编号或版本无效")
+            error = self.delete_saved_branch(args["index"], args["revision"])
+            return {"branchDeleteError": error}
         else:
             raise ValueError("未知动作")
         self._sync()
@@ -229,7 +260,9 @@ class WebDesk(Desk):
             "turn": s.turn, "ended": s.ended, "moves": len(counted), "total": len(original),
             "last": last, "lastLabel": "" if last is None else label(last, s.size),
             "status": self.status.get(), "notes": self.notes.get(), "marks": sorted(marks),
-            "dead": list(self.record["dead"] if scoring else []),
+            "dead": list(self.record["dead"] if scoring or self.at_final_score() else []),
+            "recentRecords": self.recent_records, "continueRecordId": self.continue_record_id,
+            "recentRecordsWarning": self.recent_records_warning, "recentRecordError": self.recent_record_error,
             "opponent": self.record["opponent"], "side": "执黑" if self.record["player"] == 1 else "执白",
             "opponents": {"go19": go_opponents, "go9": go_opponents,
                           "gomoku": gomoku_opponents, "gomoku15": gomoku_opponents},
@@ -244,7 +277,8 @@ class WebDesk(Desk):
             "lessons": [{"index": i, "ply": self.move_number(card.ply)} for i, card in enumerate(self.cards)],
             "selectedLesson": (self.lesson_index if self.card and self.mode in ("review", "practice")
                                and self.cursor == self.card.ply else None),
-            "branches": [{"index": i, "ply": b["ply"] + 1} for i, b in enumerate(self.record["branches"])],
+            "branches": [{"index": i, "ply": self.move_number(b["ply"])} for i, b in enumerate(self.record["branches"])],
+            "branchRevision": self.branch_revision,
             "activeBranch": self.branch if self.mode == "branch" else None,
         }
 

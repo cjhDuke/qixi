@@ -103,7 +103,7 @@ class Engines:
         self.checkpoints = ROOT / "models" / "gomoku-checkpoints"
         self.cache = {}
 
-    def gomoku(self, level):
+    def gomoku_metadata(self, level):
         folder = self.checkpoints if level in CHECKPOINTS else self.folder
         manifest = folder / "manifest.json"
         if not manifest.is_file():
@@ -117,7 +117,10 @@ class Engines:
         filename = f"round-{int(record['round']):05}.pt"
         if record["file"] != filename:
             raise ValueError("权重文件名与轮次不匹配")
-        path = folder / filename
+        return folder / filename, record
+
+    def gomoku(self, level):
+        path, record = self.gomoku_metadata(level)
         key = (path, record["sha256"])
         if key not in self.cache:
             import hashlib

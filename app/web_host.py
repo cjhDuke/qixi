@@ -284,8 +284,8 @@ def launch(root) -> bool:
                 result = desk.dispatch(action, args)
                 if result is False:
                     raise ValueError
-                publish()
-                answer = {"state": state_bytes}
+                snapshot = publish()
+                answer = {"state": _safe_json({**snapshot, **result}) if result else state_bytes}
             except ValueError:
                 answer = {"error": "invalid_action", "status": 400}
             except Exception:
@@ -369,7 +369,9 @@ def launch(root) -> bool:
         def publish():
             nonlocal state_bytes
             if desk is not None:
-                state_bytes = _safe_json(desk.snapshot())
+                snapshot = desk.snapshot()
+                state_bytes = _safe_json(snapshot)
+                return snapshot
 
         desk = WebDesk(root, publish)
         publish()  # Initial immutable snapshot, created only on the Tk thread.
