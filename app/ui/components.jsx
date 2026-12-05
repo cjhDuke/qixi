@@ -1,7 +1,7 @@
 import React, { useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { createPortal } from "react-dom";
-import { Button, Combobox, Dialog, Input, Menu, Modal, SegmentedControl, Toolbar } from "glisse";
+import { Button, Combobox, ContextMenu, Dialog, Input, Modal, SegmentedControl, Toolbar } from "glisse";
 import { animateReveal } from "./reveal.js";
 
 const tools = [
@@ -238,6 +238,24 @@ function Notice({ notice, actions }) {
   );
 }
 
+function RecordActions({ label, busy, items }) {
+  const [open, setOpen] = useState(false);
+  const pressedWhileOpen = useRef(false);
+  return <ContextMenu aria-label={label} className="record-library-menu" disabled={busy}
+    items={items} onOpenChange={setOpen}>
+    <Button aria-label={label} aria-haspopup="menu" aria-expanded={open} disabled={busy}
+      icon={<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7" /><circle cx="12" cy="12" r="1.7" /><circle cx="19" cy="12" r="1.7" /></svg>}
+      onPointerDown={() => { pressedWhileOpen.current = open; }}
+      onClick={event => {
+        if (event.detail && pressedWhileOpen.current) return;
+        // Use the accessible ContextMenu opening path for both pointer and keyboard activation.
+        const trigger = event.currentTarget;
+        trigger.focus({ preventScroll: true });
+        trigger.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+      }} />
+  </ContextMenu>;
+}
+
 function RecordLibrary({ view, actions }) {
   const [manage, setManage] = useState(null);
   const [title, setTitle] = useState("");
@@ -291,11 +309,11 @@ function RecordLibrary({ view, actions }) {
         return <li className="recent-record-row record-library-row" key={record.id} data-record-id={record.id}><div className="recent-record-details"><strong>{label}</strong><span>{record.title ? `${gameMeta} · ` : ""}{meta}</span>
           {record.availability !== "ready" && <span className="glass-chip">{record.availability === "legacy" ? "旧版权重" : "原引擎或权重不可用"}</span>}
         </div><div className="record-library-row-actions"><Button disabled={view.recordLibraryBusy} onClick={() => actions.openRecentRecord(record.id)}>{action}</Button>
-          <span className="record-library-menu"><Menu aria-label={`棋谱“${label}”的更多操作`} items={[
-            { label: "重命名", disabled: view.recordLibraryBusy, onSelect: () => openManage("rename", record) },
+          <RecordActions label={`棋谱“${label}”的更多操作`} busy={view.recordLibraryBusy} items={[
+            { label: "重命名", onSelect: () => openManage("rename", record) },
             "separator",
-            { label: "删除对局", destructive: true, disabled: view.recordLibraryBusy, onSelect: () => openManage("delete", record) },
-          ]} /></span>
+            { label: "删除对局", destructive: true, onSelect: () => openManage("delete", record) },
+          ]} />
         </div></li>;
       })}</ul>
     </div>

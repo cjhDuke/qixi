@@ -46,7 +46,7 @@ h1,h2,p { margin:0; }
 .button.text { background:transparent; border-color:transparent; color:var(--muted); }
 .button.compact { min-height:36px; padding-inline:10px; }
 .main { padding-bottom:20px; }
-.page-head { display:flex; align-items:baseline; justify-content:space-between; gap:14px; padding:23px calc(var(--rail-inset) + 1px) 17px 0; }
+.page-head { display:flex; align-items:center; justify-content:space-between; gap:14px; padding:23px calc(var(--rail-inset) + 1px) 17px 0; }
 .page-head h1 { font:300 42px/1.05 var(--serif); letter-spacing:-.055em; }
 .page-head-actions { display:flex; align-items:center; justify-content:flex-end; gap:8px; flex-wrap:wrap; }
 .sample-label { color:var(--muted); font-size:14px; }
@@ -75,6 +75,9 @@ h1,h2,p { margin:0; }
 .record-library-row-actions { display:flex; align-items:center; gap:8px; flex:none; }
 .record-library-menu { display:inline-flex; }
 .record-library-menu :is(button,[role="button"]) { min-width:32px; }
+/* The Glisse keyboard anchor is at the center of the 40px trigger. */
+.qixi-record-library > .lg-context-menu-card[data-y="start"] { margin-top:24px; }
+.qixi-record-library > .lg-context-menu-card[data-y="end"] { margin-top:-24px; }
 .record-rename-field { display:grid; gap:7px; color:var(--muted); font-size:13px; }
 .record-rename-field > span { justify-self:end; }
 .branch-row-wrap { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:5px; }
