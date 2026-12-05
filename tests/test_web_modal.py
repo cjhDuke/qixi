@@ -66,6 +66,7 @@ class WebModalTests(unittest.TestCase):
         self.web.record = {"moves": [], "dead": [], "opponent": "本地双人",
                            "player": 1, "branches": []}
         self.web.mode, self.web.cursor, self.web.branch = "play", 0, None
+        self.web.branch_revision = 0
         self.web.stage, self.web.card, self.web.active, self.web.cards = 0, None, False, []
         self.web.status = SimpleNamespace(get=lambda: "")
         self.web.notes = SimpleNamespace(get=lambda: "")

@@ -7,7 +7,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 
-from game_library import RecordLibrary, is_record_id, read_record, summarize_record
+from game_library import (RecordLibrary, is_record_id, is_record_revision,
+                          normalize_record_title, read_record, summarize_record)
 from rules import PASS, RESUME, rules_for
 
 
@@ -24,6 +25,23 @@ class GameLibraryTests(unittest.TestCase):
         self.assertTrue(is_record_id("20260101-010101-abcdef01"))
         for value in (None, 3, "20260101-010101-ABCDEF01", "x20260101-010101-abcdef01"):
             self.assertFalse(is_record_id(value))
+
+    def test_title_normalization_and_invalid_optional_title(self):
+        self.assertEqual(normalize_record_title("  对局  "), "对局")
+        self.assertEqual(normalize_record_title("   "), "")
+        for value in (None, "x" * 81, "a\nb", "a\x00b", "\na", "\u2028", "\ud800"):
+            with self.assertRaises(ValueError):
+                normalize_record_title(value)
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as temp:
+            path = Path(temp) / "record.json"
+            item = record(moves=[0], title="bad\ntitle")
+            path.write_text(json.dumps(item), encoding="utf-8")
+            loaded = read_record(path)
+            self.assertEqual(loaded["moves"], [0])
+            self.assertNotIn("title", loaded)
+            item.pop("title")
+            path.write_text(json.dumps(item), encoding="utf-8")
+            self.assertNotIn("title", read_record(path))
 
     def test_read_legacy_size_and_validate_branch_and_dead(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as temp:
@@ -139,6 +157,41 @@ class GameLibraryTests(unittest.TestCase):
             named.write_text(json.dumps(record(record_id, moves=[0])), encoding="utf-8")
             with self.assertRaises(ValueError):
                 library.read_saved_entry(record_id)
+
+    def test_managed_revision_requires_publication_and_rejects_stale_or_duplicate(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as temp:
+            root = Path(temp)
+            record_id = "20260101-010101-abcdef01"
+            custom = root / "custom.json"
+            custom.write_text(json.dumps(record(record_id)), encoding="utf-8")
+            library = RecordLibrary(root)
+            with self.assertRaises(ValueError):
+                library.read_managed(record_id, "a" * 64)
+            summaries, _ = library.refresh()
+            revision = summaries[0]["revision"]
+            self.assertTrue(is_record_revision(revision))
+            self.assertEqual(library.read_managed(record_id, revision)[1], custom)
+            canonical = root / f"{record_id}.json"
+            canonical.write_text(json.dumps(record(record_id, moves=[0])), encoding="utf-8")
+            library.refresh()
+            with self.assertRaises(ValueError):
+                library.read_managed(record_id, revision)
+
+    def test_atomic_local_write_create_update_and_stale_protection(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as temp:
+            root = Path(temp) / "games"
+            library = RecordLibrary(root)
+            path = root / "saved.json"
+            first = record()
+            library.write_local(path, first)
+            self.assertTrue(root.is_dir())
+            with self.assertRaises(FileExistsError):
+                library.write_local(path, first)
+            updated = record(moves=[0])
+            library.write_local(path, updated, previous=first)
+            with self.assertRaises(OSError):
+                library.write_local(path, first, previous=first)
+            self.assertEqual(library.read_local(path)["moves"], [0])
 
     def test_read_local_requires_direct_regular_json(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as temp:

@@ -153,7 +153,9 @@ class RecentRecordTests(unittest.TestCase):
         self.assertEqual(len(result["records"]), 8)
         self.assertEqual(len(self.web.snapshot()["recentRecords"]), 6)
         self.assertNotIn("recordLibrary", self.web.snapshot())
-        self.assertEqual(result["records"][-1], dict(id=original.stem, game="go", size=19,
+        row = result["records"][-1].copy()
+        self.assertTrue(row.pop("revision", None))
+        self.assertEqual(row, dict(id=original.stem, game="go", size=19, title="",
                          moves=1, status="playing", opponent=desk.HUMAN,
                          availability="ready", savedAt=1700000000000))
         self.assertEqual(result["warning"], "")
@@ -217,3 +219,65 @@ class RecentRecordTests(unittest.TestCase):
         self.web.dispatch("place", {"point": 5})
         self.assertEqual(json.loads(original.read_text(encoding="utf-8"))["moves"], [0])
         self.assertEqual(json.loads(external.read_text(encoding="utf-8"))["moves"], [4])
+
+    def manage_args(self, record_id):
+        rows = self.web.dispatch("listRecords", {})["recordLibrary"]["records"]
+        row = next(row for row in rows if row["id"] == record_id)
+        return {key: row[key] for key in ("id", "revision")}
+
+    def test_rename_active_alias_persists_through_autosave_and_can_be_cleared(self):
+        original = self.record_file(1, "gomoku", 15, [0])
+        alias = original.rename(self.saves / "周末.json")
+        args = self.manage_args(original.stem)
+        self.open_recent(original)
+        result = self.web.dispatch("renameRecord", dict(args, title="  周末对局 🧩  "))
+        self.assertFalse(result["recordManageError"])
+        self.assertEqual(self.web.snapshot()["recentRecords"][0]["title"], "周末对局 🧩")
+        self.web.dispatch("place", {"point": 1})
+        saved = json.loads(alias.read_text(encoding="utf-8"))
+        self.assertEqual((saved["title"], saved["moves"]), ("周末对局 🧩", [0, 1]))
+        self.assertFalse(original.exists())
+        result = self.web.dispatch("renameRecord", dict(self.manage_args(original.stem), title=" "))
+        self.assertFalse(result["recordManageError"])
+        self.assertNotIn("title", json.loads(alias.read_text(encoding="utf-8")))
+
+    def test_rename_inactive_record_keeps_current_board(self):
+        target = self.record_file(1, "go", 19, [0])
+        args = self.manage_args(target.stem)
+        active = self.web.record
+        invalid = self.web.dispatch("renameRecord", dict(args, title="x" * 81))
+        self.assertTrue(invalid["recordManageError"])
+        result = self.web.dispatch("renameRecord", dict(args, title="旧局复盘"))
+        self.assertFalse(result["recordManageError"])
+        self.assertIs(self.web.record, active)
+        self.assertEqual(desk.read_record(target)["title"], "旧局复盘")
+
+    def test_delete_active_record_avoids_autosave_and_refreshes_continue(self):
+        path = self.record_file(1, "go", 19, [0])
+        other = self.record_file(2, "go", 9, [1])
+        args = self.manage_args(path.stem)
+        self.open_recent(path)
+        recycled = self.saves / "recycled.json.bak"
+        with patch.object(desk, "recycle_file", side_effect=lambda target: target.rename(recycled)) as recycle:
+            result = self.web.dispatch("deleteRecord", args)
+        recycle.assert_called_once_with(path)
+        self.assertFalse(result["recordManageError"])
+        self.assertEqual(self.web.history(), [])
+        self.assertEqual(self.web.snapshot()["continueRecordId"], other.stem)
+        self.close_desk()
+        self.assertFalse(path.exists())
+        self.assertEqual(desk.read_record(recycled)["moves"], [0])
+
+    def test_stale_or_failed_delete_keeps_file_and_active_record(self):
+        path = self.record_file(1, "go", 19, [0])
+        args = self.manage_args(path.stem)
+        self.open_recent(path)
+        with patch.object(desk, "recycle_file", side_effect=OSError) as recycle:
+            self.assertTrue(self.web.dispatch("deleteRecord", args)["recordManageError"])
+            recycle.assert_called_once_with(path)
+            recycle.reset_mock()
+            self.record_file(1, "go", 19, [0, 4])
+            self.assertTrue(self.web.dispatch("deleteRecord", args)["recordManageError"])
+            recycle.assert_not_called()
+        self.assertEqual(self.web.history(), [0])
+        self.assertEqual(desk.read_record(path)["moves"], [0, 4])

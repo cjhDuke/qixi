@@ -31,7 +31,10 @@ POST 请求必须是 `application/json`，正文上限 64 KiB，顶层必须为�
 | `newGame` | `game`、`side`、`opponent` | `game` 为 `go19`、`go9`、`gomoku`、`gomoku15`。`side` 为 `执黑`/`执白`。`opponent` 必须属于该棋种当前可用对手。 |
 | `place` | `point` | 从 0 开始的线性棋盘索引，必须在当前棋盘范围内。 |
 | `lesson`、`branch` | `index` | 分别选择提示/复盘条目或棋谱分支，必须是有效的非负整数索引。选择分支后，如果轮到 AI，则调度分支应手。 |
-| `listRecords` | 无 | 刷新本地目录，在动作响应中附加 `recordLibrary`，包含完整的 `records` 与 `warning`。每项多带 `opponent` 和 `savedAt`（文件修改时间，Unix 毫秒）。界面可按棋种、状态筛选。 |
+| `listRecords` | 无 | 刷新本地目录，在动作响应中附加 `recordLibrary`，包含完整的 `records` 与 `warning`。每项多带 `opponent`、`savedAt`（文件修改时间，Unix 毫秒）和管理操作使用的 `revision`。 |
+| `renameRecord` | `id`、`revision`、`title` | 校验列表条目版本后，原子更新棋谱的可选标题。标题去除首尾空白后最多 80 个字符，空串恢复默认标题。响应附加刷新后的 `recordLibrary` 和 `recordManageError`。 |
+| `deleteRecord` | `id`、`revision` | 校验列表条目版本后，把对应的一份 JSON 移到 Windows 回收站。响应同 `renameRecord`。 |
+| `deleteBranch` | `index`、`revision` | 按当前棋谱的 `branchRevision` 校验分支列表版本，只移除该分支并保存。删除活动分支会取消待处理的 AI 应手，回到原局的分支起点。响应附加 `branchDeleteError`。 |
 | `openRecord` | 无 | 从棋谱库显式打开外部 JSON 选择器。响应附加 `recordOpened`（布尔值）与 `recordOpenError`（空字符串表示取消或成功）。 |
 | `importModels` | 无 | 打开模型导入选择器。可能等待用户处理对话框。 |
 | `refreshRecentRecords` | 无 | 扫描应用棋谱目录，刷新最近棋谱和继续上局候选。 |
@@ -44,7 +47,7 @@ POST 请求必须是 `application/json`，正文上限 64 KiB，顶层必须为�
 
 `recentRecords` 含最近保存的至多六份棋谱，按文件修改时间降序排列。每项含 `id`、`game`（`go` 或 `gomoku`）、`size`、`moves`（原局手数，计入停着，跳过恢复对弈标记）、`status`（`playing`、`scoring` 或 `finished`）和 `availability`（`ready`、`legacy` 或 `missing`）。`continueRecordId` 为最近一份可恢复棋谱的编号，候选可在六条以外，无候选时为 `null`。`recentRecordsWarning` 提示目录中无法读取的棋谱，`recentRecordError` 说明单次打开失败，均以空字符串表示无提示。棋谱删除、读入校验失败或切换前无法保存当前对局时，动作返回带反馈的当前快照。
 
-棋谱库按内部编号查找 `app/games/` 的直接子文件，支持自定义文件名和大小写形式的 JSON 扩展名。重复编号优先显示有效的默认命名文件，其余取修改时间最新的一份并提示重复。库内续下会写回所选文件。外部 JSON 如与库内已有棋谱同编号，使用新编号保存。完整列表、外部文件选择结果和本机文件路径都无需随状态轮询传输。
+棋谱库按内部编号查找 `app/games/` 的直接子文件，支持自定义文件名和大小写形式的 JSON 扩展名。重复编号优先显示有效的默认命名文件，其余取修改时间最新的一份并提示重复。管理动作校验条目标识与版本，只操作所选文件。库内续下会写回所选文件。外部 JSON 如与库内已有棋谱同编号，使用新编号保存。完整列表、外部文件选择结果和本机文件路径都无需随状态轮询传输。`recentRecords` 和完整列表均含 `title`，空字符串表示默认显示棋种与路数。管理动作的错误字段以空字符串表示成功。
 
 选中关键手后，`restart` 进入 `practice` 模式并保留 `selectedLesson`。其他可重下的普通回放位置仍会建立自由重下分支。练习中的 `practice` 含 `line`、`awaitingMove`、`canStep`、`canCompare`、`canSave`，其他模式下为 `null`。学生的 `place` 或 `pass` 只提交一手。`practiceStep` 可异步计算学生走法的一个应手，也可推进已分析的参考变化一手。`compare` 在练习中切到实战首手，推进时优先显示棋谱记载的应手，缺少记载时显示根据该局面分析的可能应手。`practiceSave` 将学生首手和已展示的试走应手写入原格式的重下分支，同一次作答只保存一次。
 

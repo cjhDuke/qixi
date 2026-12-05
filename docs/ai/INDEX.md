@@ -29,6 +29,8 @@ Edge 首页和 Tk 共用 `Desk.refresh_recent_records` / `open_recent_record`。
 
 `Desk.list_records` 为 Edge 棋谱库和 Tk 原生列表返回完整摘要。Web 的 `listRecords` 只在动作响应中带完整列表，常规状态只带最近六份。目录扫描通过 JSON 内部编号识别自定义文件名，按文件修改时间排序并提示重复。续下和重下保留所打开的库内文件路径，使用已保存棋谱内容核对外部修改。`tests/test_game_library.py` 和 `tests/test_recent_records.py` 覆盖改名、同编号副本、外部打开和写回。
 
+棋谱管理由 `Desk.rename_saved_record`、`delete_saved_record` 和 `delete_saved_branch` 执行。标题是 JSON 可选字段，`RecordLibrary` 管理条目版本与原子写入，`app/recycle_bin.py` 调用 Windows 回收站。删掉活动对局后重置活动棋谱及后台任务。分支列表版本只在结构或当前棋谱变化时更新，删除活动分支后回到分支起点。管理与 AI 取消回归见 `tests/test_recent_records.py` 和 `tests/test_branch_ai.py`。
+
 两种五子棋尺寸共用 9×9 训练权重。`app/az.py` 的 15 路推理合并九块重叠的 9×9 预测，再搜索全盘并优先处理一步成五和挡五。权重清单的训练棋规仍为 `freestyle-9`，与棋谱的实际棋规分别校验。
 
 验证权重升级和旧棋谱时，可用离线版 Python 运行 `runtime\python.exe -B -m unittest discover -s tests -v`。迁移时用相同的 9×9 搜索、每手 64 次访问，对照第 200 轮与旧第 100 轮。Python `random.Random(1605)` 抽取 40 个四手开局，各换先一次，第 200 轮执黑和执白各得 40 胜。

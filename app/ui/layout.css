@@ -72,8 +72,16 @@ h1,h2,p { margin:0; }
 .record-library-list .recent-record-row { align-items:center; }
 .record-library-list .recent-record-details { display:grid; gap:3px; }
 .record-library-list .recent-record-details span { overflow-wrap:anywhere; }
+.record-library-row-actions { display:flex; align-items:center; gap:8px; flex:none; }
+.record-library-menu { display:inline-flex; }
+.record-library-menu :is(button,[role="button"]) { min-width:32px; }
+.record-rename-field { display:grid; gap:7px; color:var(--muted); font-size:13px; }
+.record-rename-field > span { justify-self:end; }
+.branch-row-wrap { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:5px; }
+.branch-row-wrap .branch-row { width:100%; }
+.branch-delete-button { min-height:28px; padding:3px 8px; }
 .qixi-record-library { --lg-modal-width:760px; }
-@media(max-width:480px) { .record-library-list .recent-record-row { align-items:flex-start; flex-direction:column; } }
+@media(max-width:480px) { .record-library-list .recent-record-row { align-items:flex-start; flex-wrap:wrap; } .record-library-row-actions { width:100%; justify-content:flex-end; } }
 @media(max-width:340px) { .record-library-filters { grid-template-columns:minmax(0,148px); gap:8px; } }
 .board-card { border-radius:14px; background:var(--dark); padding:15px 18px 0; min-width:0; color:var(--canvas); }
 .board-area { display:grid; place-items:center; min-width:0; padding:0 0 14px; }

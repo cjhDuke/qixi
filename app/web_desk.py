@@ -3,7 +3,7 @@ import threading
 import tkinter as tk
 
 from desk import Desk, GAMES, PASS, RESUME, label, replay
-from game_library import is_record_id
+from game_library import is_record_id, is_record_revision
 
 
 _GAME_NAMES = {"go19": "围棋", "go9": "围棋（9路）",
@@ -139,6 +139,16 @@ class WebDesk(Desk):
         elif action == "listRecords":
             self._args(args)
             return {"recordLibrary": self.list_records()}
+        elif action in ("renameRecord", "deleteRecord"):
+            fields = ("id", "revision", "title") if action == "renameRecord" else ("id", "revision")
+            self._args(args, fields)
+            if not is_record_id(args["id"]) or not is_record_revision(args["revision"]):
+                raise ValueError("棋谱编号或版本无效")
+            if action == "renameRecord":
+                error = self.rename_saved_record(args["id"], args["revision"], args["title"])
+            else:
+                error = self.delete_saved_record(args["id"], args["revision"])
+            return {"recordManageError": error, "recordLibrary": self.list_records()}
         elif action == "refreshRecentRecords":
             self._args(args)
             self.refresh_recent_records()
@@ -209,6 +219,12 @@ class WebDesk(Desk):
             self._args(args, ("index",))
             index = self._index(args["index"], len(self.record["branches"]), "branch")
             self.open_saved_branch(index)
+        elif action == "deleteBranch":
+            self._args(args, ("index", "revision"))
+            if type(args["index"]) is not int or type(args["revision"]) is not int:
+                raise ValueError("分支编号或版本无效")
+            error = self.delete_saved_branch(args["index"], args["revision"])
+            return {"branchDeleteError": error}
         else:
             raise ValueError("未知动作")
         self._sync()
@@ -261,7 +277,8 @@ class WebDesk(Desk):
             "lessons": [{"index": i, "ply": self.move_number(card.ply)} for i, card in enumerate(self.cards)],
             "selectedLesson": (self.lesson_index if self.card and self.mode in ("review", "practice")
                                and self.cursor == self.card.ply else None),
-            "branches": [{"index": i, "ply": b["ply"] + 1} for i, b in enumerate(self.record["branches"])],
+            "branches": [{"index": i, "ply": self.move_number(b["ply"])} for i, b in enumerate(self.record["branches"])],
+            "branchRevision": self.branch_revision,
             "activeBranch": self.branch if self.mode == "branch" else None,
         }
 

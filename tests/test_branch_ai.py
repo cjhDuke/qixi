@@ -95,6 +95,32 @@ class BranchAITests(unittest.TestCase):
                 self.assertEqual(self.web.record["branches"], [{"ply": 1, "moves": []}, {"ply": 2, "moves": []}])
                 self.assertFalse(self.web.active)
 
+    def test_delete_active_branch_cancels_ai_and_preserves_other_lines(self):
+        remaining = {"ply": 2, "moves": [15]}
+        self.review({"ply": 1, "moves": []}, remaining)
+        self.select_branch(0)
+        queued = self.take_reply()
+        args = {"index": 0, "revision": self.web.snapshot()["branchRevision"]}
+        self.assertFalse(self.web.dispatch("deleteBranch", args)["branchDeleteError"])
+        self.publish_reply(queued)
+        self.assertEqual((self.web.mode, self.web.history()), ("review", [0]))
+        self.assertFalse(self.web.active)
+        self.assertEqual(self.saved()["moves"], [0, 1])
+        self.assertEqual(self.saved()["branches"], [remaining])
+        self.assertTrue(self.web.dispatch("deleteBranch", args)["branchDeleteError"])
+        self.assertEqual(self.saved()["branches"], [remaining])
+
+    def test_failed_branch_delete_leaves_active_branch_and_its_reply(self):
+        self.review({"ply": 1, "moves": []})
+        self.select_branch(0)
+        queued = self.take_reply()
+        args = {"index": 0, "revision": self.web.snapshot()["branchRevision"]}
+        with patch.object(self.web, "save", side_effect=OSError):
+            self.assertTrue(self.web.dispatch("deleteBranch", args)["branchDeleteError"])
+        self.assertEqual((self.web.mode, self.web.branch, self.web.active), ("branch", 0, True))
+        self.publish_reply(queued)
+        self.assertEqual(self.saved()["branches"], [{"ply": 1, "moves": [3]}])
+
     def test_ai_white_pass_ends_go_branch_without_touching_original_score(self):
         version = f"{desk.VERSION}/{desk.NETWORK}"
         self.version.return_value = version

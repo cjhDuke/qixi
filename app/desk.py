@@ -3,9 +3,7 @@ import json
 import os
 import queue
 import sys
-import tempfile
 import threading
-from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -13,14 +11,15 @@ from pathlib import Path
 from uuid import uuid4
 
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 import torch
 
 from az import best, load_net, searches
 from coach import lessons, practice_commentary, practice_reply
 from engines import CHECKPOINTS, LEGACY_OPPONENTS, Engines, LEVELS, go_point
 from evaluation import qualifies
-from game_library import RecordLibrary, read_record, summarize_record
+from game_library import RecordLibrary, normalize_record_title, read_record, summarize_record
+from recycle_bin import recycle_file
 from rules import GTP_COLUMNS, PASS, RESUME, Position, area_score, group, label, replay, rules_for
 from setup_katago import ASSETS, NETWORK, ROOT, VERSION
 
@@ -80,6 +79,7 @@ class Desk:
         self.opponent_options = []
         self.record = None
         self.record_source = None
+        self.branch_revision = 0
         self.fit_job = None
         self.record_library = RecordLibrary(SAVES)
         self.library_records = []
@@ -234,7 +234,9 @@ class Desk:
         self.branch_box = ttk.Combobox(self.review_tab, state="readonly", textvariable=self.branch_name, width=10, font=small_font)
         self.branch_box.grid(row=4, column=0, columnspan=2, sticky="ew", pady=3)
         self.branch_box.bind("<<ComboboxSelected>>", lambda _: self.open_branch())
-        ttk.Button(self.review_tab, text="回到原局", command=self.original).grid(row=5, column=0, columnspan=2, sticky="ew")
+        self.delete_branch_button = ttk.Button(self.review_tab, text="删除分支…", command=self.confirm_branch_deletion)
+        self.delete_branch_button.grid(row=5, column=0, sticky="ew")
+        ttk.Button(self.review_tab, text="回到原局", command=self.original).grid(row=5, column=1, sticky="ew")
         self.practice_panel = ttk.Frame(self.review_tab)
         self.practice_panel.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(3, 0))
         self.practice_panel.grid_remove()
@@ -364,41 +366,21 @@ class Desk:
     def save(self, record=None):
         if record is None:
             record = self.record
-        if record and (record["moves"] or record["branches"]):
-            SAVES.mkdir(exist_ok=True)
-            source = self.record_source if record is self.record else None
-            if source:
-                path, saved = source
-                if saved == record:
-                    return source
-                try:
-                    if self.record_library.read_local(path) != saved:
-                        raise ValueError("棋谱已被修改")
-                except (OSError, ValueError) as exc:
-                    raise OSError("原棋谱已在应用外移动或修改，无法写回。") from exc
-            else:
-                path = SAVES / (record["id"] + ".json")
-                if os.path.lexists(path):
-                    raise FileExistsError("同编号的棋谱文件已存在，无法写入。")
-            tmp = None
-            try:
-                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=SAVES,
-                                                 suffix=".tmp", delete=False) as stream:
-                    tmp = Path(stream.name)
-                    json.dump(record, stream, ensure_ascii=False, indent=2)
-                if source:
-                    tmp.replace(path)
-                else:
-                    tmp.rename(path)
-            finally:
-                if tmp is not None:
-                    with suppress(OSError):
-                        tmp.unlink(missing_ok=True)
-            saved = (path, deepcopy(record))
-            if record is self.record:
-                self.record_source = saved
-            self.refresh_recent_records(clear_error=False)
-            return saved
+        source = self.record_source if record is self.record else None
+        if not record or not (source or record["moves"] or record["branches"]):
+            return None
+        path, previous = source or (self.record_library.directory / (record["id"] + ".json"), None)
+        if previous == record:
+            return source
+        try:
+            self.record_library.write_local(path, record, previous=previous)
+        except ValueError as exc:
+            raise OSError("原棋谱路径或内容已更改，无法写回。") from exc
+        saved = (path, deepcopy(record))
+        if record is self.record:
+            self.record_source = saved
+        self.refresh_recent_records(clear_error=False)
+        return saved
 
     def saved_model_version(self, game, opponent):
         try:
@@ -449,9 +431,10 @@ class Desk:
             availability = self.record_availability(summary, versions[key])
             if self.continue_record_id is None and self.can_continue_record(summary["status"], availability):
                 self.continue_record_id = summary["id"]
-            row = {field: summary[field] for field in ("id", "game", "size", "moves", "status", "opponent", "savedAt")}
+            row = {field: summary[field] for field in
+                   ("id", "game", "size", "moves", "status", "opponent", "savedAt", "title", "revision")}
             self.library_records.append(dict(row, availability=availability))
-        fields = ("id", "game", "size", "moves", "status", "availability")
+        fields = ("id", "game", "size", "moves", "status", "availability", "title")
         self.recent_records = [{field: row[field] for field in fields} for row in self.library_records[:RECENT_LIMIT]]
         if self.recent_continue_button is not None:
             if self.continue_record_id:
@@ -463,12 +446,64 @@ class Desk:
         self.refresh_recent_records()
         return {"records": self.library_records, "warning": self.recent_records_warning}
 
+    def rename_saved_record(self, record_id, revision, title):
+        try:
+            title = normalize_record_title(title)
+        except ValueError:
+            return "棋谱标题请使用 80 个以内的字符，不能含有换行或控制字符。"
+        try:
+            disk_record, path = self.record_library.read_managed(record_id, revision)
+        except (OSError, ValueError):
+            return "这份棋谱已移动或更改。请从刷新后的列表重新选择。"
+        active = self.record_source is not None and self.record_source[0] == path
+        updated = dict(self.record if active else disk_record)
+        if title:
+            updated["title"] = title
+        else:
+            updated.pop("title", None)
+        try:
+            if active and self.record_source[1] != disk_record:
+                return "这份棋谱正在使用且已被外部修改。请重新打开后再编辑标题。"
+            if updated != disk_record:
+                self.record_library.write_local(path, updated, previous=disk_record)
+        except (OSError, ValueError):
+            return "无法保存棋谱标题，请检查棋谱文件后重试。"
+        if active:
+            if title:
+                self.record["title"] = title
+            else:
+                self.record.pop("title", None)
+            self.record_source = (path, deepcopy(updated))
+        return ""
+
+    def delete_saved_record(self, record_id, revision):
+        try:
+            disk_record, path = self.record_library.read_managed(record_id, revision)
+        except (OSError, ValueError):
+            return "这份棋谱已移动或更改。请从刷新后的列表重新选择。"
+        active = self.record_source is not None and self.record_source[0] == path
+        if active and self.record_source[1] != disk_record:
+            return "这份棋谱正在使用且已被外部修改。请重新打开后再删除。"
+        try:
+            if active:
+                self.save()
+            recycle_file(path)
+        except OSError:
+            return "无法将棋谱移到 Windows 回收站，请检查棋谱文件后重试。"
+        if active:
+            self.cancel()
+            self.record = self.record_source = None
+            self.side.set("执黑")
+            self.new_game()
+            self.status.set("棋谱已移到回收站。")
+        return ""
+
     def show_record_library(self):
         window = tk.Toplevel(self.root)
         window.title("棋谱库")
         window.transient(self.root)
-        window.geometry("760x420")
-        window.minsize(660, 320)
+        window.geometry("900x420")
+        window.minsize(720, 320)
         panel = ttk.Frame(window, padding=16)
         panel.pack(fill="both", expand=True)
 
@@ -483,9 +518,9 @@ class Desk:
 
         entries = ttk.Frame(panel)
         entries.pack(fill="both", expand=True)
-        headings = ("棋种与路数", "手数", "状态", "对手", "保存时间")
+        headings = ("棋谱标题", "棋种与路数", "手数", "状态", "对手", "保存时间")
         table = ttk.Treeview(entries, columns=headings, show="headings", selectmode="browse")
-        for heading, width in zip(headings, (128, 66, 76, 166, 148)):
+        for heading, width in zip(headings, (156, 112, 60, 74, 150, 140)):
             table.heading(heading, text=heading, anchor="w")
             table.column(heading, width=width, minwidth=54, stretch=True)
         scrollbar = ttk.Scrollbar(entries, orient="vertical", command=table.yview)
@@ -503,10 +538,14 @@ class Desk:
             window.destroy()
             focus.focus_set()
 
-        def select(_event=None):
+        def selected_row():
             selection = table.selection()
-            row = rows.get(selection[0]) if selection else None
-            action.state(["!disabled" if row else "disabled"])
+            return rows.get(selection[0]) if selection else None
+
+        def select(_event=None):
+            row = selected_row()
+            for button in (action, more):
+                button.state(["!disabled" if row else "disabled"])
             label = "打开选中棋谱"
             if row:
                 label = "打开复盘"
@@ -528,6 +567,7 @@ class Desk:
                 model = {"legacy": "（旧版权重）", "missing": "（权重不可用）"}.get(row["availability"], "")
                 rows[row["id"]] = row
                 table.insert("", "end", iid=row["id"], values=(
+                    row["title"] or f"{game} · {row['size']} 路",
                     f"{game} · {row['size']} 路", row["moves"], status, row["opponent"] + model, saved))
             if previous and previous[0] in rows:
                 table.selection_set(previous)
@@ -557,11 +597,38 @@ class Desk:
             self.list_records()
             render()
 
+        def rename():
+            row = selected_row()
+            if not row:
+                return
+            title = simpledialog.askstring("重命名棋谱", "棋谱标题（留空恢复默认）", parent=window, initialvalue=row["title"])
+            if title is not None:
+                error = self.rename_saved_record(row["id"], row["revision"], title)
+                self.list_records()
+                render(error=error)
+
+        def delete():
+            row = selected_row()
+            if not row:
+                return
+            name = row["title"] or f"{RECORD_GAMES[row['game']]} · {row['size']} 路"
+            if messagebox.askyesno("删除对局", f"将「{name}」及其重下分支移到 Windows 回收站？",
+                                   parent=window, icon=messagebox.WARNING, default=messagebox.NO):
+                error = self.delete_saved_record(row["id"], row["revision"])
+                self.list_records()
+                render(error=error)
+
         ttk.Button(filters, text="刷新", command=refresh).pack(side="right")
         ttk.Button(footer, text="打开外部 JSON…", command=open_external).pack(side="left")
         ttk.Button(footer, text="关闭", command=lambda: close(self.library_button)).pack(side="right")
         action = ttk.Button(footer, command=open_selected, style="Accent.TButton")
         action.pack(side="right", padx=6)
+        more = ttk.Menubutton(footer, text="更多")
+        menu = tk.Menu(more, tearoff=False)
+        menu.add_command(label="重命名…", command=rename)
+        menu.add_command(label="删除对局…", command=delete)
+        more.configure(menu=menu)
+        more.pack(side="right")
         game_filter.bind("<<ComboboxSelected>>", render)
         state_filter.bind("<<ComboboxSelected>>", render)
         table.bind("<<TreeviewSelect>>", select)
@@ -625,7 +692,9 @@ class Desk:
                                    parent=self.root)
 
     def present_branch(self):
-        self.branch_box["values"] = [f"分支 {i+1} · 第 {b['ply']+1} 手" for i,b in enumerate(self.record["branches"])]
+        self.branch_box["values"] = [f"分支 {i+1} · 第 {self.move_number(b['ply'])} 手"
+                                     for i, b in enumerate(self.record["branches"])]
+        self.delete_branch_button.state(["!disabled" if self.mode == "branch" else "disabled"])
         if self.mode == "branch":
             self.branch_box.current(self.branch)
         else:
@@ -644,6 +713,7 @@ class Desk:
 
     def reset_view(self, *, review_only=False):
         self.cancel()
+        self.branch_revision += 1
         legacy = self.record["game"] == "gomoku" and self.record["opponent"] in LEGACY_OPPONENTS
         reviewing = legacy or review_only
         self.mode, self.cursor, self.branch = ("review" if reviewing else "play"), len(self.record["moves"]), None
@@ -1068,6 +1138,7 @@ class Desk:
                 return
             self.record = continued
             self.record_source = source
+            self.branch_revision += 1
             self.opponent.set(opponent)
             self.choices("gomoku")
             self.show_setup()
@@ -1106,6 +1177,7 @@ class Desk:
             branches.pop()
             self.status.set("未能保存新分支，请重试。")
             return
+        self.branch_revision += 1
         self.open_saved_branch(len(branches) - 1)
 
     def open_branch(self):
@@ -1121,6 +1193,45 @@ class Desk:
         self.notes.set("")
         self.update_board()
         self.maybe_ai()
+
+    def confirm_branch_deletion(self):
+        if self.mode != "branch":
+            return
+        index, revision = self.branch, self.branch_revision
+        move = self.move_number(self.record["branches"][index]["ply"])
+        if messagebox.askyesno("删除重下分支", f"删除「分支 {index + 1} · 第 {move} 手」？",
+                               parent=self.root, icon=messagebox.WARNING, default=messagebox.NO):
+            error = self.delete_saved_branch(index, revision)
+            if error:
+                self.show_error("无法删除分支", error)
+
+    def delete_saved_branch(self, index, revision):
+        branches = self.record["branches"]
+        if (self.mode not in ("review", "branch") or revision != self.branch_revision
+                or not 0 <= index < len(branches)):
+            return "分支列表已变更，请重新选择要删除的分支。"
+        removed = branches.pop(index)
+        try:
+            self.save()
+        except OSError:
+            branches.insert(index, removed)
+            return "无法保存分支变更，请检查棋谱文件后重试。"
+        self.branch_revision += 1
+        if self.mode == "branch" and self.branch == index:
+            self.cancel()
+            self.mode, self.cursor, self.branch = "review", removed["ply"], None
+            self.card, self.lesson_index, self.stage = None, None, 0
+            self.notes.set("")
+            self.show_review()
+            self.update_board()
+        elif self.mode == "branch" and self.branch > index:
+            self.cancel()
+            self.branch -= 1
+            self.update_board()
+            self.maybe_ai()
+        else:
+            self.present_branch()
+        return ""
 
     def compare(self):
         if self.mode == "practice":
@@ -1298,6 +1409,7 @@ class Desk:
             branches.pop()
             self.status.set("保存分支失败，请重试。")
             return
+        self.branch_revision += 1
         self.practice.saved = True
         self.present_branch()
         self.update_hint_button()
