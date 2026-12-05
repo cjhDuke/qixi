@@ -27,39 +27,58 @@ npm.cmd --prefix app/ui run build
 
 以下按建议优先级列出，具体排序由团队在 Project 看板讨论。创建后添加类别和 `priority: high/medium/low` 标签，并把对应 Issue 编号写入分支名和 PR。
 
+建议先处理 PyTorch 升级、棋谱保存失败和离线流程验收。用户功能优先做关键手重练，其次是「继续上局」和「最近棋谱」。
+
+2026-12-04 用随包 `runtime\python.exe -B -X utf8 -m unittest discover -s tests -v` 运行了现有 19 项单元测试，全部通过。真实 Edge、Tk 窗口和干净 Windows 环境的断网验收仍待验证。
+
 ### 高优先级任务
 
 1. **升级 PyTorch 并验证权重导入**（`bug`／`testing`）
-   - CVE-2025-32434 影响当前使用的 PyTorch 2.5.0。开发依赖和离线运行时都需要升级到包含修复的版本。 [PyTorch 官方安全公告](https://github.com/pytorch/pytorch/security/advisories/GHSA-53q9-r3pm-6pq6)
-   - 完成条件：用现有三档权重通过回归测试，验证旧棋谱和受信任的导入样例。更新依赖清单及随包许可声明，重建 ZIP。
-2. **验证 Windows CI 首次运行并启用保护**（`testing`）
+   - 当前行为：[开发依赖](../requirements.txt)固定 `2.5.0+cpu`，本机随包运行时也实测为 `2.5.0+cpu`。该版本受 CVE-2025-32434 影响。 [PyTorch 官方安全公告](https://github.com/pytorch/pytorch/security/advisories/GHSA-53q9-r3pm-6pq6)
+   - 实现入口：同步更新开发依赖和 Windows x64 离线 CPU 运行时。权重加载见 [`az.load_net`](../app/az.py)，导入入口见 [`Desk.import_models`](../app/desk.py)。
+   - 完成条件：两套环境均加载现有三档内置权重并通过回归测试，覆盖旧棋谱进入复盘及另存续下、受信任的权重样例导入。发布前同步随包许可声明，重建并验收离线 ZIP。 [模型迁移测试](../tests/test_model_upgrade.py) · [离线构建说明](development.md)
+2. **处理棋谱自动保存失败**（`bug`／`testing`）
+   - 已复现：给 `Desk.append_move` 的保存步骤模拟 `PermissionError` 后，本手已追加到内存棋谱，棋盘刷新和 AI 应手调度均未执行。`Desk.save` 先写同目录的 `.tmp`，再替换原 JSON。 [桌面实现](../app/desk.py)
+   - 实现入口：先检查 `Desk.save`、`Desk.append_move` 和开新局、打开棋谱、关闭窗口等保存调用点。沿用 Python 的棋谱写入逻辑，由 Web 和 Tk 呈现保存状态。 [桌面实现](../app/desk.py) · [Web 界面适配](../app/web_desk.py)
+   - 完成条件：写入或替换失败时，最后成功写入的棋谱仍可打开，内存棋局和界面保持一致。用户可以看到尚未保存的状态，并重试或另存。切换棋局或关闭前提示待保存内容。回归用例模拟写入失败及恢复，检查重试成功后棋谱可重开、落子记录无重复、AI 应手正常。
+3. **验证 Windows CI 首次运行并启用保护**（`testing`）
    - 推送已配置的 `.github/workflows/ci.yml` 后，检查 Windows runner 是否完成 Python unittest、UI 依赖安装和构建。
    - 检查名为 `Windows checks`。首次成功后由管理员设为 `main` 必需检查。
    - 完成条件：PR 能看到检查结果。失败时工作流返回失败。文档准确说明检查范围。
    - 工作流文件已存在，首次运行和保护规则启用尚待完成。
-3. **补齐关键用户流程回归测试**（`testing`）
-   - 依据 `docs/ai/INDEX.md` 中的关键界面流程：首手落子、回放、复盘分支、返回原局及开局弹窗选择。分别明确可自动化覆盖的边界。
-   - 不重复已有覆盖：关键手选择已有 `test_web_review.py`，弹窗临时 owner 已有 `test_web_modal.py`，15 路记录及落子已有 `test_desktop_gomoku_15.py`。
-   - 完成条件：提出具体缺口、增加稳定回归用例、在 Windows 单元测试命令通过。需要真实 GUI 才能验证的部分需明确标成手动步骤。
-4. **核对并完成 v0.1.0 发布**（`documentation`）
+4. **补齐关键用户流程回归测试**（`testing`）
+   - 优先串起「开局 → 首手落子 → 保存 → 重开 → 回放与分支 → 返回原局」，核对每一步的落子记录、当前局面和原局是否保留。桌面动作入口见[内部界面接口](api.md)。
+   - 已有覆盖包括关键手选中、文件弹窗归属窗口、15 路首手与重开，可在这些用例的基础上补齐缺口。 [复盘测试](../tests/test_web_review.py) · [弹窗测试](../tests/test_web_modal.py) · [15 路桌面测试](../tests/test_desktop_gomoku_15.py)
+   - 完成条件：关键状态流转有稳定的回归用例并通过 Windows 单元测试。真实窗口交互由后面的干净 Windows 离线验收覆盖。
+5. **核对并完成 v0.1.0 发布**（`documentation`）
    - 发布说明草稿位于 [`releases/v0.1.0.md`](releases/v0.1.0.md)。按实际 Windows 离线 ZIP、首次 CI 结果和已知限制核验。
    - 完成条件：确认发布资产及再分发依据，将准确说明发布到 GitHub Release。不得把草稿当成已发布版本。
 
+### 学习体验
+
+6. **把复盘关键手做成可重练的题目**（`enhancement`）
+   - 当前行为：选中关键手会回到该手之前，「从此处重下」允许替双方试走，并可和原局对照。分阶段提示已支持棋盘标记与参考变化。 [复盘与提示实现](../app/desk.py)
+   - 首版范围：从五子棋明确的「漏挡一步成五」局面开始。先让用户自己下一手，再展示对手应手与参考变化，说明哪一个成五点必须挡。复用 `Desk.select_lesson`、`Desk.retry` 及 `coach.gomoku_lesson`，合法性和战术判定沿用 Python。 [桌面实现](../app/desk.py) · [教练逻辑](../app/coach.py) · [棋规](../app/rules.py)
+   - 完成条件：用一个只有唯一防点的局面验证正确防守和漏挡均有对应反馈，用户可再试一次并返回原局，原始落子记录完整保留。覆盖 9 路和 15 路的坐标及战术判定。
+7. **增加「继续上局」和「最近棋谱」**（`enhancement`）
+   - 当前行为：棋谱自动写入 `app/games/`，通过文件对话框选择 JSON。首版在首页列出最近对局的棋种、路数、手数和状态，给最近一盘可续下的棋局提供入口。 [桌面棋谱入口](../app/desk.py) · [Web 界面](../app/ui/components.jsx)
+   - 完成条件：退出重开后能经列表打开棋谱，从最后一手续下或查看已结束对局。旧档沿用现有兼容与续下逻辑。缺失、损坏或旧版权重的单条记录有明确反馈，其他棋谱仍可浏览。复用 `read_record` 和现有打开流程。
+
 ### 优先级中：降低维护和使用成本
 
-5. **核对离线包资源清单与再分发依据**（`documentation` / `enhancement`）
+8. **核对离线包资源清单与再分发依据**（`documentation` / `enhancement`）
    - 对照 `tools/build_offline_zip.py`、`app/第三方说明.txt`、`app/ui/THIRD-PARTY-NOTICES.txt`、`runtime` 许可证和实际打包内容，逐项记录来源、版本、许可及再分发结论。
    - 完成条件：清单与包内容一致。任何无法确认再分发权限的可选资源先排除，并向维护者标明待核实项。不可仅凭现有说明推断所有二进制和模型均可再分发。
-6. **在干净 Windows 环境验收离线包**（`testing`）
-   - 按[开发指南](development.md)从 ZIP 解压，断网验证 Edge 和 Tk 启动、开局、棋谱保存和重开。
-   - 完成条件：另一位同学根据步骤复现检查并记录 Windows 版本和结果。
-7. **收集失败启动与错误信息**（`enhancement`）
+9. **在干净 Windows 环境验收离线包**（`testing`）
+   - 按[开发指南](development.md)解压待发布 ZIP，断网分别验证 Edge 和 Tk 的启动、棋盘首手落子、AI 应手、保存重开、关键手复盘、分支和返回原局。至少实测一局五子棋内置权重和一次围棋 KataGo CPU 分析。
+   - 完成条件：记录 Windows 版本、应用版本、断网条件、两种窗口的检查结果及失败步骤，供其他同学复现。日常迭代可直接验证可运行目录，发布验收使用待发布 ZIP。
+10. **收集失败启动与错误信息**（`enhancement`）
    - 先在 Issue 收集可复现情形，检查 `app/web_host.py`、`app/desk.py` 的错误路径和现有说明，再决定是否增加面向学生的诊断信息。
    - 完成条件：错误信息能指出下一步排查方向，同时不泄露本机路径以外的敏感内容、不上传棋谱或系统信息。
 
 ### 优先级低：经过证据支持的实验
 
-8. **整理五子棋搜索性能基线**（`testing`）
+11. **整理五子棋搜索性能基线**（`testing`）
    - 依据 `app/runs/gomoku-v2-50-125-200/` 现有对局报告和 `app/az.py` 搜索实现，提出可复现的 9 路、15 路 CPU 测量方案。
    - 完成条件：记录硬件、权重、访问次数、局面与测量方式。报告耗时与质量权衡。没有重复测量前不把单次结果写成性能结论，也不以性能目标为由默认改变棋力行为。
 

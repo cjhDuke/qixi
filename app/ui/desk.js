@@ -15,6 +15,7 @@ const gameRules = {
 let state;
 let stateText;
 let draft;
+let setupTrigger;
 let notice;
 let reportVisible = false;
 let pending = false;
@@ -26,7 +27,7 @@ function updateText(element, value) {
   if (element.textContent !== text) element.textContent = text;
 }
 
-function applyState(next) {
+function applyState(next, origin) {
   const text = JSON.stringify(next);
   if (stateText === text && !connectionLost) return;
   state = next;
@@ -36,7 +37,7 @@ function applyState(next) {
     const options = currentOpponents(draft.type);
     if (!options.includes(draft.opponent)) draft.opponent = options[0];
   }
-  render();
+  render(origin);
 }
 
 async function api(endpoint, payload) {
@@ -68,12 +69,12 @@ async function refresh() {
   }
 }
 
-async function runAction(action, args = {}) {
+async function runAction(action, args = {}, origin) {
   if (!state || pending || !session) return false;
   pending = true;
   requestVersion += 1;
   try {
-    applyState(await api("/api/action", { action, args }));
+    applyState(await api("/api/action", { action, args }), origin);
     return true;
   } catch (error) {
     notice = { title: "操作未完成", text: error.message };
@@ -88,15 +89,17 @@ function currentOpponents(type) {
   return state?.opponents[type] || [];
 }
 
-function openSetup() {
+function openSetup(trigger) {
   if (!state || pending) return;
   const { game: type, side, opponent } = state;
   const options = currentOpponents(type);
   draft = { type, side, opponent: options.includes(opponent) ? opponent : options[0] };
+  setupTrigger = trigger;
   render();
 }
 
 function changeType(type) {
+  if (!draft) return;
   const options = currentOpponents(type);
   draft = {
     ...draft,
@@ -107,6 +110,7 @@ function changeType(type) {
 }
 
 function changeSetting(patch) {
+  if (!draft) return;
   draft = { ...draft, ...patch };
   render();
 }
@@ -122,19 +126,20 @@ async function startGame() {
 }
 
 const actions = {
-  play() {
+  play(trigger) {
+    const origin = trigger?.getBoundingClientRect();
     if (reportVisible) {
       reportVisible = false;
-      render();
+      render(origin);
     } else {
-      runAction("play");
+      runAction("play", {}, origin);
     }
   },
-  report() {
+  report(trigger) {
     reportVisible = true;
-    render();
+    render(trigger?.getBoundingClientRect());
   },
-  review: () => runAction("review"),
+  review: trigger => runAction("review", {}, trigger?.getBoundingClientRect()),
   previous: () => runAction("previous"),
   next: () => runAction("next"),
   hint: () => runAction("hint"),
@@ -218,13 +223,19 @@ function renderBranches() {
   byId("branch-empty").hidden = state.branches.length !== 0;
 }
 
-function render() {
+function render(origin) {
   const mode = state?.mode || "play";
   const reviewing = mode !== "play";
   const practice = state?.practice || null;
   const route = reportVisible ? "report" : reviewing ? "review" : "play";
-  byId("desk").hidden = reportVisible;
-  byId("report-view").hidden = !reportVisible;
+  const desk = byId("desk");
+  const report = byId("report-view");
+  const page = reportVisible ? report : desk;
+  const pane = byId(reviewing ? "review" : "coach");
+  const revealingPage = page.hidden;
+  const reveal = revealingPage ? page : !reportVisible && pane.hidden ? pane : null;
+  desk.hidden = reportVisible;
+  report.hidden = !reportVisible;
   byId("glass-main-actions").hidden = reportVisible;
 
   if (state) {
@@ -272,7 +283,7 @@ function render() {
   }
 
   window.renderQixiGlass({
-    route, draft, notice,
+    route, draft, setupTrigger, notice,
     canPrevious: Boolean(state?.canPrevious),
     canNext: Boolean(state?.canNext),
     canRestart: Boolean(state && !state.ended && state.mode === "review"),
@@ -283,6 +294,9 @@ function render() {
     hintLabel: state?.hintLabel || "获取提示",
     hintDisabled: !state || state.hintDisabled || mode === "practice",
   }, actions);
+  if (origin && reveal) {
+    window.qixiAnimateReveal(reveal, origin, { kind: revealingPage ? "page" : "inline" });
+  }
 }
 
 function haveOriginalMoves() {
@@ -294,7 +308,7 @@ for (const [id, action] of [["pass", "pass"], ["score", "score"], ["resume", "re
 }
 document.querySelector(".brand").addEventListener("click", event => {
   event.preventDefault();
-  actions.play();
+  actions.play(event.currentTarget);
 });
 
 if (session) {

@@ -439,3 +439,49 @@ body.liquid-controls dialog[open] .lg-dialog-card.lg-glass {
 .template-panel > :not(.glass-layer-host) { position:relative; }
 .template-panel h2 { font:300 22px/1.3 var(--serif); }
 .template-buttons { display:flex; flex-wrap:wrap; gap:8px; }
+
+/* Formal controls add only a fine rim and soft shadow over their existing states. */
+:root[data-theme="light"] {
+  --qixi-control-edge: inset 0 1px 0 rgb(255 255 255 / .62),
+    inset 0 -1px 2px rgb(44 34 27 / .08), 0 0 0 .5px rgb(44 34 27 / .09),
+    0 1px 3px rgb(44 34 27 / .09);
+}
+
+.liquid-controls
+  button:not(.lg-combobox-toggle, .lg-combobox-option, :where(#glass-nav, #glass-side-tabs) button),
+.liquid-controls summary.glass-control,
+.liquid-controls #report-view :is(a.glass-control, a.v2-data-link) {
+  box-shadow: var(--qixi-control-edge);
+}
+
+#glass-nav .lg-toolbar-group[role="group"]::before,
+#glass-side-tabs .lg-segmented::after {
+  box-shadow: var(--qixi-control-edge);
+}
+
+/* Keep the native dialog and let the shared reveal animate the visible card. */
+.qixi-reveal-modal .lg-modal-card:not(.qixi-reveal-copy) {
+  transform: var(--qixi-reveal-transform, none) !important;
+  opacity: var(--qixi-reveal-opacity, var(--qixi-reveal-landed, 0)) !important;
+}
+.qixi-reveal-modal .lg-dialog-scrim {
+  opacity: var(--qixi-reveal-scrim, calc(var(--qixi-reveal-landed, 0) * .6)) !important;
+}
+.qixi-reveal-modal[data-qixi-reveal-landed] { --qixi-reveal-landed: 1; }
+.qixi-reveal-modal[data-qixi-revealing] .lg-modal-card { pointer-events: none; }
+.qixi-reveal-sheet,
+.qixi-reveal-surface {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.qixi-reveal-sheet { z-index: 2; filter: drop-shadow(0 5px 9px rgb(44 34 27 / .17)); }
+.qixi-reveal-modal .lg-modal-card.qixi-reveal-copy {
+  position: absolute;
+  inset: 0 auto auto 0;
+  margin: 0;
+  background: none;
+  box-shadow: none;
+  backdrop-filter: none;
+  transform-origin: top left;
+}

@@ -1,0 +1,18 @@
+.cancel-glass-preview {
+  --cancel-glass-edge: inset 0 1px 0 rgb(255 255 255 / .62),
+    inset 0 -1px 2px rgb(44 34 27 / .08), 0 0 0 .5px rgb(44 34 27 / .09),
+    0 1px 3px rgb(44 34 27 / .09);
+}
+
+/* Keep each control's existing fill, text, and interaction colors. */
+.cancel-glass-preview body.liquid-controls
+  button:not(.lg-combobox-toggle, .lg-combobox-option, :where(#glass-nav, #glass-side-tabs) button),
+.cancel-glass-preview body.liquid-controls summary.glass-control,
+.cancel-glass-preview body.liquid-controls #report-view :is(a.glass-control, a.v2-data-link) {
+  box-shadow: var(--cancel-glass-edge);
+}
+
+.cancel-glass-preview body.liquid-controls #glass-nav .lg-toolbar-group[role="group"]::before,
+.cancel-glass-preview body.liquid-controls #glass-side-tabs .lg-segmented::after {
+  box-shadow: var(--cancel-glass-edge);
+}

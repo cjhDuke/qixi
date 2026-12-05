@@ -106,13 +106,16 @@ class Desk:
         style = ttk.Style(root)
         style.theme_use("clam")
         style.configure(".", font=body_font, background=white, foreground=ink)
-        style.configure("TButton", padding=(10, 6), relief="flat", borderwidth=1,
-                        background="#eef2eb", bordercolor="#c6d1c8", focuscolor=green)
+        style.configure("TButton", padding=(10, 6), relief="raised", borderwidth=1,
+                        background="#eef2eb", bordercolor="#c6d1c8", lightcolor="#fffef9",
+                        darkcolor="#c6d1c8", focuscolor=green)
         style.map("TButton", background=[("pressed", "#cbdad0"), ("active", "#dfeae1")],
                   foreground=[("disabled", "#78867e")])
-        style.configure("Accent.TButton", background=green, foreground="white", bordercolor=green, focuscolor="white")
+        style.configure("Accent.TButton", background=green, foreground="white", bordercolor=green,
+                        lightcolor="#4c8a72", darkcolor="#1b5b45", focuscolor="white")
         style.map("Accent.TButton", background=[("pressed", "#164a38"), ("active", "#27795d")])
-        style.configure("Header.TButton", background=dark, foreground="white", bordercolor="#53746a", focuscolor="white")
+        style.configure("Header.TButton", background=dark, foreground="white", bordercolor="#53746a",
+                        lightcolor="#31594d", darkcolor="#29483f", focuscolor="white")
         style.map("Header.TButton", background=[("active", "#315a4d")])
         style.configure("TCombobox", padding=5, arrowsize=14, bordercolor="#bac8be")
         style.map("TCombobox", fieldbackground=[("readonly", white)], foreground=[("readonly", ink)])
