@@ -243,15 +243,17 @@ function RecordActions({ label, busy, items }) {
   useLayoutEffect(() => {
     const menu = menuRef.current;
     const trigger = menu.querySelector("button");
+    const panel = menu.closest(".lg-modal-card");
     let card = null;
     const position = () => {
       const box = trigger.getBoundingClientRect();
+      const bounds = panel.getBoundingClientRect();
       const width = card.offsetWidth;
       const height = card.offsetHeight;
       const top = card.dataset.side === "top" ? box.bottom - height : box.top;
-      const clamp = (value, limit) => Math.max(8, Math.min(value, limit - 8));
-      card.style.setProperty("--qixi-menu-left", `${clamp(box.right - width, innerWidth - width)}px`);
-      card.style.setProperty("--qixi-menu-top", `${clamp(top, innerHeight - height)}px`);
+      const clamp = (value, limit) => Math.max(0, Math.min(value, limit));
+      card.style.setProperty("--qixi-menu-left", `${clamp(box.right - bounds.left - width, bounds.width - width)}px`);
+      card.style.setProperty("--qixi-menu-top", `${clamp(top - bounds.top, bounds.height - height)}px`);
     };
     const detach = () => {
       window.removeEventListener("resize", position);
@@ -263,11 +265,6 @@ function RecordActions({ label, busy, items }) {
         detach();
         card = next;
         if (!card) return;
-        // Keep Glisse's original morph and focus handling. Only move its card out of the scroll layout.
-        if (typeof card.showPopover === "function") {
-          card.setAttribute("popover", "manual");
-          card.showPopover();
-        }
         window.addEventListener("resize", position);
         window.addEventListener("scroll", position, true);
       }

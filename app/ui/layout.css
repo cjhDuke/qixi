@@ -68,22 +68,18 @@ h1,h2,p { margin:0; }
 .record-library-content { min-width:0; }
 .record-library-filters { display:grid; grid-template-columns:repeat(2,minmax(0,148px)); gap:12px; margin-bottom:12px; }
 .record-library-filters label { color:var(--muted); font-size:13px; }
-.record-library-list { display:grid; max-height:min(52vh,520px); overflow:hidden auto; overscroll-behavior:contain; list-style:none; padding:0; padding-inline-end:6px; margin:0; }
+.record-library-list { display:grid; max-height:min(52vh,520px); overflow:hidden auto; overscroll-behavior:contain; list-style:none; padding:0; padding-inline-end:6px; margin:0; margin-inline-end:-6px; }
 .record-library-list .recent-record-row { align-items:center; }
 .record-library-list .recent-record-details { display:grid; gap:3px; }
 .record-library-list .recent-record-details :is(strong,span) { overflow-wrap:anywhere; }
 .record-library-row-actions { display:flex; align-items:center; gap:8px; flex:none; }
 .qixi-record-library .lg-modal-body { overflow-x:hidden; }
-.record-library-menu > button { min-width:32px; }
+.record-library-menu :is(button,[role="button"]) { min-width:32px; }
+/* Anchor the original menu to the modal panel, outside the scrolling list. */
+.qixi-record-library .lg-modal-card { contain:layout; }
 .record-library-menu > .lg-menu-card:not([data-phase="ahead"]) {
   position:fixed;
   inset:var(--qixi-menu-top, 0px) auto auto var(--qixi-menu-left, 0px);
-  margin:0;
-  max-width:calc(100vw - 16px);
-  padding:0;
-  border:0;
-  background:transparent;
-  overflow:visible;
 }
 .record-rename-field { display:grid; gap:7px; color:var(--muted); font-size:13px; }
 .record-rename-field > span { justify-self:end; }
