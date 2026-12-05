@@ -75,18 +75,20 @@ body.liquid-controls dialog[open] .lg-dialog-card.lg-glass {
 .report-view .report-panel-table { position:relative; background:transparent; border-color:transparent; }
 .report-view .report-chart-panel { border-radius:18px; }
 .glass-setup-fields { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
-.glass-setup-fields .setup-field { display:grid; grid-template-columns:minmax(0,1fr); gap:6px; color:#564438; }
-.glass-setup-fields .setup-dropdown { width:100%; min-width:0; max-width:none; }
+.setup-field { display:grid; grid-template-columns:minmax(0,1fr); gap:6px; color:#564438; }
+.setup-field .setup-dropdown { width:100%; min-width:0; max-width:none; }
 .setup-dropdown .lg-input input { cursor:pointer; caret-color:transparent; }
-#glass-setup-dialog .lg-combobox-card {
+.glass-setup-dialog .lg-combobox-card {
   color:#34251a;
   font:300 15px/1.4 var(--serif);
 }
-#glass-setup-dialog .lg-combobox-card .lg-menu-surface {
+.glass-setup-dialog .lg-combobox-card .lg-menu-surface {
   --lg-glass: rgb(255 253 249 / .95);
   --lg-rim-shine: .94;
   --lg-glass-bend: .70;
 }
+.record-library-filters .setup-dropdown .lg-combobox-field { padding-inline:14px 46px; }
+.record-library-filters .setup-dropdown .lg-combobox-toggle { inset-inline-end:12px; }
 .glass-setup-fields .setup-rules,.glass-setup-fields .setup-wide { grid-column:1 / -1; }
 .glass-setup-fields .setup-rules { color:#675448; font-size:13px; }
 .setup-advanced { border-top:1px solid #7b4f392d; padding-top:10px; margin-top:2px; }

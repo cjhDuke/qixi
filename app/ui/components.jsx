@@ -15,6 +15,10 @@ const chessTypes = [
   { value: "gomoku", label: "9 路五子棋" },
 ];
 const colors = ["执黑", "执白"].map(value => ({ value, label: value }));
+const recordGames = { go: "围棋", gomoku: "五子棋" };
+const recordStatuses = { playing: "进行中", scoring: "待数子", finished: "已结束" };
+const recordGameOptions = Object.entries({ all: "全部棋种", ...recordGames }).map(([value, label]) => ({ value, label }));
+const recordStatusOptions = Object.entries({ all: "全部状态", ...recordStatuses }).map(([value, label]) => ({ value, label }));
 const templateHost = document.getElementById("component-template");
 const root = createRoot(templateHost || document.getElementById("glisse-root"));
 
@@ -240,8 +244,6 @@ function RecordLibrary({ view, actions }) {
     (view.recordLibraryFilters.game === "all" || record.game === view.recordLibraryFilters.game) &&
     (view.recordLibraryFilters.status === "all" || record.status === view.recordLibraryFilters.status)
   );
-  const games = { go: "围棋", gomoku: "五子棋" };
-  const statuses = { playing: "进行中", scoring: "待数子", finished: "已结束" };
   return <RevealModal id="glass-record-library-dialog" open={view.recordLibraryOpen} trigger={view.recordLibraryTrigger}
     onOpenChange={actions.closeRecordLibrary} title={<span className="glass-setup-heading">棋谱库</span>}
     closeButton size="lg" className="qixi-record-library" footer={<>
@@ -250,14 +252,10 @@ function RecordLibrary({ view, actions }) {
     </>}>
     <div className="record-library-content">
       <div className="record-library-filters">
-        <label>棋种<select className="glass-control" value={view.recordLibraryFilters.game}
-          onChange={event => actions.changeRecordLibraryFilter("game", event.target.value)}>
-          <option value="all">全部棋种</option><option value="go">围棋</option><option value="gomoku">五子棋</option>
-        </select></label>
-        <label>状态<select className="glass-control" value={view.recordLibraryFilters.status}
-          onChange={event => actions.changeRecordLibraryFilter("status", event.target.value)}>
-          <option value="all">全部状态</option><option value="playing">进行中</option><option value="scoring">待数子</option><option value="finished">已结束</option>
-        </select></label>
+        <SetupChoice id="record-game-filter" label="棋种" items={recordGameOptions}
+          value={view.recordLibraryFilters.game} onValueChange={value => actions.changeRecordLibraryFilter("game", value)} />
+        <SetupChoice id="record-status-filter" label="状态" items={recordStatusOptions}
+          value={view.recordLibraryFilters.status} onValueChange={value => actions.changeRecordLibraryFilter("status", value)} />
       </div>
       {view.recordLibraryBusy && <p className="recent-records-message" role="status">正在读取棋谱库…</p>}
       {!view.recordLibraryBusy && view.recordLibrary?.warning && <p className="recent-records-message" role="status">{view.recordLibrary.warning}</p>}
@@ -265,8 +263,8 @@ function RecordLibrary({ view, actions }) {
       {!view.recordLibraryBusy && records.length === 0 && !view.recordLibraryError && <p className="recent-records-empty">暂无保存的棋谱。</p>}
       {!view.recordLibraryBusy && records.length > 0 && filtered.length === 0 && <p className="recent-records-empty">没有符合筛选条件的棋谱。</p>}
       <ul className="record-library-list">{filtered.map(record => {
-        const label = `${games[record.game] || "棋谱"} · ${record.size} 路`;
-        const meta = `${record.moves} 手 · ${statuses[record.status] || record.status} · ${record.opponent || "未知对手"} · ${new Date(record.savedAt).toLocaleString("zh-CN")}`;
+        const label = `${recordGames[record.game] || "棋谱"} · ${record.size} 路`;
+        const meta = `${record.moves} 手 · ${recordStatuses[record.status] || record.status} · ${record.opponent || "未知对手"} · ${new Date(record.savedAt).toLocaleString("zh-CN")}`;
         const canResume = record.availability === "ready" && record.status === "playing";
         const action = record.status === "scoring" ? "继续数子" : canResume ? "续下" : "打开复盘";
         return <li className="recent-record-row" key={record.id}><div className="recent-record-details"><strong>{label}</strong><span>{meta}</span>

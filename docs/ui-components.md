@@ -7,7 +7,7 @@
 | 页面、状态区和表格外框 | 给容器建立定位上下文，放置空的 `.glass-layer-host[aria-hidden="true"]` 作为底层，再放标题或内容。用 `--qixi-panel-fill` 调节表面色。 |
 | 普通按钮和主操作 | 使用 Glisse `Button`。每个操作区的主按钮用 `variant="filled"`。使用原生按钮时加 `.glass-control`。共用边缘高光和浅投影，各按钮沿用自己的填色、文字和选中状态。 |
 | 两至五项同级切换 | 复用 `SegmentedControl`，传入 `value`、`onValueChange` 和 `aria-label`。 |
-| 弹窗里的选项 | 复用 `SetupChoice`。点字段或箭头均可开合，也可用键盘选择。字段和选项沿用原有样式。 |
+| 弹窗里的选项 | 「新开一局」和「棋谱库」的下拉共用 `SetupChoice`，沿用 Glisse 的玻璃层、控件回弹和 `animateReveal` 菜单展开。可点击字段或箭头开合，也可用键盘选择。 |
 | 弹窗、页面和折叠区域 | 弹窗复用 `RevealModal`。页面和面板用 `animateReveal`，传入实际触发控件的视口矩形。`details` 的正文用 `.reveal-content` 包裹。 |
 | 小状态或计数 | 使用 `.glass-chip`，状态更新用 `role="status"` 或合适的 `aria-live`。 |
 | 复盘选中行 | 保留原生按钮和 `aria-pressed`。棋谱跳转由后端处理，行回弹由 CSS 处理。 |
