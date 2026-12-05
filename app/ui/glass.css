@@ -89,6 +89,33 @@ body.liquid-controls dialog[open] .lg-dialog-card.lg-glass {
 }
 .record-library-filters .setup-dropdown .lg-combobox-field { padding-inline:14px 46px; }
 .record-library-filters .setup-dropdown .lg-combobox-toggle { inset-inline-end:12px; }
+.record-library-menu .lg-menu-surface {
+  --lg-glass: rgb(255 253 249 / .95);
+  --lg-rim-shine: .94;
+}
+.record-library-menu .lg-menu-content {
+  padding:8px;
+  gap:6px;
+}
+.record-library-menu .lg-menu-item {
+  justify-content:center;
+  min-height:36px;
+  padding:0 14px;
+  border-radius:999px;
+  background:var(--lg-within);
+  color:var(--lg-foreground);
+  box-shadow:var(--qixi-control-edge);
+}
+.record-library-menu .lg-menu-item:hover:not(:disabled) {
+  background:var(--lg-within-active);
+}
+.record-library-menu .lg-menu-item[data-destructive] {
+  background:var(--lg-destructive);
+  color:#fff;
+}
+.record-library-menu .lg-menu-item[data-destructive]:hover:not(:disabled) {
+  background:color-mix(in srgb, var(--lg-destructive), #000 10%);
+}
 .glass-setup-fields .setup-rules,.glass-setup-fields .setup-wide { grid-column:1 / -1; }
 .glass-setup-fields .setup-rules { color:#675448; font-size:13px; }
 .setup-advanced { border-top:1px solid #7b4f392d; padding-top:10px; margin-top:2px; }
@@ -151,8 +178,9 @@ body.liquid-controls dialog[open] .lg-dialog-card.lg-glass {
   backdrop-filter: revert;
   -webkit-backdrop-filter: revert;
 }
-#glass-nav .lg-segmented { min-width: 176px; }
-#glass-side-tabs .lg-segmented { width: 100%; }
+#glass-side-tabs .lg-segmented {
+  --lg-tab-width: calc((var(--rail-width) - 2 * var(--rail-inset)) / 2);
+}
 
 @media (prefers-reduced-motion: no-preference) {
   .lesson:active {

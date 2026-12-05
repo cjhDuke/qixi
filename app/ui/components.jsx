@@ -337,7 +337,6 @@ function RecordLibrary({ view, actions }) {
         </div><div className="record-library-row-actions"><Button disabled={view.recordLibraryBusy} onClick={() => actions.openRecentRecord(record.id)}>{action}</Button>
           <RecordActions label={`棋谱“${label}”的更多操作`} busy={view.recordLibraryBusy} items={[
             { label: "重命名", onSelect: () => openManage("rename", record) },
-            "separator",
             { label: "删除对局", destructive: true, onSelect: () => openManage("delete", record) },
           ]} />
         </div></li>;
