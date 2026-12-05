@@ -116,11 +116,14 @@
     }
 
     function updateLabel() {
-      const modeText = state.mode === 'review' ? '复盘' : state.mode === 'branch' ? '重下分支' : '对局';
+      const modeText = state.mode === 'practice' ? '关键手练习' : state.mode === 'review' ? '复盘' : state.mode === 'branch' ? '重下分支' : '对局';
       const positionText = target == null ? '' : `，光标 ${pointName(target)}`;
-      const title = `${state.size} 路棋盘，${modeText}${state.ended ? '，已结束' : ''}${positionText}。方向键移动，回车或空格落子。`;
+      const inputText = state.mode === 'practice'
+        ? state.awaitingMove ? '请落下一手。' : '当前线路不可落子，请使用练习操作。'
+        : '方向键移动，回车或空格落子。';
+      const title = `${state.size} 路棋盘，${modeText}${state.ended ? '，已结束' : ''}${positionText}。${inputText}`;
       canvas.setAttribute('aria-label', title);
-      live.textContent = target == null ? '' : `光标位于 ${pointName(target)}`;
+      live.textContent = target == null ? inputText : `光标位于 ${pointName(target)}。${inputText}`;
     }
 
     function renderNow() {
@@ -206,7 +209,8 @@
     function stateKey(next) {
       return [next.size, next.board.join(','), next.last == null ? '' : next.last,
         (next.marks || []).join(','), (next.dead || []).join(','), next.mode || '',
-        next.ended ? 1 : 0, next.canPass ? 1 : 0].join('|');
+        next.ended ? 1 : 0, next.canPass ? 1 : 0,
+        next.mode === 'practice' && next.practice ? (next.practice.awaitingMove ? 1 : 0) : ''].join('|');
     }
 
     function redrawIfChanged() {
@@ -241,6 +245,7 @@
 
     function place(point) {
       if (!state || point == null || point < 0 || point >= state.board.length) return;
+      if (state.mode === 'practice' && !state.awaitingMove) return;
       onMove(point);
     }
 
@@ -299,7 +304,8 @@
           dead: Array.isArray(next.dead) ? next.dead.slice() : [],
           mode: next.mode || 'play',
           ended: Boolean(next.ended),
-          canPass: Boolean(next.canPass)
+          canPass: Boolean(next.canPass),
+          awaitingMove: Boolean(next.practice?.awaitingMove)
         };
         if (key !== previous) drawnKey = '';
         if (target != null && target >= state.size * state.size) target = null;

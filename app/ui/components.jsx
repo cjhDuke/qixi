@@ -130,20 +130,20 @@ function DeskControls({ view, actions }) {
           <Button size="lg" variant="filled" icon={<Icon name="plus" />} onClick={actions.openSetup}>新开一局</Button>
         </>
       )}
-      {portal("glass-side-tabs",
+      {portal("glass-side-tabs", view.practice ? null :
         <SegmentedControl aria-label="对局工具" size="lg" items={tools} value={reviewing ? "review" : "play"}
           onValueChange={value => value === "review" ? actions.review() : actions.play()} />
       )}
-      {portal("glass-previous",
+      {portal("glass-previous", view.practice ? null :
         <Button size="md" disabled={!view.canPrevious} onClick={actions.previous}>上一手</Button>
       )}
-      {portal("glass-next",
+      {portal("glass-next", view.practice ? null :
         <Button size="md" disabled={!view.canNext} onClick={actions.next}>下一手</Button>
       )}
       {portal("glass-hint",
         <Button size="md" disabled={view.hintDisabled} onClick={actions.hint}>{view.hintLabel}</Button>
       )}
-      {portal("glass-review-actions",
+      {portal("glass-review-actions", view.reviewActionsHidden ? null :
         <Toolbar aria-label="复盘操作" items={[[
           { label: "从此处重下", disabled:!view.canRestart, onSelect: actions.restart },
           { label: "对照实战", disabled:!view.canCompare, onSelect: actions.compare },
@@ -151,6 +151,18 @@ function DeskControls({ view, actions }) {
         ]]} />
       )}
       <Setup draft={view.draft} actions={actions} />
+      {portal("glass-practice-actions", view.practice && <div className="practice-button-grid">
+        <Button variant="filled" disabled={!view.practice.canStep} onClick={actions.practiceStep}>
+          {view.practice.line === "reference" ? "下一步" : "看对手应手"}
+        </Button>
+        <Button disabled={!view.practice.canCompare || view.practice.line === "actual"} onClick={() => actions.practiceLine("actual")}>对照实战</Button>
+        <Button disabled={!view.practice.canCompare || view.practice.line === "trial"} onClick={() => actions.practiceLine("trial")}>回到我的走法</Button>
+        <Button disabled={!view.practice.canCompare || view.practice.line === "reference"} onClick={() => actions.practiceLine("reference")}>参考变化</Button>
+        {view.canPass && <Button onClick={actions.pass}>停着</Button>}
+        <Button onClick={actions.practiceReset}>再试一次</Button>
+        <Button disabled={!view.practice.canSave} onClick={actions.practiceSave}>保存为分支</Button>
+        <Button onClick={actions.practiceExit}>退出练习</Button>
+      </div>)}
       <Notice notice={view.notice} actions={actions} />
     </>
   );
