@@ -145,6 +145,12 @@ const actions = {
   hint: () => runAction("hint"),
   restart: () => runAction("restart"),
   compare: () => runAction("compare"),
+  pass: () => runAction("pass"),
+  practiceStep: () => runAction("practiceStep"),
+  practiceReset: () => runAction("practiceReset"),
+  practiceExit: () => runAction("practiceExit"),
+  practiceSave: () => runAction("practiceSave"),
+  practiceLine: line => runAction("practiceLine", { line }),
   openRecord: () => runAction("openRecord"),
   importModels: () => runAction("importModels"),
   openSetup,
@@ -172,16 +178,14 @@ function renderLessons() {
   const signature = JSON.stringify(state.lessons);
   if (signature !== lessonSignature) {
     lessonSignature = signature;
-    lessonList.replaceChildren(...state.lessons.map(({ index, ply, position }) => {
+    lessonList.replaceChildren(...state.lessons.map(({ index, ply }) => {
       const row = document.createElement("button");
       row.type = "button";
       row.className = "lesson glass-control";
       row.dataset.index = index;
       const title = document.createElement("span");
       title.textContent = "第 " + ply + " 手";
-      const square = document.createElement("span");
-      square.textContent = position;
-      row.append(title, square);
+      row.append(title);
       row.addEventListener("click", async () => {
         if (await runAction("lesson", { index }) && row.isConnected) {
           row.classList.remove("lesson-rebound");
@@ -222,6 +226,7 @@ function renderBranches() {
 function render(origin) {
   const mode = state?.mode || "play";
   const reviewing = mode !== "play";
+  const practice = state?.practice || null;
   const route = reportVisible ? "report" : reviewing ? "review" : "play";
   const desk = byId("desk");
   const report = byId("report-view");
@@ -241,10 +246,10 @@ function render(origin) {
     byId("review").hidden = !reviewing;
     byId("review-empty").hidden = haveOriginalMoves();
     byId("review-content").hidden = !haveOriginalMoves() && state.branches.length === 0;
-    updateText(byId("screen-title"), mode === "branch" ? "重下分支" : reviewing ? "棋谱复盘" : gameNames[state.game] + "对局");
+    updateText(byId("screen-title"), mode === "practice" ? "关键手练习" : mode === "branch" ? "重下分支" : reviewing ? "棋谱复盘" : gameNames[state.game] + "对局");
     const modeLabel = byId("mode-label");
     modeLabel.hidden = mode === "play";
-    updateText(modeLabel, mode === "branch" ? "重下分支" : "原局回放");
+    updateText(modeLabel, mode === "practice" ? "关键手练习" : mode === "branch" ? "重下分支" : "原局回放");
     updateText(byId("turn-label"), state.status);
     byId("turn-stone").hidden = reviewing || state.ended;
     byId("turn-stone").classList.toggle("light", state.turn === -1);
@@ -252,11 +257,20 @@ function render(origin) {
     byId("last-move").hidden = !state.lastLabel;
     byId("move-separator").hidden = !state.lastLabel;
     updateText(byId("last-move"), state.lastLabel ? "末手 " + state.lastLabel : "");
-    byId("board-tools").hidden = !state.canPass && !state.canScore && !state.canResume;
+    byId("board-tools").hidden = mode === "practice" || (!state.canPass && !state.canScore && !state.canResume);
     for (const [id, enabled] of [["pass", state.canPass], ["score", state.canScore], ["resume", state.canResume]]) {
       byId(id).hidden = !enabled;
     }
     updateText(byId("review-step"), state.moves + " / " + state.total);
+    byId("review-nav").hidden = mode === "practice";
+    byId("practice-panel").hidden = !practice;
+    byId("review-coach").hidden = Boolean(practice);
+    byId("review-extras").hidden = Boolean(practice);
+    const lineNames = { trial: "我的走法", actual: "实战", reference: "参考变化" };
+    if (practice) {
+      updateText(byId("practice-line"), "当前线路 · " + lineNames[practice.line]);
+      updateText(byId("practice-instruction"), state.busy ? "正在分析应手…" : state.notes);
+    }
     byId("analyze").disabled = !state.canAnalyze;
     updateText(byId("coach-message"), state.notes || "落子前可向教练获取提示。");
     updateText(byId("summary-game"), gameLabels[state.game]);
@@ -274,8 +288,11 @@ function render(origin) {
     canNext: Boolean(state?.canNext),
     canRestart: Boolean(state && !state.ended && state.mode === "review"),
     canCompare: mode === "branch",
+    practice,
+    canPass: Boolean(state?.canPass),
+    reviewActionsHidden: mode === "practice",
     hintLabel: state?.hintLabel || "获取提示",
-    hintDisabled: !state || state.hintDisabled,
+    hintDisabled: !state || state.hintDisabled || mode === "practice",
   }, actions);
   if (origin && reveal) {
     window.qixiAnimateReveal(reveal, origin, { kind: revealingPage ? "page" : "inline" });

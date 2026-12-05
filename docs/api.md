@@ -33,8 +33,12 @@ POST 请求必须是 `application/json`，正文上限 64 KiB，顶层必须为�
 | `lesson`、`branch` | `index` | 分别选择提示/复盘条目或棋谱分支，必须是有效的非负整数索引。 |
 | `openRecord`、`importModels` | 无 | 打开棋谱选择器或导入模型。可能等待用户处理对话框。 |
 | `pass`、`score`、`resume`、`previous`、`next`、`play`、`review`、`analyze`、`hint`、`restart`、`compare` | 无 | 具体可用性取决于棋种、当前局面、模式和异步任务状态。无效状态按动作错误返回。 |
+| `practiceStep`、`practiceReset`、`practiceExit`、`practiceSave` | 无 | 分别推进当前变化、从题目起点再试、退出到选中的关键手、保存学生试走。 |
+| `practiceLine` | `line` | 切到学生走法 `trial`、实战对照 `actual` 或参考变化 `reference`。 |
 
-状态对象由 `WebDesk.snapshot()` 构造。字段为：`game`（上述棋种标识）、`size`、`board`（扁平棋盘）、`mode`、`turn`、`ended`、`moves`、`total`、`last`、`lastLabel`、`status`、`notes`、`marks`、`dead`、`opponent`、`side`、`opponents`、`canPrevious`、`canNext`、`hintLabel`、`hintDisabled`、`canAnalyze`、`canPass`、`canScore`、`canResume`、`busy`、`lessons`、`selectedLesson`、`branches`、`activeBranch`。`opponents` 按四种棋种标识映射对手列表。`lessons` 项含 `index`、`ply`、`position`，`branches` 项含 `index`、`ply`。布尔能力字段是 UI 提示，不替代服务端动作校验。
+状态对象由 `WebDesk.snapshot()` 构造。字段为 `game`（上述棋种标识）、`size`、`board`（扁平棋盘）、`mode`、`turn`、`ended`、`moves`、`total`、`last`、`lastLabel`、`status`、`notes`、`marks`、`dead`、`opponent`、`side`、`opponents`、`canPrevious`、`canNext`、`hintLabel`、`hintDisabled`、`canAnalyze`、`canPass`、`canScore`、`canResume`、`busy`、`lessons`、`selectedLesson`、`branches`、`activeBranch`、`practice`。`opponents` 按四种棋种标识映射对手列表。`lessons` 和 `branches` 的条目均含 `index` 和 `ply`。`lessons.ply` 是棋面手数，跳过围棋恢复对弈标记。布尔能力字段用于界面显示，后端仍按实际状态校验动作。
+
+选中关键手后，`restart` 进入 `practice` 模式并保留 `selectedLesson`。其他可重下的普通回放位置仍会建立自由重下分支。练习中的 `practice` 含 `line`、`awaitingMove`、`canStep`、`canCompare`、`canSave`，其他模式下为 `null`。学生的 `place` 或 `pass` 只提交一手。`practiceStep` 可异步计算学生走法的一个应手，也可推进已分析的参考变化一手。`compare` 在练习中切到实战首手，推进时优先显示棋谱记载的应手，缺少记载时显示根据该局面分析的可能应手。`practiceSave` 将学生首手和已展示的试走应手写入原格式的重下分支，同一次作答只保存一次。
 
 ## 错误与同步语义
 

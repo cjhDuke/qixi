@@ -35,10 +35,11 @@ git push -u origin main
 ## 邀请成员与保护 main
 
 - 在仓库 **Settings → Collaborators** 或 **Collaborators and teams** 邀请已核实的 GitHub 用户。组织仓库优先把同学加入课程团队，再按职责授权。日常协作者通常只需 Write，只读成员可用 Read，管理规则及权限的维护者才需要 Admin。个人仓库按 GitHub 提供的协作者权限配置。
-- 在 **Settings → Branches** 创建 `main` 保护规则，或在 **Settings → Rules → Rulesets** 建立等效规则。启用通过 PR 合并、至少一位同伴批准、要求 `Windows checks` 通过、要求解决全部审查讨论。禁止强制推送和删除 `main`，普通成员不加入绕过名单。
+- 为 `main` 启用通过 PR 合并、要求 `Windows checks` 通过、要求解决全部审查讨论，并禁止强制推送和删除 `main`。这些规则适用于所有人。
+- 需要用 GitHub 强制执行审批时，在 **Settings → Rules → Rulesets** 将至少一位同伴批准单独设为一条规则集。若能将绕过权限限定为仓库拥有者，可只在审批规则集中为其设为 **For pull requests only**。拥有者仅在审查自己提交的 PR 时使用此例外，并将审查结论和验证结果留在 PR 中。其他协作者照常由不同的同伴批准。若无法单独识别拥有者，按贡献指南人工核对评审，不扩大绕过范围。[规则集配置](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository)
 - 在 **Settings → General** 启用 **Allow squash merging** 和 **Automatically delete head branches**。团队通常只保留 Squash 合并选项，详见[贡献指南](../CONTRIBUTING.md)。
 
-GitHub Free 支持公开仓库的分支保护和规则集。私有仓库需使用支持该功能的 GitHub Pro、Team 或 Enterprise 套餐。若课程要求使用 Free 私有仓库，团队可约定只通过 PR 更新 `main`，由指定维护者核对同伴审批、CI 和讨论状态后合并。强制执行能力取决于所用套餐。[分支保护规则](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches) · [可用规则集规则](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets)
+GitHub Free 支持公开仓库的分支保护和规则集。私有仓库需使用支持该功能的 GitHub Pro、Team 或 Enterprise 套餐。若课程要求使用 Free 私有仓库，仍通过 PR 更新 `main`。合并者按贡献指南核对拥有者自审记录或同伴批准，并确认 CI 和讨论状态。强制执行能力取决于所用套餐。[分支保护规则](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches) · [可用规则集规则](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets)
 
 ## Issues 和 Projects
 

@@ -66,11 +66,17 @@
         <div class="panel-content" id="review" role="region" aria-label="棋谱复盘" hidden>
           <p class="note" id="review-empty" hidden>这盘棋还没有落子。</p>
           <div id="review-content">
-            <div class="review-nav">
+            <div class="review-nav" id="review-nav">
               <div id="glass-previous"></div>
               <p class="glass-chip" id="review-step" aria-live="polite"></p>
               <div id="glass-next"></div>
             </div>
+            <section class="review-group practice-panel" id="practice-panel" hidden aria-labelledby="practice-title">
+              <div class="glass-layer-host" aria-hidden="true"></div>
+              <header class="review-head"><h2 id="practice-title">关键手练习</h2><span class="glass-chip" id="practice-line" aria-live="polite"></span></header>
+              <p class="note" id="practice-instruction" aria-live="polite">请在棋盘上落下一手。</p>
+              <div class="practice-actions" id="glass-practice-actions"></div>
+            </section>
             <section class="review-group" id="key-moves">
               <div class="glass-layer-host" id="glass-key-moves-surface" aria-hidden="true"></div>
               <header class="review-head"><h2>关键手</h2><button type="button" class="button text compact glass-control" id="analyze">分析关键手</button></header>
@@ -80,7 +86,7 @@
               <h2>教练提示</h2>
               <div id="review-hint"></div>
             </section>
-            <div class="review-group">
+            <div class="review-group" id="review-extras">
               <div class="review-actions" id="glass-review-actions"></div>
               <details class="branches">
                 <summary class="glass-control">重下分支</summary>

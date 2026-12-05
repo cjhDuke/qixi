@@ -6,6 +6,7 @@ import re
 import sys
 import threading
 from copy import deepcopy
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
@@ -15,10 +16,10 @@ from tkinter import filedialog, messagebox, ttk
 import torch
 
 from az import best, load_net, searches
-from coach import lessons
+from coach import lessons, practice_commentary, practice_reply
 from engines import CHECKPOINTS, LEGACY_OPPONENTS, Engines, LEVELS, go_point
 from evaluation import qualifies
-from rules import GTP_COLUMNS, PASS, RESUME, area_score, group, label, replay, rules_for
+from rules import GTP_COLUMNS, PASS, RESUME, Position, area_score, group, label, replay, rules_for
 from setup_katago import NETWORK, ROOT, VERSION
 
 if __name__ == "__main__":
@@ -32,6 +33,17 @@ TRIAL = "实验权重（未定档）"
 HUMAN = "本地双人"
 COLORS = {1: "黑", -1: "白", 0: "和"}
 SAVES = ROOT / "games"
+
+
+@dataclass
+class Practice:
+    start: Position
+    reference: tuple[int, ...]
+    move: int | None = None
+    line: str = "trial"
+    reference_steps: int = 0
+    replies: dict[str, int | None] = field(default_factory=dict)
+    saved: bool = False
 
 
 def new_record_id():
@@ -211,14 +223,31 @@ class Desk:
                                highlightthickness=1, highlightbackground="#dae1d7", highlightcolor=green)
         self.quiz.grid(row=1, column=0, columnspan=2, sticky="ew")
         self.quiz.bind("<<ListboxSelect>>", self.pick_lesson)
+        self.review_buttons = []
         for i, (name, action) in enumerate([("上一手", lambda: self.navigate(-1)), ("下一手", lambda: self.navigate(1)),
                                             ("从此处重下", self.retry), ("对照实战", self.compare)]):
-            ttk.Button(self.review_tab, text=name, command=action).grid(row=2+i//2, column=i%2,
-                                                                        sticky="ew", padx=1, pady=2)
+            button = ttk.Button(self.review_tab, text=name, command=action)
+            button.grid(row=2+i//2, column=i%2, sticky="ew", padx=1, pady=2)
+            self.review_buttons.append(button)
         self.branch_box = ttk.Combobox(self.review_tab, state="readonly", textvariable=self.branch_name, width=10, font=small_font)
         self.branch_box.grid(row=4, column=0, columnspan=2, sticky="ew", pady=3)
         self.branch_box.bind("<<ComboboxSelected>>", lambda _: self.open_branch())
         ttk.Button(self.review_tab, text="回到原局", command=self.original).grid(row=5, column=0, columnspan=2, sticky="ew")
+        self.practice_panel = ttk.Frame(self.review_tab)
+        self.practice_panel.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(3, 0))
+        self.practice_panel.grid_remove()
+        self.practice_buttons = {}
+        for i, (key, name, action) in enumerate((
+            ("step", "看对手应手", self.practice_step), ("pass", "停着", lambda: self.place(PASS)),
+            ("trial", "我的走法", lambda: self.show_practice_line("trial")),
+            ("reference", "参考变化", lambda: self.show_practice_line("reference")),
+            ("reset", "再试一次", self.practice_reset), ("save", "保存为分支", self.practice_save),
+            ("exit", "退出练习", self.practice_exit),
+        )):
+            self.practice_panel.columnconfigure(i % 2, weight=1, uniform="practice")
+            button = ttk.Button(self.practice_panel, text=name, command=action)
+            button.grid(row=i//2, column=i%2, sticky="ew", padx=1, pady=1)
+            self.practice_buttons[key] = button
 
         coach_head = tk.Frame(panel, bg=white)
         coach_head.grid(row=1, column=0, sticky="ew", pady=(10, 6))
@@ -266,7 +295,30 @@ class Desk:
         step = self.stage if getattr(self, "card", None) else 0
         self.hint_btn.configure(text=("获取提示", "标出区域", "查看变化", "已显示变化")[step])
         done = step == 3 or (step == 0 and hasattr(self, "state") and self.state.ended)
-        self.hint_btn.state(["disabled" if done or self.active else "!disabled"])
+        practice = self.practice_controls()
+        self.hint_btn.state(["disabled" if done or self.active or practice else "!disabled"])
+        if not practice:
+            self.practice_panel.grid_remove()
+            for button in self.review_buttons:
+                button.state(["!disabled"])
+            return
+        self.practice_panel.grid()
+        for button in self.review_buttons[:3]:
+            button.state(["disabled"])
+        self.review_buttons[3].state(["!disabled" if practice["canCompare"] else "disabled"])
+        self.practice_buttons["step"].configure(
+            text="下一步" if practice["line"] == "reference" else "看对手应手")
+        if self.state.game == "go":
+            self.practice_buttons["pass"].grid()
+        else:
+            self.practice_buttons["pass"].grid_remove()
+        for key, enabled in (
+            ("step", practice["canStep"]), ("pass", self.can_pass()),
+            ("trial", practice["canCompare"] and practice["line"] != "trial"),
+            ("reference", practice["canCompare"] and practice["line"] != "reference"),
+            ("save", practice["canSave"]),
+        ):
+            self.practice_buttons[key].state(["!disabled" if enabled else "disabled"])
 
     def worker(self):
         while True:
@@ -351,7 +403,7 @@ class Desk:
     def present_lessons(self):
         self.quiz.delete(0, "end")
         for card in self.cards:
-            self.quiz.insert("end", f"第 {card.ply+1} 手 · {label(self.record['moves'][card.ply], self.state.size)}")
+            self.quiz.insert("end", f"第 {self.move_number(card.ply)} 手")
 
     def present_selected_lesson(self, index):
         self.quiz.selection_clear(0, "end")
@@ -388,6 +440,7 @@ class Desk:
         self.cancel()
         legacy = self.record["game"] == "gomoku" and self.record["opponent"] in LEGACY_OPPONENTS
         self.mode, self.cursor, self.branch = ("review" if legacy else "play"), len(self.record["moves"]), None
+        self.practice, self.lesson_index = None, None
         self.cards, self.card, self.stage = [], None, 0
         self.clear_lessons()
         self.notes.set("")
@@ -465,7 +518,17 @@ class Desk:
         if self.mode == "branch":
             b = self.record["branches"][self.branch]
             return self.record["moves"][:b["ply"]] + b["moves"]
+        if self.mode == "practice":
+            return self.record["moves"][:self.cursor] + self.practice_moves()
         return self.record["moves"][:self.cursor]
+
+    def move_number(self, ply):
+        return sum(move != RESUME for move in self.record["moves"][:ply]) + 1
+
+    def can_pass(self):
+        if self.state.game != "go" or self.state.ended or self.mode == "review":
+            return False
+        return self.mode != "practice" or self.practice.move is None
 
     def update_board(self):
         moves = self.history()
@@ -474,20 +537,20 @@ class Desk:
         self.title.set(f"{self.game_var.get()}  /  {sum(p != RESUME for p in moves)} 手")
         desc = (f"{s.size} 路 · 面积计分 · 白贴 7.5 点" if s.game == "go"
                 else f"{s.size} × {s.size} · 自由规则 · 五连及以上获胜")
-        fmt = {"play": "对局", "review": "回放", "branch": "重下分支"}[self.mode]
+        fmt = {"play": "对局", "review": "回放", "branch": "重下分支", "practice": "关键手练习"}[self.mode]
         self.summary.config(text=fmt + "   ·   " + desc)
         turns = [p for p in moves if p != RESUME]
         self.recent.configure(text="   ".join(("黑" if i % 2 == 0 else "白") + " " + label(p, s.size)
                                             for i, p in list(enumerate(turns))[-3:]) or "等待首手")
         scoring = s.game == "go" and s.passes == 2 and self.mode == "play"
-        self.review_btn.state(["!disabled" if self.record["moves"] else "disabled"])
-        for btn, show in ((self.pass_btn, s.game == "go" and not s.ended),
+        self.review_btn.state(["!disabled" if self.record["moves"] and self.mode != "practice" else "disabled"])
+        for btn, show in ((self.pass_btn, s.game == "go" and not s.ended and self.mode != "practice"),
                           (self.score_btn, scoring), (self.resume_btn, scoring)):
             if show:
                 btn.grid()
             else:
                 btn.grid_remove()
-        for button, enabled in [(self.pass_btn, s.game == "go" and not s.ended and self.mode != "review"),
+        for button, enabled in [(self.pass_btn, self.can_pass()),
                                 (self.score_btn, scoring and not self.record["scored"]), (self.resume_btn, scoring)]:
             button.state(["!disabled" if enabled else "disabled"])
         self.present_branch()
@@ -613,6 +676,9 @@ class Desk:
 
     def place(self, point):
         s = self.state
+        if self.mode == "practice":
+            self.practice_place(point)
+            return
         if self.mode == "review":
             self.status.set("点击「从此处重下」可以尝试自己的走法。")
             return
@@ -712,48 +778,239 @@ class Desk:
             self.show_setup()
         self.cancel()
         self.mode, self.cursor = "play", len(self.record["moves"])
+        self.practice, self.lesson_index = None, None
         self.card, self.stage = None, 0
         self.notes.set("")
         self.update_board()
         self.maybe_ai()
 
     def navigate(self, delta):
+        if self.mode == "practice":
+            return
         self.cancel()
         if self.mode == "branch":
             self.cursor = self.record["branches"][self.branch]["ply"]
         self.cursor = max(0, min(len(self.record["moves"]), self.cursor+delta))
         self.mode, self.card, self.stage = "review", None, 0
+        self.lesson_index = None
         self.notes.set("")
         self.update_board()
 
     def retry(self):
-        if self.state.ended or self.mode == "branch":
+        if self.state.ended or self.mode in ("branch", "practice"):
             self.status.set("请先回到原局中想重试的那一手。")
+            return
+        if self.mode == "review" and self.lesson_index is not None and self.cursor == self.card.ply:
+            self.practice_reset()
             return
         self.cancel()
         self.record["branches"].append({"ply":self.cursor, "moves":[]})
         self.branch = len(self.record["branches"])-1
         self.mode, self.card, self.stage = "branch", None, 0
+        self.lesson_index = None
         self.notes.set("可替双方试走，原局会保留。")
         self.save()
         self.update_board()
 
     def open_branch(self):
+        index = self.branch_box.current()
+        if index >= 0:
+            self.open_saved_branch(index)
+
+    def open_saved_branch(self, index):
         self.cancel()
-        self.mode, self.branch = "branch", self.branch_box.current()
+        self.mode, self.branch = "branch", index
+        self.practice, self.lesson_index = None, None
         self.card, self.stage = None, 0
         self.notes.set("")
         self.update_board()
 
     def compare(self):
+        if self.mode == "practice":
+            self.show_practice_line("actual")
+            return
         if self.mode != "branch":
             self.status.set("先选择一个重下分支，即可对照原局相同手数的局面。")
             return
         branch = self.record["branches"][self.branch]
         self.cursor = min(len(self.record["moves"]), branch["ply"] + max(1, len(branch["moves"])))
         self.mode, self.card, self.stage = "review", None, 0
+        self.lesson_index = None
         self.notes.set("当前为原局实战。可从分支下拉框切回自己的走法。")
         self.update_board()
+
+    def practice_controls(self):
+        if getattr(self, "mode", None) != "practice":
+            return None
+        practice = self.practice
+        compare = "trial" in practice.replies and not self.active
+        if practice.line == "reference":
+            can_step = practice.reference_steps < len(practice.reference)
+        else:
+            can_step = practice.move is not None and practice.line not in practice.replies and not self.state.ended
+        return {
+            "line": practice.line, "awaitingMove": practice.move is None,
+            "canStep": can_step and not self.active, "canCompare": compare,
+            "canSave": compare and not practice.saved,
+        }
+
+    def practice_moves(self, line=None):
+        practice = self.practice
+        line = practice.line if line is None else line
+        if line == "reference":
+            return list(practice.reference[:practice.reference_steps])
+        first = practice.move if line == "trial" else self.record["moves"][self.cursor]
+        if first is None:
+            return []
+        reply = practice.replies.get(line)
+        return [first] if reply is None else [first, reply]
+
+    def practice_reset(self):
+        self.cancel()
+        start = replay(self.record["game"], self.record["moves"][:self.cursor], self.record["size"])[-1]
+        reference, position = [], start
+        for point in self.card.pv:
+            if point == RESUME or position.ended:
+                break
+            try:
+                position = position.play(point)
+            except ValueError:
+                break
+            reference.append(point)
+        self.mode, self.stage = "practice", 0
+        self.practice = Practice(start, tuple(reference))
+        self.present_practice()
+
+    def practice_exit(self):
+        self.select_lesson(self.lesson_index)
+
+    def practice_place(self, point):
+        if self.practice.move is not None:
+            return
+        try:
+            after = self.state.play(point)
+        except ValueError as exc:
+            self.status.set(str(exc))
+            return
+        self.practice.move = point
+        if after.ended:
+            self.practice.replies["trial"] = None
+        self.present_practice()
+
+    def show_practice_line(self, line):
+        controls = self.practice_controls()
+        if not controls or not controls["canCompare"]:
+            return
+        self.practice.line = line
+        self.present_practice()
+
+    def recorded_practice_reply(self):
+        moves = self.record["moves"]
+        index = self.cursor + 1
+        if index < len(moves) and moves[index] != RESUME:
+            return moves[index]
+        return None
+
+    def practice_step(self):
+        controls = self.practice_controls()
+        if not controls or not controls["canStep"]:
+            return
+        practice = self.practice
+        line = practice.line
+        if line == "reference":
+            practice.reference_steps += 1
+            self.present_practice()
+            return
+        if line == "actual":
+            recorded = self.recorded_practice_reply()
+            if recorded is not None:
+                practice.replies[line] = recorded
+                self.present_practice()
+                return
+        history, state, opponent = self.history(), self.state, self.record["opponent"]
+
+        def load_gomoku():
+            model = self.analysis_override(opponent)
+            return self.engines.gomoku("高级")[0] if model is None else model
+
+        def analyze():
+            try:
+                point = practice_reply(self.engines, history, state, load_gomoku)
+                if point is not None:
+                    state.play(point)
+                return point
+            except (ValueError, KeyError, IndexError, RuntimeError, OSError):
+                return None
+
+        def done(point):
+            practice.replies[line] = point
+            self.present_practice()
+
+        self.submit(analyze, done, "正在分析对手应手…")
+
+    def present_practice(self):
+        self.update_board()
+        practice = self.practice
+        line = practice.line
+        if practice.move is None:
+            self.status.set(f"请执{COLORS[self.state.turn]}下一手。")
+            self.notes.set("先试一手，再看对手怎么应。")
+            return
+        if line == "reference":
+            if not practice.reference:
+                self.status.set("这道题没有可播放的参考变化。")
+            else:
+                self.status.set(f"参考变化 · {practice.reference_steps} / {len(practice.reference)} 手")
+            self.notes.set("从题目起点逐手查看推荐走法。")
+            return
+        first = self.practice_moves()[0]
+        first_label = label(first, self.state.size)
+        if line == "actual" and self.state.ended:
+            practice.replies.setdefault(line, None)
+        if line not in practice.replies:
+            self.status.set("我的走法 · " + first_label if line == "trial" else "实战落点 · " + first_label)
+            self.notes.set("点击「看对手应手」，查看这手之后对方可以怎么走。")
+            return
+        reply = practice.replies[line]
+        if reply is not None:
+            prefix = "对手应手"
+            if line == "actual":
+                prefix = "实战应手" if self.recorded_practice_reply() is not None else "可能应手"
+            self.status.set(prefix + " · " + label(reply, self.state.size))
+        elif self.state.ended:
+            if self.state.game == "go":
+                self.status.set("双方连续停着，变化结束。")
+        else:
+            self.status.set("暂时无法给出对手应手。")
+        detail = self.card.detail if line == "actual" else ""
+        reference = practice.reference[0] if line == "actual" and practice.reference else None
+        explanation = practice_commentary(practice.start, first, reply, detail, reference_move=reference)
+        prefix = "实战落点" if line == "actual" else "我的走法"
+        self.notes.set(f"{prefix} · {first_label}" + (f"\n{explanation}" if explanation else ""))
+
+    def practice_save(self):
+        controls = self.practice_controls()
+        if not controls or not controls["canSave"]:
+            return
+        branches = self.record["branches"]
+        branches.append({"ply": self.cursor, "moves": self.practice_moves("trial")})
+        try:
+            self.save()
+        except OSError:
+            branches.pop()
+            self.status.set("保存分支失败，请重试。")
+            return
+        self.practice.saved = True
+        self.present_branch()
+        self.update_hint_button()
+        self.status.set(f"已保存为分支 {len(branches)}。")
+
+    def analysis_override(self, opponent):
+        if opponent == TRIAL:
+            return self.trial()
+        if opponent in CHECKPOINTS or opponent in LEGACY_OPPONENTS:
+            return self.engines.gomoku(next(reversed(CHECKPOINTS)))[0]
+        return None
 
     def get_lessons(self, live, done):
         moves = self.history() if live else self.record["moves"][:]
@@ -763,19 +1020,16 @@ class Desk:
         opponent = self.record["opponent"]
         ticket = self.ticket + 1
         def analyze():
-            model = None
-            if opponent == TRIAL:
-                model = self.trial()
-            elif opponent in CHECKPOINTS or opponent in LEGACY_OPPONENTS:
-                model, _ = self.engines.gomoku(next(reversed(CHECKPOINTS)))
+            model = self.analysis_override(opponent)
             return lessons(self.engines, game, moves, player, live, model, lambda: self.ticket != ticket, size=size)
         self.submit(analyze, done, "教练正在分析局面…")
 
     def review(self):
-        if not self.record["moves"]:
+        if self.mode == "practice" or not self.record["moves"]:
             return
         self.show_review()
         self.mode, self.cursor = "review", len(self.record["moves"])
+        self.lesson_index = None
         self.card, self.stage = None, 0
         self.notes.set("")
         self.update_board()
@@ -795,6 +1049,7 @@ class Desk:
 
     def select_lesson(self, index):
         self.cancel()
+        self.practice, self.lesson_index = None, index
         self.present_selected_lesson(index)
         self.card = self.cards[index]
         self.stage, self.mode, self.cursor = 1, "review", self.card.ply
@@ -802,6 +1057,8 @@ class Desk:
         self.update_board()
 
     def hint(self):
+        if self.mode == "practice":
+            return
         if self.card:
             self.stage = min(3, self.stage+1)
             text = self.card.hint

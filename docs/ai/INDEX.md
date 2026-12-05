@@ -17,7 +17,9 @@ GitHub 的 `Windows checks` 在针对 `main` 的 PR 和 `main` 更新时运行�
 
 改界面时，第 1 手落子、回放、分支、原局返回以及开局弹窗的选择都应通过本机接口验证。底图缓存在绘制层，棋规由 Python 后端执行。界面资源和模板均可离线加载。
 
-手动点击关键手和分析完成后自动选中首条结果共用 `Desk.select_lesson`，都会跳到该手落子前的局面。选中状态由 `present_selected_lesson` 更新，Tk 更新列表控件，Web 更新快照里的 `selectedLesson`。`tests/test_web_review.py` 覆盖两个入口。
+手动点击关键手和分析完成后自动选中首条结果共用 `Desk.select_lesson`，都会跳到该手落子前的局面。Desk 记录选中项，Tk 更新列表控件，Web 通过快照的 `selectedLesson` 发布。`tests/test_web_review.py` 覆盖两个入口。
+
+选中关键手后，「从此处重下」进入临时练习，学生提交一手后手动展示应手。试走、实战对照和参考变化共用 `Desk` 的练习状态，从同一个棋谱前缀开始。`coach.practice_reply` 按当前线路求应手，`practice_commentary` 从棋规、盘面变化和原分析生成讲解。切题和退出沿用任务编号丢弃旧结果，只有「保存为分支」会写入练习变化。常规重下仍走原棋谱分支。`tests/test_practice_coach.py` 和 `tests/test_web_review.py` 覆盖应手、线路、终局、取消和存档。
 
 旧第 1、30、100 轮实验档的五子棋棋谱打开后进入复盘。选择「回到原局」时，未结束的棋局可确认另存后用对应的新档继续对弈。新棋谱使用独立编号，重新记录 AI 权重哈希，原文件保留。
 

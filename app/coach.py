@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from az import best, searches, variation
 from engines import go_point
 from evaluation import wins
-from rules import PASS, RESUME, group, liberties, line, replay
+from rules import PASS, RESUME, Position, group, label, liberties, line, replay
 
 
 @dataclass
@@ -15,6 +15,90 @@ class Lesson:
     region: tuple
     pv: list
     detail: str
+
+
+def practice_reply(engines, history, state, load_gomoku) -> int | None:
+    """为练习首手生成一手合法应手；确定性五子棋战术优先于搜索。"""
+    if state.ended:
+        return None
+    if state.game == "gomoku":
+        own_wins = wins(state, state.turn)
+        if own_wins:
+            return own_wins[0]
+        enemy_wins = wins(state, -state.turn)
+        if len(enemy_wins) == 1:
+            return enemy_wins[0]
+        net = load_gomoku()
+        if net is None:
+            return None
+        root = searches(net, [state], 128)[0]
+        point = best(root)
+        try:
+            state.play(point)
+        except (TypeError, ValueError):
+            return None
+        return point
+
+    analysis = engines.go.analyze(history, 120, size=state.size)
+    candidates = analysis.get("moveInfos") or []
+    try:
+        ordered = sorted(candidates, key=lambda item: item["order"])
+    except (TypeError, KeyError):
+        ordered = candidates
+    for candidate in ordered:
+        try:
+            raw = candidate["move"].upper()
+            point = go_point(raw, state.size)
+            if point != PASS and (not 0 <= point < len(state.board) or label(point, state.size) != raw):
+                continue
+            state.play(point)
+            return point
+        except (TypeError, ValueError, KeyError, IndexError, AttributeError):
+            continue
+    return None
+
+
+def capture_description(before, after):
+    removed = [p for p, color in enumerate(before.board) if color == -before.turn and after.board[p] == 0]
+    if not removed:
+        return ""
+    color = "黑方" if before.turn == -1 else "白方"
+    points = "、".join(label(p, before.size) for p in removed)
+    return f"提走{color} {len(removed)} 子（{points}）。"
+
+
+def practice_commentary(start, first_move, reply, detail="", *, reference_move=None) -> str:
+    """只描述可由规则或盘面变化验证的事实；detail 由调用方提供。"""
+    after_first = start.play(first_move)
+    fragments = []
+    if start.game == "gomoku":
+        winning = wins(start, start.turn)
+        threats = wins(start, -start.turn)
+        if after_first.winning:
+            fragments.append("这一手直接连五。")
+        elif winning:
+            fragments.append(f"首手未走己方可直接连五的 {label(winning[0], start.size)}，漏掉直接连五。")
+        elif len(threats) == 1 and first_move != threats[0]:
+            fragments.append(f"首手未挡住对手立即连五点 {label(threats[0], start.size)}，属于漏挡。")
+    else:
+        taken = capture_description(start, after_first)
+        if taken:
+            fragments.append("首手" + taken)
+        elif reference_move is not None and reference_move != first_move:
+            taken = capture_description(start, start.play(reference_move))
+            if taken:
+                fragments.append(f"此处原可在 {label(reference_move, start.size)} {taken}")
+    if reply is not None:
+        after_reply = after_first.play(reply)
+        if after_reply.winning:
+            fragments.append(f"对手在 {label(reply, start.size)} 直接连五。")
+        elif start.game == "go":
+            taken = capture_description(after_first, after_reply)
+            if taken:
+                fragments.append("应手" + taken)
+    if detail:
+        fragments.append(detail)
+    return "".join(fragments)
 
 
 def gomoku_lesson(net, state, ply, actual):
