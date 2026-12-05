@@ -124,84 +124,35 @@ body.liquid-controls dialog[open] .lg-dialog-card.lg-glass {
 
 /* Animate the whole control while Glisse handles glass lighting and press feedback. */
 @media (prefers-reduced-motion: no-preference) {
-  .liquid-controls :is(button, summary, [role="button"], [role="option"], .report-links a[href]):not(.lg-combobox-toggle,.lesson):not(:disabled):not([aria-disabled="true"]),
+  .liquid-controls :is(button, summary, [role="button"], [role="option"], .report-links a[href]):not(.lg-combobox-toggle,.lesson,.lg-tab):not(:disabled):not([aria-disabled="true"]),
   .liquid-controls .setup-dropdown {
     transform: scale(1);
     transition: transform 480ms cubic-bezier(.2, 1.55, .45, 1);
     transition-timing-function: linear(0, .28 12%, .82 26%, 1.32 43%, 1.17 54%, .91 70%, 1.04 88%, 1);
   }
 
-  .liquid-controls :is(button, summary, [role="button"], [role="option"], .report-links a[href]):not(.lg-combobox-toggle,.lesson):not(:disabled):not([aria-disabled="true"]):is(:active, [data-pressed]),
+  .liquid-controls :is(button, summary, [role="button"], [role="option"], .report-links a[href]):not(.lg-combobox-toggle,.lesson,.lg-tab):not(:disabled):not([aria-disabled="true"]):is(:active, [data-pressed]),
   .liquid-controls .setup-dropdown:has(input:active, .lg-combobox-toggle:active) {
     transform: scale(1.045, .9);
     transition: transform 90ms cubic-bezier(.2, .7, .3, 1);
   }
 }
 
-/* The same elastic selection indicator follows the active item in both bars. */
-@property --qixi-selection {
-  syntax: "<number>";
-  inherits: false;
-  initial-value: 0;
+/* Segmented controls (main nav & side tabs) use Glisse's native Liquid Glass lens. */
+:is(#glass-nav, #glass-side-tabs) .lg-segmented {
+  --lg-glass: rgb(255 254 250 / .28);
+  --lg-blur: 10px;
+  --lg-glass-bend: .88;
+  --lg-glass-dispersion: .72;
+  --lg-rim-shine: .92;
+  --lg-press-stretch: normal;
 }
-
-#glass-nav .lg-toolbar-group[role="group"] {
-  --qixi-slot: 74px;
-  --qixi-inset: 4px;
-  --qixi-gap: 4px;
-  --qixi-thumb: #e9e4da;
-  position:relative;
-  isolation:isolate;
-  gap:var(--qixi-gap);
+:is(#glass-nav, #glass-side-tabs) .lg-glass {
+  backdrop-filter: revert;
+  -webkit-backdrop-filter: revert;
 }
-#glass-nav .lg-toolbar-group[role="group"] > button {
-  position:relative;
-  z-index:1;
-  width:var(--qixi-slot);
-  padding-inline:0;
-}
-#glass-nav .lg-toolbar-group[role="group"] > button[aria-pressed="true"] {
-  background-color:transparent;
-}
-#glass-side-tabs .lg-segmented {
-  --qixi-slot: var(--lg-tab-width);
-  --qixi-inset: 2px;
-  --qixi-gap: 0px;
-  --qixi-thumb: #fffefa;
-  isolation:isolate;
-}
-#glass-side-tabs :is(.lg-segmented-thumb, .lg-tab-lens, .lg-tab-lensed) {
-  visibility:hidden;
-}
-#glass-nav .lg-toolbar-group[role="group"]::before,
-#glass-side-tabs .lg-segmented::after {
-  --qixi-selection: 0;
-  --qixi-jelly: sin(calc(var(--qixi-selection) * 180deg));
-  content:"";
-  position:absolute;
-  z-index:0;
-  pointer-events:none;
-  inset:var(--qixi-inset) auto var(--qixi-inset) var(--qixi-inset);
-  width:var(--qixi-slot);
-  border-radius:inherit;
-  background:var(--qixi-thumb);
-  box-shadow:inset 0 1px 0 #fff9, 0 1px 3px #3a2e2118;
-  transform:translateX(calc(var(--qixi-selection) * (var(--qixi-slot) + var(--qixi-gap))));
-  transform:translateX(calc(var(--qixi-selection) * (var(--qixi-slot) + var(--qixi-gap))))
-    scale(calc(1 + .17 * var(--qixi-jelly)), calc(1 - .17 * var(--qixi-jelly)));
-}
-#glass-side-tabs .lg-segmented::after { width:calc(var(--qixi-slot) - 2 * var(--qixi-inset)); }
-#glass-nav .lg-toolbar-group[role="group"]:has(> button:nth-of-type(2)[aria-pressed="true"])::before,
-#glass-side-tabs .lg-segmented:has(.lg-tab:nth-of-type(2)[aria-checked="true"])::after {
-  --qixi-selection: 1;
-}
-@media (prefers-reduced-motion: no-preference) {
-  #glass-nav .lg-toolbar-group[role="group"]::before,
-  #glass-side-tabs .lg-segmented::after {
-    transition:--qixi-selection 510ms cubic-bezier(.18,.74,.33,1.14);
-    transition-timing-function:linear(0, .28 14%, .82 32%, 1.09 53%, 1.035 68%, .985 83%, 1);
-  }
-}
+#glass-nav .lg-segmented { min-width: 176px; }
+#glass-side-tabs .lg-segmented { width: 100%; }
 
 @media (prefers-reduced-motion: no-preference) {
   .lesson:active {
@@ -316,13 +267,6 @@ body.liquid-controls dialog[open] .lg-dialog-card.lg-glass {
   list-style-position:inside;
 }
 .liquid-controls .board-tools .glass-control { min-height:28px; }
-#glass-nav .lg-toolbar-group[role="group"]::before,
-#glass-side-tabs .lg-segmented::after {
-  border:1px solid rgb(139 123 100 / .2);
-  box-shadow:inset 0 1px 0 #fffc, 0 2px 4px #37281814;
-  box-sizing:border-box;
-}
-#glass-nav .lg-toolbar-group[role="group"] { --qixi-thumb:#f3efe5; }
 
 @media (max-width:480px) {
   .board-footer { gap:6px 10px; }
@@ -453,11 +397,6 @@ body.liquid-controls dialog[open] .lg-dialog-card.lg-glass {
   button:not(.lg-combobox-toggle, .lg-combobox-option, :where(#glass-nav, #glass-side-tabs) button),
 .liquid-controls summary.glass-control,
 .liquid-controls #report-view :is(a.glass-control, a.v2-data-link) {
-  box-shadow: var(--qixi-control-edge);
-}
-
-#glass-nav .lg-toolbar-group[role="group"]::before,
-#glass-side-tabs .lg-segmented::after {
   box-shadow: var(--qixi-control-edge);
 }
 

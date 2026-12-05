@@ -4,6 +4,10 @@ import { createPortal } from "react-dom";
 import { Button, Combobox, Dialog, Input, Menu, Modal, SegmentedControl, Toolbar } from "glisse";
 import { animateReveal } from "./reveal.js";
 
+const navItems = [
+  { value: "play", label: "对局室" },
+  { value: "report", label: "训练报告" },
+];
 const tools = [
   { value: "play", label: "教练提示" },
   { value: "review", label: "棋谱复盘" },
@@ -375,10 +379,10 @@ function DeskControls({ view, actions }) {
   return (
     <>
       {portal("glass-nav",
-        <Toolbar aria-label="主导航" items={[[
-          { label: "对局室", pressed: view.route !== "report", onSelect: () => actions.play(portalButton("glass-nav", 0)) },
-          { label: "训练报告", pressed: view.route === "report", onSelect: () => actions.report(portalButton("glass-nav", 1)) },
-        ]]} />
+        <SegmentedControl aria-label="主导航" size="lg" items={navItems} value={view.route === "report" ? "report" : "play"}
+          onValueChange={value => value === "report"
+            ? actions.report(portalButton("glass-nav", 1))
+            : actions.play(portalButton("glass-nav", 0))} />
       )}
       {portal("glass-main-actions",
         <>
