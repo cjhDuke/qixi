@@ -10,7 +10,7 @@ GitHub 的 `Windows checks` 在针对 `main` 的 PR 和 `main` 更新时运行�
 | --- | --- |
 | Windows 启动 | `启动棋习.vbs` 和 `备用启动.cmd` 调用 `app/desk.py`，优先打开本地 Edge 应用窗口。Edge 不可用时使用 Tk 桌面。 |
 | 桌面界面 | `app/ui/index.html`、`desk.js` 和 `board.js`。`components.jsx` 和共享动效 `reveal.js` 打包到随软件分发的 `glisse-controls.js`。主题约定和构建命令见 [界面组件](../ui-components.md)。 |
-| 本机连接 | `app/web_host.py` 负责环回 HTTP、会话鉴权和窗口生命周期，`app/web_desk.py` 将界面操作交给 `Desk`。浏览器请求经队列交到 Tk 主线程，异步引擎结束后同步状态。Edge 的「打开棋谱」文件框使用临时置顶父窗口，选择或取消后释放。 |
+| 本机连接 | `app/web_host.py` 负责环回 HTTP、会话鉴权和窗口生命周期，`app/web_desk.py` 将界面操作交给 `Desk`。浏览器请求经队列交到 Tk 主线程，异步引擎结束后同步状态。Edge 棋谱库内的「打开外部 JSON…」文件框使用临时置顶父窗口，选择或取消后释放。 |
 | 对局与文件 | `app/desk.py` 管理开局、棋谱保存、复盘分支和权重导入。`app/game_library.py` 校验 `app/games/` 中的 JSON，并缓存按最后保存时间排序的摘要。围棋和五子棋局面由 `app/rules.py` 回放。Web 模式 `gomoku` 和 `gomoku15` 分别表示 9 路、15 路，棋谱用 `game=gomoku`、`size` 与对应的 `freestyle-9` 或 `freestyle-15` 区分。旧棋谱缺省尺寸为 9。 |
 | 引擎与训练报告 | `app/engines.py` 接 KataGo 和五子棋权重。内置五子棋三档是第 50、125、200 轮，目录为 `app/models/gomoku-checkpoints/`。`app/coach.py` 生成提示，内置档及旧实验档的棋谱分析用第 200 轮。原版训练数据在 `app/runs/local-4060/`，新版权重的对局记录在 `app/runs/gomoku-v2-50-125-200/`。 |
 | 离线打包 | 运行 `runtime\python.exe -B tools\build_offline_zip.py`，产物为 `dist/棋习-Windows-x64-离线版.zip`。包根包含启动脚本、`app/` 和随包 `runtime/`，按资源清单收录内置权重、CPU 版 KataGo、界面和两代报告。 |
@@ -26,6 +26,8 @@ GitHub 的 `Windows checks` 在针对 `main` 的 PR 和 `main` 更新时运行�
 旧第 1、30、100 轮实验档的五子棋棋谱打开后进入复盘。选择「回到原局」时，未结束的棋局可确认另存后用对应的新档继续对弈。新棋谱使用独立编号，重新记录 AI 权重哈希，原文件保留。
 
 Edge 首页和 Tk 共用 `Desk.refresh_recent_records` / `open_recent_record`。从最近棋谱打开已结束的棋局会直接进入复盘。围棋双方停着但未确认数子仍可继续计分，即使原陪练权重不可用。「继续上局」选最近可续下或可继续数子的棋局。摘要在启动、成功写入或手动刷新时更新。未改动的棋谱略过写入，保留最近保存顺序。`tests/test_game_library.py` 和 `tests/test_recent_records.py` 覆盖摘要、筛选、复盘、计分、失效文件和保存失败。
+
+`Desk.list_records` 为 Edge 棋谱库和 Tk 原生列表返回完整摘要。Web 的 `listRecords` 只在动作响应中带完整列表，常规状态只带最近六份。目录扫描通过 JSON 内部编号识别自定义文件名，按文件修改时间排序并提示重复。续下和重下保留所打开的库内文件路径，使用已保存棋谱内容核对外部修改。`tests/test_game_library.py` 和 `tests/test_recent_records.py` 覆盖改名、同编号副本、外部打开和写回。
 
 两种五子棋尺寸共用 9×9 训练权重。`app/az.py` 的 15 路推理合并九块重叠的 9×9 预测，再搜索全盘并优先处理一步成五和挡五。权重清单的训练棋规仍为 `freestyle-9`，与棋谱的实际棋规分别校验。
 

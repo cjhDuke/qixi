@@ -104,6 +104,53 @@ class GameLibraryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as temp:
             self.assertEqual(RecordLibrary(Path(temp) / "missing").refresh(), ([], 0))
 
+    def test_custom_names_duplicates_and_published_entry(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as temp:
+            root = Path(temp)
+            record_id = "20260101-010101-abcdef01"
+            custom = root / "My Saved Game.JsOn"
+            custom.write_text(json.dumps(record(record_id, moves=[0])), encoding="utf-8")
+            library = RecordLibrary(root)
+            summaries, failures = library.refresh()
+            self.assertEqual(failures, 0)
+            self.assertEqual(summaries[0]["savedAt"], custom.stat().st_mtime_ns // 1_000_000)
+            self.assertEqual(library.duplicate_count, 0)
+            self.assertEqual(library.read_saved_entry(record_id)[1], custom)
+
+            canonical = root / f"{record_id}.json"
+            canonical.write_text(json.dumps(record(record_id, moves=[0, 1])), encoding="utf-8")
+            summaries, failures = library.refresh()
+            self.assertEqual(failures, 0)
+            self.assertEqual(library.duplicate_count, 1)
+            self.assertEqual(library.read_saved_entry(record_id)[1], canonical)
+            custom.unlink()
+            canonical.unlink()
+            self.assertEqual(library.refresh(), ([], 0))
+            self.assertEqual(library.duplicate_count, 0)
+
+    def test_read_saved_entry_does_not_switch_after_published_file_changes(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as temp:
+            root = Path(temp)
+            record_id = "20260101-010101-abcdef01"
+            named = root / "custom.json"
+            named.write_text(json.dumps(record(record_id)), encoding="utf-8")
+            library = RecordLibrary(root)
+            library.refresh()
+            named.write_text(json.dumps(record(record_id, moves=[0])), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                library.read_saved_entry(record_id)
+
+    def test_read_local_requires_direct_regular_json(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as temp:
+            root = Path(temp)
+            record_id = "20260101-010101-abcdef01"
+            path = root / "custom.JSON"
+            path.write_text(json.dumps(record(record_id)), encoding="utf-8")
+            library = RecordLibrary(root)
+            self.assertEqual(library.read_local(path)["id"], record_id)
+            with self.assertRaises(ValueError):
+                library.read_local(root / ".." / "outside.json")
+
 
 if __name__ == "__main__":
     unittest.main()

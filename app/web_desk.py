@@ -134,7 +134,11 @@ class WebDesk(Desk):
             self.new_game()
         elif action == "openRecord":
             self._args(args)
-            self.open_game()
+            opened, error = self.open_game()
+            return {"recordOpened": opened, "recordOpenError": error}
+        elif action == "listRecords":
+            self._args(args)
+            return {"recordLibrary": self.list_records()}
         elif action == "refreshRecentRecords":
             self._args(args)
             self.refresh_recent_records()

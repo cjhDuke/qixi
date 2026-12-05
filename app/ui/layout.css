@@ -54,6 +54,7 @@ h1,h2,p { margin:0; }
 .recent-records { margin:20px 0 0; padding:16px 18px; border:1px solid var(--line); border-radius:12px; background:rgba(255,253,250,.72); }
 .recent-records-head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:8px; }
 .recent-records-head h2 { font-size:18px; font-weight:400; }
+.recent-records-footer { display:flex; justify-content:flex-end; padding-top:10px; }
 .recent-record-list { display:grid; list-style:none; padding:0; margin:0; }
 .recent-record-row { display:flex; align-items:center; justify-content:space-between; gap:12px; min-width:0; padding:8px 0; border-top:1px solid var(--line); }
 .recent-record-details { display:flex; align-items:center; flex-wrap:wrap; gap:4px 12px; min-width:0; }
@@ -64,6 +65,16 @@ h1,h2,p { margin:0; }
 .recent-records-message { margin:7px 0; }
 .recent-records-error { color:var(--accent); }
 .recent-records-empty { padding:10px 0 3px; }
+.record-library-content { min-width:0; }
+.record-library-filters { display:flex; gap:12px; margin-bottom:12px; }
+.record-library-filters label { display:grid; gap:4px; min-width:0; color:var(--muted); font-size:13px; }
+.record-library-filters select { min-width:0; padding:6px 10px; border-radius:9px; }
+.record-library-list { display:grid; max-height:min(52vh,520px); overflow:auto; overscroll-behavior:contain; list-style:none; padding:0; margin:0; }
+.record-library-list .recent-record-row { align-items:center; }
+.record-library-list .recent-record-details { display:grid; gap:3px; }
+.record-library-list .recent-record-details span { overflow-wrap:anywhere; }
+.qixi-record-library { --lg-modal-width:760px; }
+@media(max-width:480px) { .record-library-filters { flex-direction:column; gap:8px; } .record-library-list .recent-record-row { align-items:flex-start; flex-direction:column; } }
 .board-card { border-radius:14px; background:var(--dark); padding:15px 18px 0; min-width:0; color:var(--canvas); }
 .board-area { display:grid; place-items:center; min-width:0; padding:0 0 14px; }
 .board-canvas { display:block; width:min(100%, 592px, max(340px, calc(100dvh - 248px))); aspect-ratio:1; border-radius:5px; background:#e5bd88; }

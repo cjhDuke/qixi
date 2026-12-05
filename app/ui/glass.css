@@ -92,7 +92,7 @@ body.liquid-controls dialog[open] .lg-dialog-card.lg-glass {
 .setup-advanced { border-top:1px solid #7b4f392d; padding-top:10px; margin-top:2px; }
 .setup-advanced summary { color:#5f483b; }
 .setup-advanced button { margin-top:10px; }
-#glass-setup-dialog .lg-modal-card.lg-glass {
+.glass-setup-dialog .lg-modal-card.lg-glass {
   --lg-glass: rgb(255 253 249 / .9);
   --lg-glass-bend: .70;
   --lg-rim-shine: .86;

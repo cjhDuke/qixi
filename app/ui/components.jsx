@@ -106,7 +106,7 @@ function SetupChoice({ id, label, items, value, onValueChange, wide = false }) {
   );
 }
 
-function RevealModal({ open, trigger, onOpenChange, children, ...props }) {
+function RevealModal({ open, trigger, onOpenChange, children, id = "glass-setup-dialog", className = "", ...props }) {
   const dialog = useRef(null);
   const lastContent = useRef(children);
   const progress = useRef(0);
@@ -168,9 +168,9 @@ function RevealModal({ open, trigger, onOpenChange, children, ...props }) {
   return (
     <Modal
       {...props}
-      id="glass-setup-dialog"
+      id={id}
       ref={dialog}
-      className="glass-setup-dialog qixi-reveal-modal"
+      className={`glass-setup-dialog qixi-reveal-modal ${className}`}
       open={open || retained}
       onOpenChange={next => { if (!next && open) onOpenChange(false); }}
     >
@@ -234,6 +234,49 @@ function Notice({ notice, actions }) {
   );
 }
 
+function RecordLibrary({ view, actions }) {
+  const records = view.recordLibrary?.records || [];
+  const filtered = records.filter(record =>
+    (view.recordLibraryFilters.game === "all" || record.game === view.recordLibraryFilters.game) &&
+    (view.recordLibraryFilters.status === "all" || record.status === view.recordLibraryFilters.status)
+  );
+  const games = { go: "围棋", gomoku: "五子棋" };
+  const statuses = { playing: "进行中", scoring: "待数子", finished: "已结束" };
+  return <RevealModal id="glass-record-library-dialog" open={view.recordLibraryOpen} trigger={view.recordLibraryTrigger}
+    onOpenChange={actions.closeRecordLibrary} title={<span className="glass-setup-heading">棋谱库</span>}
+    closeButton size="lg" className="qixi-record-library" footer={<>
+      <Button disabled={view.recordLibraryBusy} onClick={actions.openExternalRecord}>打开外部 JSON…</Button>
+      <Button disabled={view.recordLibraryBusy} onClick={actions.refreshRecordLibrary}>刷新</Button>
+    </>}>
+    <div className="record-library-content">
+      <div className="record-library-filters">
+        <label>棋种<select className="glass-control" value={view.recordLibraryFilters.game}
+          onChange={event => actions.changeRecordLibraryFilter("game", event.target.value)}>
+          <option value="all">全部棋种</option><option value="go">围棋</option><option value="gomoku">五子棋</option>
+        </select></label>
+        <label>状态<select className="glass-control" value={view.recordLibraryFilters.status}
+          onChange={event => actions.changeRecordLibraryFilter("status", event.target.value)}>
+          <option value="all">全部状态</option><option value="playing">进行中</option><option value="scoring">待数子</option><option value="finished">已结束</option>
+        </select></label>
+      </div>
+      {view.recordLibraryBusy && <p className="recent-records-message" role="status">正在读取棋谱库…</p>}
+      {!view.recordLibraryBusy && view.recordLibrary?.warning && <p className="recent-records-message" role="status">{view.recordLibrary.warning}</p>}
+      {view.recordLibraryError && <p className="recent-records-message recent-records-error" role="alert">{view.recordLibraryError}</p>}
+      {!view.recordLibraryBusy && records.length === 0 && !view.recordLibraryError && <p className="recent-records-empty">暂无保存的棋谱。</p>}
+      {!view.recordLibraryBusy && records.length > 0 && filtered.length === 0 && <p className="recent-records-empty">没有符合筛选条件的棋谱。</p>}
+      <ul className="record-library-list">{filtered.map(record => {
+        const label = `${games[record.game] || "棋谱"} · ${record.size} 路`;
+        const meta = `${record.moves} 手 · ${statuses[record.status] || record.status} · ${record.opponent || "未知对手"} · ${new Date(record.savedAt).toLocaleString("zh-CN")}`;
+        const canResume = record.availability === "ready" && record.status === "playing";
+        const action = record.status === "scoring" ? "继续数子" : canResume ? "续下" : "打开复盘";
+        return <li className="recent-record-row" key={record.id}><div className="recent-record-details"><strong>{label}</strong><span>{meta}</span>
+          {record.availability !== "ready" && <span className="glass-chip">{record.availability === "legacy" ? "旧版权重" : "原引擎或权重不可用"}</span>}
+        </div><Button disabled={view.recordLibraryBusy} onClick={() => actions.openRecentRecord(record.id)}>{action}</Button></li>;
+      })}</ul>
+    </div>
+  </RevealModal>;
+}
+
 function DeskControls({ view, actions }) {
   const reviewing = view.route === "review";
   return (
@@ -246,7 +289,7 @@ function DeskControls({ view, actions }) {
       )}
       {portal("glass-main-actions",
         <>
-          <Button size="lg" icon={<Icon name="folder" />} onClick={actions.openRecord}>打开棋谱</Button>
+          <Button size="lg" icon={<Icon name="folder" />} onClick={event => actions.openRecordLibrary(event.currentTarget)}>打开棋谱</Button>
           {view.continueRecordId && <Button size="lg" onClick={() => actions.openRecentRecord(view.continueRecordId)}>继续上局</Button>}
           <Button size="lg" variant="filled" icon={<Icon name="plus" />}
             onClick={event => actions.openSetup(event.currentTarget)}>新开一局</Button>
@@ -275,6 +318,7 @@ function DeskControls({ view, actions }) {
         ]]} />
       )}
       <Setup draft={view.draft} trigger={view.setupTrigger} actions={actions} />
+      <RecordLibrary key={view.recordLibraryInstance} view={view} actions={actions} />
       {portal("glass-practice-actions", view.practice && <div className="practice-button-grid">
         <Button variant="filled" disabled={!view.practice.canStep} onClick={actions.practiceStep}>
           {view.practice.line === "reference" ? "下一步" : "看对手应手"}

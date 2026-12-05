@@ -142,3 +142,78 @@ class RecentRecordTests(unittest.TestCase):
         with patch.object(self.web, "select_record_file", return_value=str(renamed)):
             self.web.dispatch("openRecord", {})
         self.assertEqual((self.web.mode, self.web.history()), ("play", [0]))
+
+    def test_full_library_includes_older_and_renamed_records(self):
+        original = self.record_file(1, "go", 19, [0])
+        renamed = original.rename(self.saves / "周末对局.JSON")
+        os.utime(renamed, (1700000000, 1700000000))
+        for suffix in range(2, 9):
+            self.record_file(suffix, "gomoku", 15, [0])
+        result = self.web.dispatch("listRecords", {})["recordLibrary"]
+        self.assertEqual(len(result["records"]), 8)
+        self.assertEqual(len(self.web.snapshot()["recentRecords"]), 6)
+        self.assertNotIn("recordLibrary", self.web.snapshot())
+        self.assertEqual(result["records"][-1], dict(id=original.stem, game="go", size=19,
+                         moves=1, status="playing", opponent=desk.HUMAN,
+                         availability="ready", savedAt=1700000000000))
+        self.assertEqual(result["warning"], "")
+        self.open_recent(original)
+        self.web.dispatch("place", {"point": 1})
+        self.assertEqual(json.loads(renamed.read_text(encoding="utf-8"))["moves"], [0, 1])
+        self.assertFalse(original.exists())
+
+    def test_unchanged_renamed_record_does_not_overwrite_a_newer_canonical_copy(self):
+        original = self.record_file(1, "go", 19, [0])
+        renamed = original.rename(self.saves / "周末对局.json")
+        self.refresh()
+        self.open_recent(original)
+        self.record_file(1, "go", 19, [1])
+        result = self.web.dispatch("listRecords", {})["recordLibrary"]
+        self.assertIn("编号重复", result["warning"])
+        self.open_recent(original)
+        self.assertEqual(self.web.history(), [1])
+        self.assertEqual(json.loads(renamed.read_text(encoding="utf-8"))["moves"], [0])
+        self.assertEqual(json.loads(original.read_text(encoding="utf-8"))["moves"], [1])
+
+    def test_save_protects_renamed_record_edited_outside_the_app(self):
+        original = self.record_file(1, "go", 19, [0])
+        renamed = original.rename(self.saves / "周末对局.json")
+        self.refresh()
+        self.open_recent(original)
+        external = json.loads(renamed.read_text(encoding="utf-8"))
+        external["moves"] = [9]
+        edited = json.dumps(external)
+        renamed.write_text(edited, encoding="utf-8")
+        self.web.record["moves"].append(1)
+        try:
+            with self.assertRaises(OSError):
+                self.web.save()
+            self.assertEqual(renamed.read_text(encoding="utf-8"), edited)
+            self.assertFalse(original.exists())
+        finally:
+            self.web.record["moves"].pop()
+
+    def test_external_picker_reports_cancel_invalid_and_conflicting_record(self):
+        original = self.record_file(1, "go", 9, [0])
+        external_dir = self.saves / "external"
+        external_dir.mkdir()
+        external = external_dir / "外部.json"
+        external.write_text("{}", encoding="utf-8")
+        before = self.web.record
+        with patch.object(self.web, "select_record_file", return_value=""):
+            self.assertEqual(self.web.dispatch("openRecord", {}),
+                             {"recordOpened": False, "recordOpenError": ""})
+        with patch.object(self.web, "select_record_file", return_value=str(external)):
+            result = self.web.dispatch("openRecord", {})
+        self.assertFalse(result["recordOpened"])
+        self.assertTrue(result["recordOpenError"])
+        self.assertIs(self.web.record, before)
+        data = json.loads(original.read_text(encoding="utf-8"))
+        data["moves"] = [4]
+        external.write_text(json.dumps(data), encoding="utf-8")
+        with patch.object(self.web, "select_record_file", return_value=str(external)):
+            self.assertTrue(self.web.dispatch("openRecord", {})["recordOpened"])
+        self.assertNotEqual(self.web.record["id"], original.stem)
+        self.web.dispatch("place", {"point": 5})
+        self.assertEqual(json.loads(original.read_text(encoding="utf-8"))["moves"], [0])
+        self.assertEqual(json.loads(external.read_text(encoding="utf-8"))["moves"], [4])

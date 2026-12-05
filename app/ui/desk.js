@@ -22,6 +22,13 @@ let pending = false;
 let requestVersion = 0;
 let connectionLost = false;
 let recentRowsText;
+let recordLibrary = null;
+let recordLibraryError = "";
+let recordLibraryBusy = false;
+let recordLibraryTrigger;
+let recordLibraryFilters = { game: "all", status: "all" };
+let recordLibraryOpen = false;
+let recordLibraryInstance = 0;
 
 function updateText(element, value) {
   const text = String(value ?? "");
@@ -86,23 +93,73 @@ async function runAction(action, args = {}, origin) {
   }
 }
 
-function focusRecentRecords() {
-  byId("recent-records-title").focus();
+async function runLibraryAction(action, args = {}) {
+  if (!state || pending || !session) return;
+  pending = recordLibraryBusy = true;
+  recordLibraryError = "";
+  requestVersion += 1;
+  render();
+  try {
+    const { recordLibrary: library, recordOpened, recordOpenError, ...snapshot } =
+      await api("/api/action", { action, args });
+    if (library) recordLibrary = library;
+    applyState(snapshot);
+    if (action === "openRecord") {
+      if (recordOpened) showOpenedGame();
+      else recordLibraryError = recordOpenError;
+    } else if (action === "openRecentRecord") {
+      if (snapshot.recentRecordError) {
+        recordLibraryError = snapshot.recentRecordError;
+      } else {
+        showOpenedGame();
+      }
+    }
+  } catch {
+    recordLibraryError = "棋谱操作未完成，请重试。";
+  } finally {
+    pending = recordLibraryBusy = false;
+    render();
+  }
+}
+
+function openRecordLibrary(trigger) {
+  if (!state || pending) return;
+  recordLibraryTrigger = trigger;
+  recordLibraryError = "";
+  recordLibraryOpen = true;
+  // A previous native dialog may still be dispatching its final close event.
+  recordLibraryInstance += 1;
+  runLibraryAction("listRecords");
 }
 
 async function openRecentRecord(id) {
+  if (recordLibraryOpen) return runLibraryAction("openRecentRecord", { id });
   if (await runAction("openRecentRecord", { id })) {
-    if (state.recentRecordError) {
-      focusRecentRecords();
-    } else {
-      window.scrollTo(0, 0);
-      byId("board").focus({ preventScroll: true });
-    }
+    if (state.recentRecordError) byId("recent-records-title").focus();
+    else showOpenedGame();
   }
 }
 
 function currentOpponents(type) {
   return state?.opponents[type] || [];
+}
+
+function closeRecordLibrary(onClose) {
+  const dialog = byId("glass-record-library-dialog");
+  const isOpen = dialog?.open;
+  recordLibraryOpen = false;
+  recordLibraryError = "";
+  if (isOpen) dialog.addEventListener("close", onClose, { once: true });
+  render();
+  if (!isOpen) requestAnimationFrame(onClose);
+}
+
+function showOpenedGame() {
+  reportVisible = false;
+  closeRecordLibrary(() => {
+    window.scrollTo(0, 0);
+    byId("board").focus({ preventScroll: true });
+  });
 }
 
 function openSetup(trigger) {
@@ -167,9 +224,19 @@ const actions = {
   practiceExit: () => runAction("practiceExit"),
   practiceSave: () => runAction("practiceSave"),
   practiceLine: line => runAction("practiceLine", { line }),
-  openRecord: () => runAction("openRecord"),
+  openRecordLibrary,
   openRecentRecord,
   refreshRecentRecords: () => runAction("refreshRecentRecords"),
+  closeRecordLibrary() {
+    const trigger = recordLibraryTrigger;
+    closeRecordLibrary(() => trigger?.focus({ preventScroll: true }));
+  },
+  changeRecordLibraryFilter(key, value) {
+    recordLibraryFilters = { ...recordLibraryFilters, [key]: value };
+    render();
+  },
+  refreshRecordLibrary: () => runLibraryAction("listRecords"),
+  openExternalRecord: () => runLibraryAction("openRecord"),
   importModels: () => runAction("importModels"),
   openSetup,
   closeSetup() {
@@ -303,6 +370,8 @@ function render(origin) {
 
   window.renderQixiGlass({
     route, draft, setupTrigger, notice,
+    recordLibraryOpen, recordLibraryInstance, recordLibraryTrigger, recordLibrary, recordLibraryFilters,
+    recordLibraryError, recordLibraryBusy,
     canPrevious: Boolean(state?.canPrevious),
     canNext: Boolean(state?.canNext),
     canRestart: Boolean(state && !state.ended && state.mode === "review"),
@@ -368,7 +437,7 @@ for (const [id, action] of [["pass", "pass"], ["score", "score"], ["resume", "re
   byId(id).addEventListener("click", () => runAction(action));
 }
 byId("refresh-recent-records").addEventListener("click", actions.refreshRecentRecords);
-byId("jump-to-recent-records").addEventListener("click", focusRecentRecords);
+byId("open-record-library").addEventListener("click", event => openRecordLibrary(event.currentTarget));
 document.querySelector(".brand").addEventListener("click", event => {
   event.preventDefault();
   actions.play(event.currentTarget);

@@ -23,11 +23,13 @@ def read_record(path: Path) -> dict:
     return _read_record(path)[0]
 
 
-def _read_record(path):
+def _read_record(path, *, ignore_unrelated=False):
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except RecursionError as exc:
         raise ValueError("棋谱内容层级过深") from exc
+    if ignore_unrelated and (not isinstance(data, dict) or not {"moves", "game", "rules"}.intersection(data)):
+        return None, None
     if not isinstance(data, dict):
         raise ValueError("棋谱内容必须为对象")
     required = ("id", "game", "rules", "moves", "branches", "dead", "player", "opponent")
@@ -82,8 +84,10 @@ def summarize_record(record: dict, position=None) -> dict:
 
 class RecordLibrary:
     def __init__(self, directory: Path):
-        self.directory = Path(directory)
+        self.directory = Path(directory).absolute()
         self._cache = {}
+        self._published = {}
+        self.duplicate_count = 0
 
     @staticmethod
     def _path_info(path, kind):
@@ -93,11 +97,17 @@ class RecordLibrary:
         return info
 
     @staticmethod
-    def _read_entry(path):
-        record, position = _read_record(path)
-        if record["id"] != path.stem:
-            raise ValueError("文件名与棋谱编号不一致")
-        return record, position
+    def _signature(info):
+        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+
+    def read_local(self, path) -> dict:
+        """读取由本目录直接管理的安全普通 JSON 文件，并校验棋谱内容。"""
+        path = Path(path).absolute()
+        if path.parent != self.directory or path.suffix.lower() != ".json":
+            raise ValueError("棋谱路径无效")
+        self._path_info(self.directory, stat.S_ISDIR)
+        self._path_info(path, stat.S_ISREG)
+        return read_record(path)
 
     def refresh(self) -> tuple[list[dict], int]:
         try:
@@ -105,34 +115,58 @@ class RecordLibrary:
             entries = list(self.directory.iterdir())
         except FileNotFoundError:
             self._cache.clear()
+            self._published.clear()
+            self.duplicate_count = 0
             return [], 0
         except (OSError, ValueError):
             self._cache.clear()
+            self._published.clear()
+            self.duplicate_count = 0
             return [], 1
-        found, failures, cache = [], 0, {}
+        chosen, failures, duplicates, cache = {}, 0, 0, {}
         for path in entries:
-            if path.suffix != ".json" or not is_record_id(path.stem):
+            if path.suffix.lower() != ".json":
                 continue
             try:
                 info = self._path_info(path, stat.S_ISREG)
-                signature = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
-                cached = self._cache.get(path.stem)
+                signature = self._signature(info)
+                cached = self._cache.get(path.name)
                 if cached is None or cached[0] != signature:
-                    record, position = self._read_entry(path)
-                    cached = (signature, summarize_record(record, position))
+                    record, position = _read_record(path, ignore_unrelated=not is_record_id(path.stem))
+                    summary = summarize_record(record, position) if record else None
+                    cached = (signature, summary)
             except (OSError, ValueError):
                 failures += 1
                 continue
-            cache[path.stem] = cached
-            found.append((info.st_mtime_ns, path.stem, cached[1]))
+            cache[path.name] = cached
+            summary = cached[1]
+            if summary is None:
+                continue
+            record_id = summary["id"]
+            priority = (path.name.lower() == f"{record_id}.json", info.st_mtime_ns, path.name)
+            if record_id in chosen:
+                duplicates += 1
+                if priority <= chosen[record_id][0]:
+                    continue
+            chosen[record_id] = (priority, signature, summary)
         self._cache = cache
-        found.sort(key=lambda item: (item[0], item[1]), reverse=True)
-        return [summary for _, _, summary in found], failures
+        self.duplicate_count = duplicates
+        found = sorted(chosen.values(), key=lambda item: item[0][1:], reverse=True)
+        self._published = {summary["id"]: (name, signature) for (_, _, name), signature, summary in found}
+        return [dict(summary, savedAt=mtime // 1_000_000) for (_, mtime, _), _, summary in found], failures
 
-    def read_saved(self, record_id: str) -> dict:
+    def read_saved_entry(self, record_id: str) -> tuple[dict, Path]:
         if not is_record_id(record_id):
             raise ValueError("棋谱编号无效")
-        self._path_info(self.directory, stat.S_ISDIR)
-        path = self.directory / f"{record_id}.json"
-        self._path_info(path, stat.S_ISREG)
-        return self._read_entry(path)[0]
+        name, signature = self._published.get(record_id, (f"{record_id}.json", None))
+        path = self.directory / name
+        info = self._path_info(path, stat.S_ISREG)
+        if signature is not None and self._signature(info) != signature:
+            raise ValueError("已索引棋谱已更改")
+        record = read_record(path)
+        if record["id"] != record_id:
+            raise ValueError("棋谱编号不匹配")
+        return record, path
+
+    def read_saved(self, record_id: str) -> dict:
+        return self.read_saved_entry(record_id)[0]
