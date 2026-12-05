@@ -21,6 +21,8 @@ GitHub 的 `Windows checks` 在针对 `main` 的 PR 和 `main` 更新时运行�
 
 选中关键手后，「从此处重下」进入临时练习，学生提交一手后手动展示应手。试走、实战对照和参考变化共用 `Desk` 的练习状态，从同一个棋谱前缀开始。`coach.practice_reply` 按当前线路求应手，`practice_commentary` 从棋规、盘面变化和原分析生成讲解。切题和退出沿用任务编号丢弃旧结果，只有「保存为分支」会写入练习变化。常规重下仍走原棋谱分支。`tests/test_practice_coach.py` 和 `tests/test_web_review.py` 覆盖应手、线路、终局、取消和存档。
 
+普通重下分支由 `Desk.retry` 和 `Desk.open_saved_branch` 进入，沿用原局的执子、对手和模型版本。`Desk.maybe_ai` 使用当前分支局面求应手，`Desk.append_move` 将双方走法写入当前分支。后台任务编号随切换分支、对照实战和返回原局失效。`tests/test_branch_ai.py` 覆盖手番、双停着、旧结果和分支存档。
+
 旧第 1、30、100 轮实验档的五子棋棋谱打开后进入复盘。选择「回到原局」时，未结束的棋局可确认另存后用对应的新档继续对弈。新棋谱使用独立编号，重新记录 AI 权重哈希，原文件保留。
 
 Edge 首页和 Tk 共用 `Desk.refresh_recent_records` / `open_recent_record`。从最近棋谱打开已结束的棋局会直接进入复盘。围棋双方停着但未确认数子仍可继续计分，即使原陪练权重不可用。「继续上局」选最近可续下或可继续数子的棋局。摘要在启动、成功写入或手动刷新时更新。未改动的棋谱略过写入，保留最近保存顺序。`tests/test_game_library.py` 和 `tests/test_recent_records.py` 覆盖摘要、筛选、复盘、计分、失效文件和保存失败。

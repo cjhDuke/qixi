@@ -30,7 +30,7 @@ POST 请求必须是 `application/json`，正文上限 64 KiB，顶层必须为�
 | --- | --- | --- |
 | `newGame` | `game`、`side`、`opponent` | `game` 为 `go19`、`go9`、`gomoku`、`gomoku15`。`side` 为 `执黑`/`执白`。`opponent` 必须属于该棋种当前可用对手。 |
 | `place` | `point` | 从 0 开始的线性棋盘索引，必须在当前棋盘范围内。 |
-| `lesson`、`branch` | `index` | 分别选择提示/复盘条目或棋谱分支，必须是有效的非负整数索引。 |
+| `lesson`、`branch` | `index` | 分别选择提示/复盘条目或棋谱分支，必须是有效的非负整数索引。选择分支后，如果轮到 AI，则调度分支应手。 |
 | `openRecord`、`importModels` | 无 | 打开棋谱选择器或导入模型。可能等待用户处理对话框。 |
 | `refreshRecentRecords` | 无 | 扫描应用棋谱目录，刷新最近棋谱和继续上局候选。 |
 | `openRecentRecord` | `id` | 以棋谱编号打开应用目录中的 `{id}.json`。待数子的围棋回到数子界面，可续下的棋局回到末手，其余棋局打开复盘。 |
@@ -43,6 +43,8 @@ POST 请求必须是 `application/json`，正文上限 64 KiB，顶层必须为�
 `recentRecords` 含最近保存的至多六份棋谱，按文件修改时间降序排列。每项含 `id`、`game`（`go` 或 `gomoku`）、`size`、`moves`（原局手数，计入停着，跳过恢复对弈标记）、`status`（`playing`、`scoring` 或 `finished`）和 `availability`（`ready`、`legacy` 或 `missing`）。`continueRecordId` 为最近一份可恢复棋谱的编号，候选可在六条以外，无候选时为 `null`。`recentRecordsWarning` 提示目录中无法读取的棋谱，`recentRecordError` 说明单次打开失败，均以空字符串表示无提示。棋谱删除、读入校验失败或切换前无法保存当前对局时，动作返回带反馈的当前快照。
 
 选中关键手后，`restart` 进入 `practice` 模式并保留 `selectedLesson`。其他可重下的普通回放位置仍会建立自由重下分支。练习中的 `practice` 含 `line`、`awaitingMove`、`canStep`、`canCompare`、`canSave`，其他模式下为 `null`。学生的 `place` 或 `pass` 只提交一手。`practiceStep` 可异步计算学生走法的一个应手，也可推进已分析的参考变化一手。`compare` 在练习中切到实战首手，推进时优先显示棋谱记载的应手，缺少记载时显示根据该局面分析的可能应手。`practiceSave` 将学生首手和已展示的试走应手写入原格式的重下分支，同一次作答只保存一次。
+
+普通 `branch` 模式沿用原棋谱的执子和对手。AI 根据原局前缀与分支着手自动应一手，双方走法写入当前分支。轮到 AI 时玩家无法落子或停着。切换分支、对照实战或返回原局会使待处理的分支应手失效。引擎不可用或权重版本不符时，在 `status` 中给出提示。
 
 ## 错误与同步语义
 

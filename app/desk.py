@@ -678,6 +678,8 @@ class Desk:
     def can_pass(self):
         if self.state.game != "go" or self.state.ended or self.mode == "review":
             return False
+        if self.ai_turn():
+            return False
         return self.mode != "practice" or self.practice.move is None
 
     def update_board(self):
@@ -706,6 +708,8 @@ class Desk:
         self.present_branch()
         if s.result is not None:
             self.status.set("和棋" if s.result == 0 else COLORS[s.result] + "方连五获胜")
+        elif self.mode == "branch" and s.game == "go" and s.passes == 2:
+            self.status.set("双方停着，分支对局结束。")
         elif scoring or self.at_final_score():
             self.show_score()
         else:
@@ -839,8 +843,9 @@ class Desk:
             self.update_board()
             self.save()
             return
-        if self.mode == "play" and self.record["opponent"] != HUMAN and s.turn != self.record["player"]:
-            self.status.set("当前轮到 AI。如权重尚未就绪，可选择本地双人。")
+        if self.ai_turn():
+            if self.mode == "play" and not self.active:
+                self.status.set("当前轮到 AI。如权重尚未就绪，可选择本地双人。")
             return
         self.append_move(point)
 
@@ -852,13 +857,23 @@ class Desk:
             return
         self.cancel()
         if self.mode == "branch":
-            self.record["branches"][self.branch]["moves"].append(point)
+            branch = self.record["branches"][self.branch]
+            branch["moves"].append(point)
+            try:
+                self.save()
+            except OSError:
+                branch["moves"].pop()
+                self.update_board()
+                self.status.set("分支未能保存，重新选择分支后可重试。" if self.ai_turn()
+                                else "分支未能保存，请重试。")
+                return
         else:
             self.record["moves"].append(point)
             self.cursor += 1
         self.stage, self.card = 0, None
         self.notes.set("")
-        self.save()
+        if self.mode != "branch":
+            self.save()
         self.update_board()
         self.maybe_ai()
 
@@ -884,9 +899,15 @@ class Desk:
 
     def maybe_ai(self):
         record, s = self.record, self.state
-        if self.mode != "play" or self.active or s.ended or record["opponent"] == HUMAN or s.turn == record["player"]:
+        if not self.ai_turn() or self.active:
             return
+        if self.mode == "branch":
+            availability = self.record_availability(record, self.saved_model_version(record["game"], record["opponent"]))
+            if availability != "ready":
+                self.status.set("原陪练引擎或权重不可用，或权重版本不匹配。")
+                return
         moves = self.history()
+        mode, branch = self.mode, self.branch
         def think():
             if s.game == "go":
                 r = self.engines.go.analyze(moves, 48, size=s.size)
@@ -898,13 +919,23 @@ class Desk:
                 version = meta["sha256"]
             return best(searches(net, [s], 64)[0]), version
         def done(pair):
+            if (self.record is not record or self.mode != mode or self.branch != branch
+                    or self.history() != moves):
+                return
             move, version = pair
             if record["model"] and record["model"] != version:
-                self.status.set("当前模型版本与保存的对局不同，请新开一局。")
+                self.status.set("原陪练权重版本不匹配。" if mode == "branch"
+                                else "当前模型版本与保存的对局不同，请新开一局。")
                 return
-            record["model"] = version
+            if mode == "play":
+                record["model"] = version
             self.append_move(move)
         self.submit(think, done, "AI 思考中…")
+
+    def ai_turn(self):
+        return (self.mode in ("play", "branch") and not self.state.ended
+                and self.record["opponent"] != HUMAN
+                and self.state.turn != self.record["player"])
 
     def original(self):
         record = self.record
@@ -953,14 +984,15 @@ class Desk:
         if self.mode == "review" and self.lesson_index is not None and self.cursor == self.card.ply:
             self.practice_reset()
             return
-        self.cancel()
-        self.record["branches"].append({"ply":self.cursor, "moves":[]})
-        self.branch = len(self.record["branches"])-1
-        self.mode, self.card, self.stage = "branch", None, 0
-        self.lesson_index = None
-        self.notes.set("可替双方试走，原局会保留。")
-        self.save()
-        self.update_board()
+        branches = self.record["branches"]
+        branches.append({"ply": self.cursor, "moves": []})
+        try:
+            self.save()
+        except OSError:
+            branches.pop()
+            self.status.set("未能保存新分支，请重试。")
+            return
+        self.open_saved_branch(len(branches) - 1)
 
     def open_branch(self):
         index = self.branch_box.current()
@@ -974,6 +1006,7 @@ class Desk:
         self.card, self.stage = None, 0
         self.notes.set("")
         self.update_board()
+        self.maybe_ai()
 
     def compare(self):
         if self.mode == "practice":
@@ -982,6 +1015,7 @@ class Desk:
         if self.mode != "branch":
             self.status.set("先选择一个重下分支，即可对照原局相同手数的局面。")
             return
+        self.cancel()
         branch = self.record["branches"][self.branch]
         self.cursor = min(len(self.record["moves"]), branch["ply"] + max(1, len(branch["moves"])))
         self.mode, self.card, self.stage = "review", None, 0

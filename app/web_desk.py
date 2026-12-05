@@ -81,6 +81,8 @@ class WebDesk(Desk):
         s = self.state
         if s.result is not None:
             self.status.set("和棋" if s.result == 0 else ("黑" if s.result == 1 else "白") + "方连五获胜")
+        elif self.mode == "branch" and s.game == "go" and s.passes == 2:
+            self.status.set("双方停着，分支对局结束。")
         elif (s.game == "go" and s.passes == 2 and self.mode == "play") or self.at_final_score():
             self.show_score()
         else:
