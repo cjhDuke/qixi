@@ -7,6 +7,9 @@
   --lg-glass-dispersion: .65;
   --lg-rim-shine: .76;
   --lg-corner-shape: squircle;
+  --qixi-confirmation-fill:rgb(255 253 248 / .73);
+  --qixi-confirmation-shadow:0 0 0 1px var(--qixi-glass-edge), 0 14px 48px rgb(64 48 30 / .17);
+  --qixi-panel-shadow:inset 0 1px 0 rgb(255 255 255 / .75), 0 0 0 1px var(--qixi-glass-edge), 0 8px 26px rgb(64 48 30 / .085);
 }
 
 body { isolation:isolate; background:#f8f7f3; }
@@ -32,7 +35,7 @@ body { isolation:isolate; background:#f8f7f3; }
   box-shadow:inset 0 1px 0 #fff, inset 0 0 0 1px #705f4d14, 0 2px 5px #54463408;
 }
 
-/* Permanent surfaces use a painted glass rim. Only a modal over live content needs blur. */
+/* Use painted glass on controls and blur on the shared dialog surfaces. */
 body.liquid-controls .lg-glass {
   backdrop-filter:none;
   -webkit-backdrop-filter:none;
@@ -55,7 +58,6 @@ body.liquid-controls dialog[open] .lg-dialog-card.lg-glass {
 .tablist {
   display:flex; justify-content:center; padding:13px var(--rail-inset) 0; border-bottom:0;
 }
-#glass-review-actions > * { width:100%; }
 
 .tablist button { min-width:0; }
 .side-rail .panel-content { padding-top:13px; }
@@ -65,11 +67,14 @@ body.liquid-controls dialog[open] .lg-dialog-card.lg-glass {
   border-radius:0 0 23px 23px;
 }
 .review-group { border-top-color:#7b4f392d; }
-.review-head .button { color:#5f483b; }
 .review-nav > div > button { width:100%; }
 #glass-review-actions { display:block; margin-bottom:5px; }
-#glass-review-actions [role="group"] { width:100%; }
-#glass-review-actions button { flex:1; padding-inline:5px; }
+#glass-review-actions > .qixi-review-actions {
+  display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:5px;
+}
+#glass-review-actions button { min-width:0; padding-inline:5px; white-space:nowrap; }
 .branches { color:#5e483a; }
 .report-view { background:transparent; }
 .report-view .report-panel-table { position:relative; background:transparent; border-color:transparent; }
@@ -316,7 +321,6 @@ body.liquid-controls dialog[open] .lg-dialog-card.lg-glass {
   padding-block:5px;
   list-style-position:inside;
 }
-.liquid-controls .board-tools .glass-control { min-height:28px; }
 
 @media (max-width:480px) {
   .board-footer { gap:6px 10px; }
@@ -408,17 +412,111 @@ body.liquid-controls dialog[open] .lg-dialog-card.lg-glass {
 }
 
 
+.qixi-dialog-scope:is(.top-inner,.side-rail,.board-footer,.recent-records),
+.qixi-dialog-scope > :is(.header-glass-host,.sidebar-glass-host,.glass-layer-host),
+.side-rail.qixi-dialog-scope :is(#coach-content,#key-moves,.practice-panel,.game-summary),
+.side-rail.qixi-dialog-scope :is(#coach-content,#key-moves,.practice-panel,.game-summary) > .glass-layer-host {
+  background:transparent;
+  box-shadow:none;
+}
+
+.qixi-dialog-scope:is(.board-footer,.recent-records),
+.side-rail.qixi-dialog-scope :is(#coach-content,#key-moves,.practice-panel) {
+  border-color:transparent;
+}
+
+.recent-records.qixi-dialog-scope { position:relative; isolation:isolate; }
+.recent-records.qixi-dialog-scope > :not(.glass-layer-host) { position:relative; }
+
+/* These four empty, aria-hidden hosts are static painted surfaces. */
+body.liquid-controls :is(#glass-header-surface,#glass-sidebar-surface,#glass-recent-surface) {
+  background:rgb(255 253 248 / .42);
+  border-radius:inherit;
+  corner-shape:var(--lg-corner-shape,round);
+  box-shadow:var(--qixi-panel-shadow);
+}
+
+body.liquid-controls #glass-board-footer-surface {
+  background:var(--qixi-confirmation-fill);
+  border-radius:inherit;
+  corner-shape:var(--lg-corner-shape,round);
+  box-shadow:var(--qixi-confirmation-shadow);
+}
+
+body.liquid-controls dialog[open]:not(.qixi-reveal-modal) .lg-dialog-card.lg-glass {
+  --lg-glass:var(--qixi-confirmation-fill);
+  --lg-blur:11px;
+  --lg-glass-bend:.72;
+  --lg-rim-shine:.52;
+  box-shadow:var(--qixi-confirmation-shadow);
+  backdrop-filter:blur(var(--lg-blur)) var(--lg-filter, var(--lg-finish));
+  -webkit-backdrop-filter:blur(var(--lg-blur)) var(--lg-filter, var(--lg-finish));
+}
+
+.liquid-controls .qixi-dialog-scope {
+  --qixi-dialog-action-edge:inset 0 1px 0 rgb(255 255 255 / .62), 0 1px 3px rgb(44 34 27 / .09);
+}
+
+.liquid-controls .qixi-dialog-scope :is(.lg-button.lg-glass:not([data-variant="filled"],[data-destructive]),.lg-segmented-thumb .lg-glass) {
+  --lg-glass:var(--lg-dialog-action);
+  --lg-glass-active:var(--lg-dialog-action-active);
+}
+
+.liquid-controls .qixi-dialog-scope :is(.lg-button.lg-glass,.lesson,summary.glass-control) {
+  --qixi-control-edge:var(--qixi-dialog-action-edge);
+}
+
+.liquid-controls .qixi-dialog-scope :is(.lesson,summary.glass-control,.glass-chip) {
+  background:var(--lg-dialog-action);
+  border-color:transparent;
+  box-shadow:var(--qixi-dialog-action-edge);
+}
+
+.liquid-controls .qixi-dialog-scope :is(.lesson,summary.glass-control):is(:hover,:active) {
+  background:var(--lg-dialog-action-active);
+}
+
+.liquid-controls .qixi-dialog-scope :is(.lesson,.branch-row)[aria-pressed="true"] {
+  color:var(--lg-fill);
+  background:color-mix(in srgb, var(--lg-fill) 13%, transparent);
+}
+
+.liquid-controls .qixi-dialog-scope .lesson[aria-pressed="true"] span { color:inherit; }
+
+.liquid-controls .qixi-dialog-scope :is(.qixi-rounded-action,.qixi-compact-action).lg-button {
+  border:0;
+  background-color:var(--lg-glass);
+  color:var(--lg-foreground);
+}
+
+.liquid-controls .qixi-dialog-scope :is(.qixi-rounded-action,.qixi-compact-action).lg-button:is(:hover,:active,[data-pressed]):not(:disabled) {
+  background-color:var(--lg-glass-active);
+}
+
+.liquid-controls .qixi-dialog-scope .qixi-rounded-action.lg-button {
+  flex:none;
+  min-height:38px;
+  padding-inline:14px;
+  border-radius:14px;
+  font-size:15px;
+}
+
+.liquid-controls .qixi-dialog-scope .qixi-compact-action.lg-button {
+  min-height:28px;
+  padding-inline:11px;
+  border-radius:12px;
+  font-size:13px;
+}
+
+#key-moves .review-head + .lessons:not(:empty) { margin-top:8px; }
+
 /* Production-only content and the standalone component example. */
 #coach-message { white-space:pre-line; overflow-wrap:anywhere; }
 .board-canvas:focus-visible { outline:2px solid var(--action); outline-offset:3px; }
 .board-footer .turn { overflow-wrap:anywhere; }
 #branch-list { display:grid; gap:4px; margin-top:5px; }
 #branch-list:empty { display:none; }
-.liquid-controls .branch-row { min-height:32px; text-align:left; padding:3px 8px; }
-.liquid-controls .branch-row[aria-pressed="true"] {
-  background:rgb(183 126 102 / .23);
-  color:#683929;
-}
+.liquid-controls .branch-row { min-width:0; min-height:32px; justify-content:flex-start; text-align:left; padding:3px 8px; }
 .component-template { padding-block:36px; }
 .component-template h1 { font:300 36px/1.2 var(--serif); margin-bottom:22px; }
 .template-panel {
@@ -466,7 +564,9 @@ body.liquid-controls dialog[open] .lg-dialog-card.lg-glass {
   inset: 0;
   pointer-events: none;
 }
-.qixi-reveal-sheet { z-index: 2; filter: drop-shadow(0 5px 9px rgb(44 34 27 / .17)); }
+/* These layers only exist during the reveal. The live card supplies the settled shadow. */
+.qixi-reveal-sheet { z-index: 2; will-change: opacity; }
+.qixi-reveal-surface { will-change: clip-path; }
 .qixi-reveal-modal .lg-modal-card.qixi-reveal-copy {
   position: absolute;
   inset: 0 auto auto 0;
@@ -475,4 +575,5 @@ body.liquid-controls dialog[open] .lg-dialog-card.lg-glass {
   box-shadow: none;
   backdrop-filter: none;
   transform-origin: top left;
+  will-change: transform, opacity;
 }

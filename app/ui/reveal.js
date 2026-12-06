@@ -149,7 +149,8 @@ export function animateReveal(target, origin, {
       if (clip === "0%") target.style.clipPath = "none";
     };
   } else {
-    for (const property of ["transform", "transform-origin", "opacity"]) remember(target, property);
+    for (const property of ["transform", "transform-origin", "opacity", "will-change"]) remember(target, property);
+    target.style.willChange = "transform, opacity";
     render = stretchPanel(target, origin, bounds, kind);
   }
 

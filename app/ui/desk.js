@@ -21,7 +21,6 @@ let reportVisible = false;
 let pending = false;
 let requestVersion = 0;
 let connectionLost = false;
-let recentRowsText;
 let recordLibrary = null;
 let recordLibraryError = "";
 let recordLibraryBusy = false;
@@ -149,14 +148,17 @@ function currentOpponents(type) {
   return state?.opponents[type] || [];
 }
 
+function afterDialogClose(id, callback) {
+  const dialog = byId(id);
+  if (dialog?.open) dialog.addEventListener("close", callback, { once: true });
+  else requestAnimationFrame(callback);
+}
+
 function closeRecordLibrary(onClose) {
-  const dialog = byId("glass-record-library-dialog");
-  const isOpen = dialog?.open;
   recordLibraryOpen = false;
   recordLibraryError = "";
-  if (isOpen) dialog.addEventListener("close", onClose, { once: true });
+  afterDialogClose("glass-record-library-dialog", onClose);
   render();
-  if (!isOpen) requestAnimationFrame(onClose);
 }
 
 function showOpenedGame() {
@@ -240,7 +242,13 @@ const actions = {
     branchDeleteTarget = { index, revision: state.branchRevision, ply: branch.ply };
     render();
   },
-  closeDeleteBranch() { branchDeleteTarget = null; branchDeleteError = ""; render(); requestAnimationFrame(() => byId("branch-list")?.closest("details")?.querySelector("summary")?.focus()); },
+  closeDeleteBranch() {
+    if (!branchDeleteTarget) return;
+    branchDeleteTarget = null;
+    branchDeleteError = "";
+    afterDialogClose("glass-branch-delete-dialog", () => byId("branch-list").closest("details").querySelector("summary").focus());
+    render();
+  },
   async deleteBranch() {
     if (!branchDeleteTarget || pending) return;
     const target = branchDeleteTarget;
@@ -252,15 +260,16 @@ const actions = {
       const { branchDeleteError: deleteError, ...snapshot } = await api("/api/action", { action: "deleteBranch", args: { index: target.index, revision: target.revision } });
       branchDeleteError = deleteError || "";
       applyState(snapshot);
-      if (!branchDeleteError) {
-        branchDeleteTarget = null;
-        requestAnimationFrame(() => byId("branch-list")?.closest("details")?.querySelector("summary")?.focus());
-      }
+      if (!branchDeleteError) actions.closeDeleteBranch();
     } catch {
       branchDeleteError = "分支删除未完成，请检查后端连接并重试。";
     } finally { pending = false; render(); }
   },
   refreshRecentRecords: () => runAction("refreshRecentRecords"),
+  analyze: () => runAction("analyze"),
+  score: () => runAction("score"),
+  resume: () => runAction("resume"),
+  branch: index => runAction("branch", { index }),
   closeRecordLibrary() {
     const trigger = recordLibraryTrigger;
     closeRecordLibrary(() => trigger?.focus({ preventScroll: true }));
@@ -289,9 +298,7 @@ const actions = {
 };
 
 const lessonList = byId("lessons");
-const branchList = byId("branch-list");
 let lessonSignature;
-let branchSignature;
 
 function renderLessons() {
   const signature = JSON.stringify(state.lessons);
@@ -320,36 +327,6 @@ function renderLessons() {
   for (const row of lessonList.children) {
     row.setAttribute("aria-pressed", String(Number(row.dataset.index) === state.selectedLesson));
   }
-}
-
-function renderBranches() {
-  const signature = JSON.stringify(state.branches);
-  if (signature !== branchSignature) {
-    branchSignature = signature;
-    branchList.replaceChildren(...state.branches.map(({ index, ply }) => {
-      const row = document.createElement("button");
-      const wrapper = document.createElement("div");
-      wrapper.className = "branch-row-wrap";
-      row.type = "button";
-      row.className = "glass-control branch-row";
-      row.dataset.index = index;
-      row.textContent = "分支 " + (index + 1) + " · 第 " + ply + " 手";
-      row.addEventListener("click", () => runAction("branch", { index }));
-      const remove = document.createElement("button");
-      remove.type = "button";
-      remove.className = "glass-control branch-delete-button";
-      remove.textContent = "删除";
-      remove.setAttribute("aria-label", `删除分支 ${index + 1}，第 ${ply} 手`);
-      remove.addEventListener("click", () => actions.confirmDeleteBranch(index));
-      wrapper.append(row, remove);
-      return wrapper;
-    }));
-  }
-  for (const wrapper of branchList.children) {
-    const row = wrapper.querySelector(".branch-row");
-    row.setAttribute("aria-pressed", String(Number(row.dataset.index) === state.activeBranch));
-  }
-  byId("branch-empty").hidden = state.branches.length !== 0;
 }
 
 function render(origin) {
@@ -387,9 +364,6 @@ function render(origin) {
     byId("move-separator").hidden = !state.lastLabel;
     updateText(byId("last-move"), state.lastLabel ? "末手 " + state.lastLabel : "");
     byId("board-tools").hidden = mode === "practice" || (!state.canPass && !state.canScore && !state.canResume);
-    for (const [id, enabled] of [["pass", state.canPass], ["score", state.canScore], ["resume", state.canResume]]) {
-      byId(id).hidden = !enabled;
-    }
     updateText(byId("review-step"), state.moves + " / " + state.total);
     byId("review-nav").hidden = mode === "practice";
     byId("practice-panel").hidden = !practice;
@@ -400,15 +374,14 @@ function render(origin) {
       updateText(byId("practice-line"), "当前线路 · " + lineNames[practice.line]);
       updateText(byId("practice-instruction"), state.busy ? "正在分析应手…" : state.notes);
     }
-    byId("analyze").disabled = !state.canAnalyze;
     updateText(byId("coach-message"), state.notes || "落子前可向教练获取提示。");
     updateText(byId("summary-game"), gameLabels[state.game]);
     updateText(byId("summary-opponent"), state.opponent);
     updateText(byId("summary-side"), state.side);
     byId("side-stone").classList.toggle("light", state.side === "执白");
     renderLessons();
-    renderBranches();
-    renderRecentRecords();
+    byId("branch-empty").hidden = state.branches.length !== 0;
+    renderRecentRecordMessages();
     boardView.render(state);
   }
 
@@ -422,6 +395,12 @@ function render(origin) {
     canCompare: mode === "branch",
     practice,
     canPass: Boolean(state?.canPass),
+    canScore: Boolean(state?.canScore),
+    canResume: Boolean(state?.canResume),
+    canAnalyze: Boolean(state?.canAnalyze),
+    branches: state?.branches || [],
+    activeBranch: state?.activeBranch,
+    recentRecords: state?.recentRecords || [],
     reviewActionsHidden: mode === "practice",
     hintLabel: state?.hintLabel || "获取提示",
     hintDisabled: !state || state.hintDisabled || mode === "practice",
@@ -432,41 +411,8 @@ function render(origin) {
   }
 }
 
-function renderRecentRecords() {
-  const records = state.recentRecords || [];
-  const nextRowsText = JSON.stringify(records);
-  if (recentRowsText !== nextRowsText) {
-    recentRowsText = nextRowsText;
-    const games = { go: "围棋", gomoku: "五子棋" };
-    const statuses = { playing: "进行中", scoring: "待数子", finished: "已结束" };
-    byId("recent-record-list").replaceChildren(...records.map(record => {
-      const row = document.createElement("li");
-      row.className = "recent-record-row";
-      const details = document.createElement("div");
-      details.className = "recent-record-details";
-      const title = document.createElement("strong");
-      title.textContent = record.title || `${games[record.game]} · ${record.size} 路`;
-      const meta = document.createElement("span");
-      meta.textContent = `${record.title ? `${games[record.game]} · ${record.size} 路 · ` : ""}${record.moves} 手 · ${statuses[record.status]}`;
-      details.append(title, meta);
-      if (record.availability !== "ready") {
-        const availability = document.createElement("span");
-        availability.className = "glass-chip recent-record-availability";
-        availability.textContent = record.availability === "legacy" ? "旧版权重" : "原引擎或权重不可用";
-        details.append(availability);
-      }
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "button compact glass-control";
-      const canResume = record.availability === "ready" && record.status === "playing";
-      button.textContent = record.status === "scoring" ? "继续数子" : (canResume ? "续下" : "打开复盘");
-      button.setAttribute("aria-label", `${button.textContent} · ${title.textContent} · ${meta.textContent}`);
-      button.addEventListener("click", () => openRecentRecord(record.id));
-      row.append(details, button);
-      return row;
-    }));
-  }
-  byId("recent-records-empty").hidden = records.length !== 0;
+function renderRecentRecordMessages() {
+  byId("recent-records-empty").hidden = Boolean(state.recentRecords?.length);
   updateText(byId("recent-records-warning"), state.recentRecordsWarning || "");
   byId("recent-records-warning").hidden = !state.recentRecordsWarning;
   updateText(byId("recent-record-error"), state.recentRecordError || "");
@@ -477,11 +423,6 @@ function haveOriginalMoves() {
   return state.total > 0;
 }
 
-for (const [id, action] of [["pass", "pass"], ["score", "score"], ["resume", "resume"], ["analyze", "analyze"]]) {
-  byId(id).addEventListener("click", () => runAction(action));
-}
-byId("refresh-recent-records").addEventListener("click", actions.refreshRecentRecords);
-byId("open-record-library").addEventListener("click", event => openRecordLibrary(event.currentTarget));
 document.querySelector(".brand").addEventListener("click", event => {
   event.preventDefault();
   actions.play(event.currentTarget);
