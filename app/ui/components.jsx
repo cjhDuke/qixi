@@ -1,9 +1,13 @@
 import React, { useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { createPortal } from "react-dom";
-import { Button, Combobox, Dialog, Input, Menu, Modal, SegmentedControl, Toolbar } from "glisse";
+import { Button, Combobox, Dialog, Input, Menu, Modal, SegmentedControl } from "glisse";
 import { animateReveal } from "./reveal.js";
 
+const navItems = [
+  { value: "play", label: "对局室" },
+  { value: "report", label: "训练报告" },
+];
 const tools = [
   { value: "play", label: "教练提示" },
   { value: "review", label: "棋谱复盘" },
@@ -29,6 +33,20 @@ function portal(id, children) {
 
 function portalButton(id, index) {
   return document.getElementById(id)?.querySelectorAll("button")[index];
+}
+
+function moveReviewActionFocus(event) {
+  if (event.defaultPrevented || !event.target.matches("button")) return;
+  const buttons = [...event.currentTarget.querySelectorAll("button:not(:disabled)")];
+  const forward = getComputedStyle(event.currentTarget).direction === "rtl" ? "ArrowLeft" : "ArrowRight";
+  const backward = forward === "ArrowRight" ? "ArrowLeft" : "ArrowRight";
+  const index = buttons.indexOf(event.target);
+  const positions = { [forward]: index + 1, [backward]: index - 1, Home: 0, End: buttons.length - 1 };
+  const next = buttons[positions[event.key]];
+  if (next) {
+    event.preventDefault();
+    next.focus();
+  }
 }
 
 function revealDetails(event) {
@@ -333,7 +351,6 @@ function RecordLibrary({ view, actions }) {
         </div><div className="record-library-row-actions"><Button disabled={view.recordLibraryBusy} onClick={() => actions.openRecentRecord(record.id)}>{action}</Button>
           <RecordActions label={`棋谱“${label}”的更多操作`} busy={view.recordLibraryBusy} items={[
             { label: "重命名", onSelect: () => openManage("rename", record) },
-            "separator",
             { label: "删除对局", destructive: true, onSelect: () => openManage("delete", record) },
           ]} />
         </div></li>;
@@ -361,7 +378,7 @@ function RecordLibrary({ view, actions }) {
 
 function BranchDeletePrompt({ view, actions }) {
   const target = view.branchDeleteTarget;
-  return <Dialog open={Boolean(target)} onOpenChange={open => { if (!open && !view.pending) actions.closeDeleteBranch(); }}
+  return <Dialog id="glass-branch-delete-dialog" open={Boolean(target)} onOpenChange={open => { if (!open && !view.pending) actions.closeDeleteBranch(); }}
     title={`删除分支 ${target ? target.index + 1 : ""}？`}
     description={target ? `将删除分支 ${target.index + 1}，起点为第 ${target.ply} 手。此操作无法撤销。` : ""}
     actions={<><Button disabled={view.pending} onClick={actions.closeDeleteBranch}>取消</Button>
@@ -370,15 +387,35 @@ function BranchDeletePrompt({ view, actions }) {
   </Dialog>;
 }
 
+function RecentRecord({ record, onOpen }) {
+  const game = `${recordGames[record.game]} · ${record.size} 路`;
+  const title = record.title || game;
+  const meta = `${record.title ? `${game} · ` : ""}${record.moves} 手 · ${recordStatuses[record.status]}`;
+  const canResume = record.availability === "ready" && record.status === "playing";
+  const action = record.status === "scoring" ? "继续数子" : canResume ? "续下" : "打开复盘";
+  return (
+    <li className="recent-record-row">
+      <div className="recent-record-details">
+        <strong>{title}</strong><span>{meta}</span>
+        {record.availability !== "ready" && <span className="glass-chip recent-record-availability">
+          {record.availability === "legacy" ? "旧版权重" : "原引擎或权重不可用"}
+        </span>}
+      </div>
+      <Button size="md" className="qixi-rounded-action" aria-label={`${action} · ${title} · ${meta}`}
+        onClick={() => onOpen(record.id)}>{action}</Button>
+    </li>
+  );
+}
+
 function DeskControls({ view, actions }) {
   const reviewing = view.route === "review";
   return (
     <>
       {portal("glass-nav",
-        <Toolbar aria-label="主导航" items={[[
-          { label: "对局室", pressed: view.route !== "report", onSelect: () => actions.play(portalButton("glass-nav", 0)) },
-          { label: "训练报告", pressed: view.route === "report", onSelect: () => actions.report(portalButton("glass-nav", 1)) },
-        ]]} />
+        <SegmentedControl aria-label="主导航" size="lg" items={navItems} value={view.route === "report" ? "report" : "play"}
+          onValueChange={value => value === "report"
+            ? actions.report(portalButton("glass-nav", 1))
+            : actions.play(portalButton("glass-nav", 0))} />
       )}
       {portal("glass-main-actions",
         <>
@@ -403,12 +440,40 @@ function DeskControls({ view, actions }) {
       {portal("glass-hint",
         <Button size="md" disabled={view.hintDisabled} onClick={actions.hint}>{view.hintLabel}</Button>
       )}
+      {portal("glass-analyze",
+        <Button id="analyze" size="sm" className="qixi-compact-action" disabled={!view.canAnalyze}
+          onClick={actions.analyze}>分析关键手</Button>
+      )}
       {portal("glass-review-actions", view.reviewActionsHidden ? null :
-        <Toolbar aria-label="复盘操作" items={[[
-          { label: "从此处重下", disabled:!view.canRestart, onSelect: actions.restart },
-          { label: "对照实战", disabled:!view.canCompare, onSelect: actions.compare },
-          { label: "回到原局", onSelect: () => actions.play(portalButton("glass-review-actions", 2)) },
-        ]]} />
+        <div className="qixi-review-actions" role="toolbar" aria-label="复盘操作" onKeyDown={moveReviewActionFocus}>
+          <Button size="md" disabled={!view.canRestart} onClick={actions.restart}>从此处重下</Button>
+          <Button size="md" disabled={!view.canCompare} onClick={actions.compare}>对照实战</Button>
+          <Button size="md" onClick={event => actions.play(event.currentTarget)}>回到原局</Button>
+        </div>
+      )}
+      {portal("branch-list", view.branches.map(({ index, ply }) => (
+        <div className="branch-row-wrap" key={index}>
+          <Button size="md" className="branch-row" data-index={index} aria-pressed={view.activeBranch === index}
+            onClick={() => actions.branch(index)}>分支 {index + 1} · 第 {ply} 手</Button>
+          <Button size="md" className="branch-delete-button" aria-label={`删除分支 ${index + 1}，第 ${ply} 手`}
+            onClick={() => actions.confirmDeleteBranch(index)}>删除</Button>
+        </div>
+      )))}
+      {portal("board-tools", !view.practice && <>
+        {view.canPass && <Button id="pass" size="md" className="qixi-rounded-action" onClick={actions.pass}>停着</Button>}
+        {view.canResume && <Button id="resume" size="md" className="qixi-rounded-action" onClick={actions.resume}>恢复对弈</Button>}
+        {view.canScore && <Button id="score" size="md" className="qixi-rounded-action" onClick={actions.score}>确认数子</Button>}
+      </>)}
+      {portal("glass-refresh-recent-records",
+        <Button id="refresh-recent-records" size="md" className="qixi-rounded-action" aria-label="刷新最近棋谱"
+          onClick={actions.refreshRecentRecords}>刷新</Button>
+      )}
+      {portal("recent-record-list", view.recentRecords.map(record =>
+        <RecentRecord key={record.id} record={record} onOpen={actions.openRecentRecord} />
+      ))}
+      {portal("glass-open-record-library",
+        <Button id="open-record-library" size="md" className="qixi-rounded-action" aria-haspopup="dialog"
+          onClick={event => actions.openRecordLibrary(event.currentTarget)}>查看全部棋谱</Button>
       )}
       <Setup draft={view.draft} trigger={view.setupTrigger} actions={actions} />
       <RecordLibrary key={view.recordLibraryInstance} view={view} actions={actions} />

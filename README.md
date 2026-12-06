@@ -11,7 +11,7 @@
 | 提示与复盘 | 获取逐步提示。选中关键手后，从「从此处重下」进入练习，先自己下一手，再查看对手应手、实战讲解和参考变化。 |
 | 棋谱与训练报告 | 在应用内棋谱库中筛选、打开、重命名和删除棋谱，管理复盘分支；首页可继续上局或打开最近棋谱，也可识别手动放入 `app/games/` 的 JSON。 |
 
-Windows 桌面版是当前维护目标。现有界面截图见[组件文档](docs/ui-components.md)，已实现范围和后续任务见[路线图](docs/roadmap.md)。
+Windows 桌面版是当前维护目标。v0.5.1 优化了页面切换、弹窗动效与复盘控件。参见[界面组件](docs/ui-components.md)和[路线图](docs/roadmap.md)。
 
 围棋和五子棋均支持关键手练习。点击「保存为分支」可在棋谱里保留自己的走法。详见 [v0.3.0 发布说明](docs/releases/v0.3.0.md)。
 
@@ -19,7 +19,7 @@ Windows 桌面版是当前维护目标。现有界面截图见[组件文档](doc
 
 使用 Windows 10 或 11 的 x64 电脑。取得项目的 Windows 离线 ZIP 后，完整解压并双击 `启动棋习.vbs`。保留启动脚本、`app/` 和 `runtime/` 的相对位置。系统禁用了 Windows Script Host 时可试用同目录的 `备用启动.cmd`。Edge 不可用时，应用会尝试回退到 Tk 界面。详细说明见[离线版使用说明](先读我.txt)。
 
-请在 [GitHub Releases](https://github.com/cjhDuke/qixi/releases) 查看已发布版本与下载内容。GitHub 自动生成的源码压缩包包含仓库文件。若有可直接运行的 Windows 离线 ZIP，将列为独立附件。最新版本见 [v0.5.0 发布说明](docs/releases/v0.5.0.md)；历史版本见 [v0.4.0](docs/releases/v0.4.0.md)、[v0.3.0](docs/releases/v0.3.0.md)、[v0.2.0](docs/releases/v0.2.0.md) 和 [v0.1.0](docs/releases/v0.1.0.md)。
+请在 [GitHub Releases](https://github.com/cjhDuke/qixi/releases) 查看已发布版本与下载内容。GitHub 自动生成的源码压缩包包含仓库文件。若有可直接运行的 Windows 离线 ZIP，将列为独立附件。最新版本见 [v0.5.1 发布说明](docs/releases/v0.5.1.md)。历史版本见 [v0.5.0](docs/releases/v0.5.0.md)、[v0.4.0](docs/releases/v0.4.0.md)、[v0.3.0](docs/releases/v0.3.0.md)、[v0.2.0](docs/releases/v0.2.0.md) 和 [v0.1.0](docs/releases/v0.1.0.md)。
 
 ## 从源码开始开发
 

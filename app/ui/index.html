@@ -16,7 +16,7 @@
   <symbol id="i-right" viewBox="0 0 24 24"><path d="m10 6 6 6-6 6"/></symbol>
 </svg>
 <header class="topbar">
-  <div class="top-inner">
+  <div class="top-inner qixi-dialog-scope">
     <div class="header-glass-host" id="glass-header-surface" aria-hidden="true"></div>
     <a class="brand" href="#play" aria-label="棋习对局室">
       <span class="brand-mark"><svg viewBox="0 0 32 32" aria-hidden="true">
@@ -43,18 +43,14 @@
         <div class="board-area">
           <canvas class="board-canvas" id="board" width="1184" height="1184" tabindex="0" aria-label="棋盘，使用方向键定位后按回车或空格落子"></canvas>
         </div>
-        <div class="board-footer">
+        <div class="board-footer qixi-dialog-scope">
           <div class="glass-layer-host" id="glass-board-footer-surface" aria-hidden="true"></div>
           <span class="turn"><span class="stone" id="turn-stone"></span><span id="turn-label" role="status">正在启动对局室…</span></span>
           <span class="board-meta"><span id="move-number">等待首手</span><i id="move-separator" aria-hidden="true" hidden></i><span id="last-move" hidden></span></span>
-          <div class="board-tools" id="board-tools">
-            <button type="button" class="button compact glass-control" id="pass">停着</button>
-            <button type="button" class="button compact" id="resume" hidden>恢复对弈</button>
-            <button type="button" class="button compact" id="score" hidden>确认数子</button>
-          </div>
+          <div class="board-tools" id="board-tools" hidden></div>
         </div>
       </section>
-      <aside class="side-rail" aria-label="对局工具">
+      <aside class="side-rail qixi-dialog-scope" aria-label="对局工具">
         <div class="sidebar-glass-host" id="glass-sidebar-surface" aria-hidden="true"></div>
         <div class="tablist" id="glass-side-tabs"></div>
         <div class="panel-content" id="coach" role="region" aria-label="教练提示">
@@ -81,7 +77,7 @@
             </section>
             <section class="review-group" id="key-moves">
               <div class="glass-layer-host" id="glass-key-moves-surface" aria-hidden="true"></div>
-              <header class="review-head"><h2>关键手</h2><button type="button" class="button text compact glass-control" id="analyze">分析关键手</button></header>
+              <header class="review-head"><h2>关键手</h2><div id="glass-analyze"></div></header>
               <div class="lessons" aria-label="关键手" id="lessons"></div>
             </section>
             <section class="review-group review-coach" id="review-coach">
@@ -105,18 +101,17 @@
         </footer>
       </aside>
     </div>
-    <section class="recent-records" id="recent-records" aria-labelledby="recent-records-title">
+    <section class="recent-records qixi-dialog-scope" id="recent-records" aria-labelledby="recent-records-title">
+      <div class="glass-layer-host" id="glass-recent-surface" aria-hidden="true"></div>
       <div class="recent-records-head">
         <h2 id="recent-records-title" tabindex="-1">最近棋谱</h2>
-        <button type="button" class="button compact glass-control" id="refresh-recent-records" aria-label="刷新最近棋谱">刷新</button>
+        <div id="glass-refresh-recent-records"></div>
       </div>
       <p class="recent-records-message" id="recent-records-warning" role="status" hidden></p>
       <p class="recent-records-message recent-records-error" id="recent-record-error" role="status" hidden></p>
       <p class="recent-records-empty" id="recent-records-empty" hidden>暂无保存的棋谱。</p>
       <ul class="recent-record-list" id="recent-record-list"></ul>
-      <div class="recent-records-footer">
-        <button type="button" class="button compact glass-control" id="open-record-library" aria-haspopup="dialog">查看全部棋谱</button>
-      </div>
+      <div class="recent-records-footer" id="glass-open-record-library"></div>
     </section>
   </section>
 <section id="report-view" class="view report-view" hidden>
