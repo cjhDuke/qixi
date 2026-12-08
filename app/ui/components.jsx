@@ -461,6 +461,7 @@ function DeskControls({ view, actions }) {
       )))}
       {portal("board-tools", !view.practice && <>
         {view.hasMoves && <Button id="toggle-move-numbers" size="md" className="qixi-rounded-action" aria-pressed={view.showMoveNumbers} onClick={actions.toggleMoveNumbers}>{view.showMoveNumbers ? "隐藏手数" : "显示手数"}</Button>}
+        {view.hasCandidates && <Button id="toggle-heatmap" size="md" className="qixi-rounded-action" aria-pressed={view.showHeatmap} onClick={actions.toggleHeatmap}>{view.showHeatmap ? "隐藏热力图" : "AI 热力图"}</Button>}
         {view.canPass && <Button id="pass" size="md" className="qixi-rounded-action" onClick={actions.pass}>停着</Button>}
         {view.canResume && <Button id="resume" size="md" className="qixi-rounded-action" onClick={actions.resume}>恢复对弈</Button>}
         {view.canScore && <Button id="score" size="md" className="qixi-rounded-action" onClick={actions.score}>确认数子</Button>}

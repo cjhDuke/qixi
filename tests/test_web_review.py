@@ -177,3 +177,19 @@ class WebReviewTests(unittest.TestCase):
         self.web.stage = 3
         state2 = self.web.snapshot()
         self.assertEqual(state2["pv"], [30, 40])
+
+    def test_jump_action_and_curve(self):
+        self.web.record.update(game="gomoku", size=15, moves=[112, 113, 127])
+        self.web.cards = [Lesson(2, 1.0, "测", (), [128], "", ({"point": 128, "weight": 0.65},))]
+        self.web.dispatch("review", {})
+        self.web.dispatch("jump", {"ply": 1})
+        self.assertEqual(self.published[-1]["moves"], 1)
+        # Can jump forward past current cursor to total moves and auto-select matching key move
+        self.web.dispatch("jump", {"ply": 2})
+        state = self.published[-1]
+        self.assertEqual(state["moves"], 2)
+        self.assertEqual(state["selectedLesson"], 0)
+        self.assertEqual(state["candidates"], [{"point": 128, "weight": 0.65}])
+        self.assertIn("curve", state)
+        with self.assertRaises(ValueError):
+            self.web.dispatch("jump", {"ply": 99})

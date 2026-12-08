@@ -279,6 +279,42 @@
           posCtx.restore();
         }
       }
+      if (state.showHeatmap && state.candidates && state.candidates.length > 0) {
+        for (const cand of state.candidates) {
+          const p = cand.point;
+          if (!Number.isInteger(p) || p < 0 || p >= state.board.length || state.board[p] !== 0) continue;
+          const x = g.margin + (p % g.size) * g.step;
+          const y = g.margin + Math.floor(p / g.size) * g.step;
+          const weight = Math.min(1, Math.max(0, cand.weight ?? 0));
+          const r = g.step * 0.42;
+
+          posCtx.save();
+          posCtx.beginPath();
+          posCtx.arc(x, y, r, 0, Math.PI * 2);
+          posCtx.fillStyle = `rgba(169, 71, 41, ${0.16 + 0.52 * weight})`;
+          posCtx.fill();
+          posCtx.restore();
+
+          if (weight >= 0.85) {
+            posCtx.save();
+            posCtx.strokeStyle = '#a94729';
+            posCtx.lineWidth = 2;
+            posCtx.beginPath();
+            posCtx.arc(x, y, r, 0, Math.PI * 2);
+            posCtx.stroke();
+            posCtx.restore();
+          }
+
+          const pct = Math.round(weight * 100) + "%";
+          posCtx.save();
+          posCtx.font = `500 ${Math.max(10, Math.round(g.step * 0.36))}px ${boardFont}`;
+          posCtx.textAlign = 'center';
+          posCtx.textBaseline = 'middle';
+          posCtx.fillStyle = weight > 0.5 ? '#fff8ef' : '#7c3420';
+          posCtx.fillText(pct, x, y);
+          posCtx.restore();
+        }
+      }
       posCtx.restore();
     }
 
@@ -329,7 +365,8 @@
         (next.marks || []).join(','), (next.dead || []).join(','), next.mode || '',
         next.ended ? 1 : 0, next.canPass ? 1 : 0,
         next.turn || 1, (next.pv || []).join(','), (next.movePoints || []).join(','),
-        next.showMoveNumbers ? 1 : 0,
+        next.showMoveNumbers ? 1 : 0, next.showHeatmap ? 1 : 0,
+        JSON.stringify(next.candidates || []),
         next.mode === 'practice' && next.practice ? (next.practice.awaitingMove ? 1 : 0) : ''].join('|');
     }
 
@@ -429,6 +466,8 @@
           pv: Array.isArray(next.pv) ? next.pv.slice() : [],
           movePoints: Array.isArray(next.movePoints) ? next.movePoints.slice() : [],
           showMoveNumbers: Boolean(next.showMoveNumbers),
+          showHeatmap: Boolean(next.showHeatmap),
+          candidates: Array.isArray(next.candidates) ? next.candidates.slice() : [],
           awaitingMove: Boolean(next.practice?.awaitingMove)
         };
         if (key !== previous) drawnKey = '';

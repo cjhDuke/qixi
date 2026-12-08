@@ -273,6 +273,35 @@ body.liquid-controls dialog[open] .lg-dialog-card.lg-glass {
 #key-moves .lessons { gap:4px; }
 #glass-coach-surface, #glass-key-moves-surface { --qixi-panel-fill:rgb(244 241 234 / .47); }
 
+.winrate-chart {
+  margin-top: 8px;
+  padding: 7px 9px 6px;
+  background: var(--lg-dialog-action, rgb(255 255 253 / .63));
+  border: 1px solid var(--qixi-glass-edge);
+  border-radius: 10px;
+  box-shadow: inset 0 1px 0 var(--qixi-glass-light), 0 2px 4px rgb(74 61 46 / .06);
+  cursor: default;
+}
+.winrate-chart[hidden] { display: none; }
+.winrate-chart[data-clickable="true"] { cursor: pointer; }
+.winrate-chart-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 4px;
+  font-size: 12px;
+  color: var(--qixi-glass-muted);
+}
+.winrate-chart-head strong {
+  color: var(--qixi-glass-ink);
+  font-weight: 500;
+}
+.winrate-chart svg {
+  display: block;
+  width: 100%;
+  height: 58px;
+}
+
 .liquid-controls .glass-control,
 .liquid-controls .glass-chip {
   background:var(--qixi-control-glass);

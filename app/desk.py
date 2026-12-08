@@ -87,6 +87,7 @@ class Desk:
         self.continue_record_id = None
         self.recent_records_warning = self.recent_record_error = ""
         self.recent_continue_button = None
+        self.review_curve = []
         self.layout()
         self.new_game()
         self.refresh_recent_records()
@@ -671,6 +672,7 @@ class Desk:
 
     def clear_lessons(self):
         self.quiz.delete(0, "end")
+        self.review_curve = []
 
     def present_lessons(self):
         self.quiz.delete(0, "end")
@@ -1058,6 +1060,24 @@ class Desk:
         if self.mode != "branch":
             self.save()
         self.update_board()
+        if self.mode == "play" and self.record["game"] == "gomoku":
+            try:
+                from coach import eval_gomoku_winrate
+                net = None
+                if self.record["opponent"] == TRIAL:
+                    net = self.trial()
+                elif self.record["opponent"] in CHECKPOINTS or self.record["opponent"] in LEGACY_OPPONENTS:
+                    net, _ = self.engines.gomoku(next(reversed(CHECKPOINTS)))
+                elif self.record["opponent"] == HUMAN:
+                    net, _ = self.engines.gomoku(next(reversed(CHECKPOINTS)))
+                if net is not None:
+                    wr = eval_gomoku_winrate(net, self.state)
+                    ply = len([p for p in self.history() if p != RESUME])
+                    self.review_curve = [pt for pt in self.review_curve if pt["ply"] != ply]
+                    self.review_curve.append({"ply": ply, "winrate": round(wr, 3)})
+                    self.review_curve.sort(key=lambda pt: pt["ply"])
+            except Exception:
+                pass
         self.maybe_ai()
 
     def show_score(self):
@@ -1158,6 +1178,35 @@ class Desk:
             self.cursor = self.record["branches"][self.branch]["ply"]
         self.cursor = max(0, min(len(self.record["moves"]), self.cursor+delta))
         self.mode, self.card, self.stage = "review", None, 0
+        self.lesson_index = None
+        self.notes.set("")
+        self.update_board()
+
+    def jump(self, ply):
+        if self.mode == "practice":
+            return
+        moves = self.record["moves"]
+        cursor = 0
+        counted = 0
+        for i, m in enumerate(moves):
+            if m != RESUME:
+                if counted == ply:
+                    break
+                counted += 1
+            cursor = i + 1
+        if counted < ply and ply == len([p for p in moves if p != RESUME]):
+            cursor = len(moves)
+
+        for i, card in enumerate(self.cards):
+            if card.ply == cursor:
+                self.select_lesson(i)
+                return
+
+        self.cancel()
+        self.cursor = max(0, min(len(moves), cursor))
+        self.mode = "review"
+        self.card = None
+        self.stage = 0
         self.lesson_index = None
         self.notes.set("")
         self.update_board()
@@ -1431,8 +1480,21 @@ class Desk:
         ticket = self.ticket + 1
         def analyze():
             model = self.analysis_override(opponent)
-            return lessons(self.engines, game, moves, player, live, model, lambda: self.ticket != ticket, size=size)
-        self.submit(analyze, done, "教练正在分析局面…")
+            cancelled = lambda: self.ticket != ticket
+            if not live:
+                import coach as _coach
+                if lessons is _coach.lessons:
+                    return _coach.analyze_review(self.engines, game, moves, player,
+                                                 trial=model, cancelled=cancelled, size=size)
+            return lessons(self.engines, game, moves, player, live, model, cancelled, size=size)
+        def finish(result):
+            if not live and isinstance(result, tuple) and len(result) == 2:
+                cards, curve = result
+                self.review_curve = curve
+                done(cards)
+            else:
+                done(result)
+        self.submit(analyze, finish, "教练正在分析局面…")
 
     def review(self):
         if self.mode == "practice" or not self.record["moves"]:

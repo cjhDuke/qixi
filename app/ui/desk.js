@@ -14,6 +14,7 @@ const gameRules = {
 
 let state;
 let showMoveNumbers = false;
+let showHeatmap = false;
 let stateText;
 let draft;
 let setupTrigger;
@@ -296,6 +297,14 @@ const actions = {
     showMoveNumbers = !showMoveNumbers;
     render();
   },
+  toggleHeatmap() {
+    showHeatmap = !showHeatmap;
+    render();
+  },
+  jump(ply) {
+    if (state?.mode === "practice") return;
+    runAction("jump", { ply });
+  },
   closeNotice() {
     notice = undefined;
     render();
@@ -368,7 +377,7 @@ function render(origin) {
     byId("last-move").hidden = !state.lastLabel;
     byId("move-separator").hidden = !state.lastLabel;
     updateText(byId("last-move"), state.lastLabel ? "末手 " + state.lastLabel : "");
-    byId("board-tools").hidden = mode === "practice" || (!state.moves && !state.canPass && !state.canScore && !state.canResume);
+    byId("board-tools").hidden = mode === "practice" || (!state.moves && !state.canPass && !state.canScore && !state.canResume && !state.candidates?.length);
     updateText(byId("review-step"), state.moves + " / " + state.total);
     byId("review-nav").hidden = mode === "practice";
     byId("practice-panel").hidden = !practice;
@@ -387,7 +396,9 @@ function render(origin) {
     renderLessons();
     byId("branch-empty").hidden = state.branches.length !== 0;
     renderRecentRecordMessages();
-    boardView.render({ ...state, showMoveNumbers });
+    renderWinrateChart("winrate-chart-play", state.curve, state.moves, false);
+    renderWinrateChart("winrate-chart-review", state.curve, state.moves, true);
+    boardView.render({ ...state, showMoveNumbers, showHeatmap });
   }
 
   window.renderQixiGlass({
@@ -411,7 +422,9 @@ function render(origin) {
     hintDisabled: !state || state.hintDisabled || mode === "practice",
     continueRecordId: state?.continueRecordId,
     showMoveNumbers,
+    showHeatmap,
     hasMoves: Boolean(state?.moves),
+    hasCandidates: Boolean(state?.candidates?.length),
   }, actions);
   if (origin && reveal) {
     window.qixiAnimateReveal(reveal, origin, { kind: revealingPage ? "page" : "inline" });
@@ -426,8 +439,126 @@ function renderRecentRecordMessages() {
   byId("recent-record-error").hidden = !state.recentRecordError;
 }
 
-function haveOriginalMoves() {
-  return state.total > 0;
+function renderWinrateChart(containerId, curve, currentPly, interactive) {
+  const container = byId(containerId);
+  if (!container) return;
+  if (!Array.isArray(curve) || curve.length === 0 || state?.mode === "practice") {
+    container.hidden = true;
+    return;
+  }
+  container.hidden = false;
+  container.dataset.clickable = interactive ? "true" : "false";
+
+  const width = 280;
+  const height = 56;
+  const maxPly = Math.max(...curve.map(pt => pt.ply), 1);
+  const points = curve.map(pt => {
+    const x = (pt.ply / maxPly) * width;
+    const y = height - pt.winrate * height;
+    return { x, y, ply: pt.ply, winrate: pt.winrate };
+  });
+
+  const pathD = points.map((pt, i) => (i === 0 ? `M ${pt.x} ${pt.y}` : `L ${pt.x} ${pt.y}`)).join(" ");
+  const areaD = `${pathD} L ${width} ${height} L 0 ${height} Z`;
+
+  const curPt = points.find(pt => pt.ply === currentPly) || points[points.length - 1];
+
+  const head = document.createElement("div");
+  head.className = "winrate-chart-head";
+  const labelSpan = document.createElement("span");
+  labelSpan.textContent = interactive ? "黑方胜率 · 点击跳转" : "实时黑方胜率";
+  const valueStrong = document.createElement("strong");
+  valueStrong.textContent = curPt ? Math.round(curPt.winrate * 100) + "%" : "";
+  head.append(labelSpan, valueStrong);
+
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+
+  const defs = document.createElementNS("http://www.w3.org/2000/svg", "defs");
+  const grad = document.createElementNS("http://www.w3.org/2000/svg", "linearGradient");
+  grad.id = "winrate-grad-" + containerId;
+  grad.setAttribute("x1", "0"); grad.setAttribute("y1", "0"); grad.setAttribute("x2", "0"); grad.setAttribute("y2", "1");
+  const stop1 = document.createElementNS("http://www.w3.org/2000/svg", "stop");
+  stop1.setAttribute("offset", "0%"); stop1.setAttribute("stop-color", "#a64f36"); stop1.setAttribute("stop-opacity", "0.25");
+  const stop2 = document.createElementNS("http://www.w3.org/2000/svg", "stop");
+  stop2.setAttribute("offset", "100%"); stop2.setAttribute("stop-color", "#a64f36"); stop2.setAttribute("stop-opacity", "0.02");
+  grad.append(stop1, stop2);
+  defs.append(grad);
+  svg.append(defs);
+
+  if (points.length >= 2) {
+    const area = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    area.setAttribute("d", areaD);
+    area.setAttribute("fill", `url(#winrate-grad-${containerId})`);
+    svg.append(area);
+  }
+
+  const midline = document.createElementNS("http://www.w3.org/2000/svg", "line");
+  midline.setAttribute("x1", "0"); midline.setAttribute("y1", height / 2);
+  midline.setAttribute("x2", width); midline.setAttribute("y2", height / 2);
+  midline.setAttribute("stroke", "#8d817344");
+  midline.setAttribute("stroke-dasharray", "3 3");
+  svg.append(midline);
+
+  if (points.length >= 2) {
+    const line = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    line.setAttribute("d", pathD);
+    line.setAttribute("fill", "none");
+    line.setAttribute("stroke", "#a64f36");
+    line.setAttribute("stroke-width", "2");
+    svg.append(line);
+  }
+
+  if (interactive && Array.isArray(state?.lessons)) {
+    const lessonPlys = new Set(state.lessons.map(item => item.ply));
+    for (const pt of points) {
+      if (!lessonPlys.has(pt.ply)) continue;
+      const mark = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+      mark.setAttribute("cx", pt.x); mark.setAttribute("cy", pt.y);
+      mark.setAttribute("r", "3");
+      mark.setAttribute("fill", "#c53e25");
+      mark.setAttribute("stroke", "#fff");
+      mark.setAttribute("stroke-width", "1.2");
+      svg.append(mark);
+    }
+  }
+
+  if (curPt) {
+    const vline = document.createElementNS("http://www.w3.org/2000/svg", "line");
+    vline.setAttribute("x1", curPt.x); vline.setAttribute("y1", "0");
+    vline.setAttribute("x2", curPt.x); vline.setAttribute("y2", height);
+    vline.setAttribute("stroke", "#a64f3688");
+    vline.setAttribute("stroke-dasharray", "2 2");
+    svg.append(vline);
+
+    const dot = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+    dot.setAttribute("cx", curPt.x); dot.setAttribute("cy", curPt.y);
+    dot.setAttribute("r", "3.5");
+    dot.setAttribute("fill", "#a64f36");
+    dot.setAttribute("stroke", "#fff");
+    dot.setAttribute("stroke-width", "1.5");
+    svg.append(dot);
+  }
+
+  if (interactive) {
+    svg.style.cursor = "pointer";
+    svg.addEventListener("click", event => {
+      const rect = svg.getBoundingClientRect();
+      const clickX = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)) * width;
+      let nearest = points[0];
+      let minDist = Infinity;
+      for (const pt of points) {
+        const dist = Math.abs(pt.x - clickX);
+        if (dist < minDist) {
+          minDist = dist;
+          nearest = pt;
+        }
+      }
+      if (nearest) actions.jump(nearest.ply);
+    });
+  }
+
+  container.replaceChildren(head, svg);
 }
 
 document.querySelector(".brand").addEventListener("click", event => {

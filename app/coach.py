@@ -15,6 +15,7 @@ class Lesson:
     region: tuple
     pv: list
     detail: str
+    candidates: tuple = ()
 
 
 def practice_reply(engines, history, state, load_gomoku) -> int | None:
@@ -106,19 +107,26 @@ def gomoku_lesson(net, state, ply, actual):
     threats = wins(state, -state.turn)
     if attack and actual not in attack:
         p = attack[0]
+        cands = tuple({"point": q, "weight": 1.0} for q in attack[:6])
         return Lesson(ply, 3, "哪条线上已经有四颗己方棋子？", tuple(q for q in line(state.board, p, state.turn) if q != p),
-                      [p], "这个空点可直接连五。")
+                      [p], "这个空点可直接连五。", cands)
     if not attack and len(threats) == 1 and actual != threats[0]:
         p = threats[0]
         marks = tuple(q for q in line(state.board, p, -state.turn) if q != p)
         return Lesson(ply, 2, "如果现在轮到对手，对方能在哪里直接结束这盘棋？",
-                      marks, [p], "对手只有一个立即制胜点，封住它即可挡住这一手。")
+                      marks, [p], "对手只有一个立即制胜点，封住它即可挡住这一手。", ({"point": p, "weight": 1.0},))
     if net is None:
         return None
     root = searches(net, [state], 128)[0]
+    total_visits = sum(c.count for c in root.children.values())
+    sorted_children = sorted(root.children.items(), key=lambda item: (item[1].count, item[1].prior), reverse=True)
+    cands = tuple(
+        {"point": mv, "weight": round(float((child.count / total_visits) if total_visits > 0 else child.prior), 3)}
+        for mv, child in sorted_children[:6]
+    )
     pv = variation(root)
     if actual is None:
-        return Lesson(ply, 0, "先检查立即威胁，再找能延续进攻的区域。", tuple(pv[:1]), pv, "较强版本的搜索参考。")
+        return Lesson(ply, 0, "先检查立即威胁，再找能延续进攻的区域。", tuple(pv[:1]), pv, "较强版本的搜索参考。", cands)
     if best(root) == actual:
         return None
     after = state.play(actual)
@@ -130,7 +138,7 @@ def gomoku_lesson(net, state, ply, actual):
     if loss < 0.15:
         return None
     return Lesson(ply, min(loss, 1.99), "比较两种走法之后，对手下一手能制造什么威胁。", tuple(pv[:1]), pv,
-                  f"模型价值估计相差 {loss:.2f}（范围 −1 到 1）。")
+                  f"模型价值估计相差 {loss:.2f}（范围 −1 到 1）。", cands)
 
 
 def go_lesson(engine, states, moves, ply, actual, cache):
@@ -141,6 +149,19 @@ def go_lesson(engine, states, moves, ply, actual, cache):
 
     state = states[ply]
     before = analysis(ply)
+    infos = [m for m in (before.get("moveInfos") or []) if m.get("move", "").upper() != "PASS"]
+    total_visits = sum(m.get("visits", 0) for m in infos)
+    cands = []
+    sorted_infos = sorted(infos, key=lambda m: (m.get("visits", 0), m.get("prior", 0.0)), reverse=True)
+    for info in sorted_infos[:6]:
+        try:
+            pt = go_point(info["move"].upper(), state.size)
+            if pt != PASS:
+                w = (info.get("visits", 0) / total_visits) if total_visits > 0 else info.get("prior", 0.0)
+                cands.append({"point": pt, "weight": round(float(w), 3)})
+        except (TypeError, ValueError):
+            continue
+
     choice = min(before["moveInfos"], key=lambda m: m["order"])
     pv = [go_point(p, state.size) for p in choice["pv"][:5]]
     if actual == pv[0]:
@@ -155,10 +176,10 @@ def go_lesson(engine, states, moves, ply, actual, cache):
         if color and pv[0] in liberties(state.board, point) and len(liberties(state.board, point)) == 1:
             stones = tuple(group(state.board, point)[0])
             hint = "数一数这块棋还有几口气，看看能否提子。" if color != state.turn else "己方这块棋只剩一口气，比较接应与脱先。"
-            return Lesson(ply, loss, hint, stones, pv, f"这块棋只剩一口气。参考变化由 KataGo 搜索。预计目差变化 {loss:.1f} 点。" if actual is not None else "这块棋只剩一口气。")
+            return Lesson(ply, loss, hint, stones, pv, f"这块棋只剩一口气。参考变化由 KataGo 搜索。预计目差变化 {loss:.1f} 点。" if actual is not None else "这块棋只剩一口气。", tuple(cands))
     marks = tuple(p for p in pv[:2] if p != PASS)
     detail = f"两种走法的预计目差相差 {loss:.1f} 点。" if actual is not None else "参考变化由 KataGo 搜索。"
-    return Lesson(ply, loss, "先判断哪一片区域值得先走，再比较对手的应对。", marks, pv, detail)
+    return Lesson(ply, loss, "先判断哪一片区域值得先走，再比较对手的应对。", marks, pv, detail, tuple(cands))
 
 
 def lessons(engines, game, moves, player, live=False, trial=None, cancelled=lambda: False, *, size=None):
@@ -189,3 +210,101 @@ def lessons(engines, game, moves, player, live=False, trial=None, cancelled=lamb
         if lesson:
             result.append(lesson)
     return sorted(result, key=lambda lesson: -lesson.priority)[:3]
+
+
+def _batch_gomoku_winrates(net, states):
+    """用单次批量神经网络前向推理计算多个五子棋盘面的黑方胜率（0.0 ~ 1.0）。"""
+    import numpy as np
+    import torch
+    from az import predict_15
+
+    results = [0.5] * len(states)
+    pending = []
+    for idx, st in enumerate(states):
+        if st.ended:
+            results[idx] = 0.5 if st.result == 0 else (1.0 if st.result == 1 else 0.0)
+        else:
+            pending.append((idx, st))
+    if not pending or net is None:
+        return results
+
+    device = next(net.parameters()).device
+    size = pending[0][1].size
+    cells = size * size
+    boards = np.asarray([st.board for _, st in pending], dtype=np.int8)
+    turns = np.asarray([st.turn for _, st in pending], dtype=np.int8)[:, None]
+    inputs = np.empty((len(pending), 3, cells), dtype=np.float32)
+    inputs[:, 0] = boards == turns
+    inputs[:, 1] = boards == -turns
+    inputs[:, 2] = turns == 1
+    planes = torch.from_numpy(inputs.reshape(-1, 3, size, size)).to(device)
+    with torch.inference_mode():
+        _, values = predict_15(net, planes) if size == 15 else net(planes)
+    for (idx, st), val in zip(pending, values.cpu().tolist()):
+        results[idx] = max(0.0, min(1.0, (st.turn * float(val) + 1.0) / 2.0))
+    return results
+
+
+def eval_gomoku_winrate(net, state) -> float:
+    return _batch_gomoku_winrates(net, [state])[0]
+
+
+def analyze_review(engines, game, moves, player, *, trial=None, cancelled=lambda: False, size=None):
+    states = replay(game, moves, size)
+    net = None
+    if game == "gomoku":
+        if trial is not None:
+            net = trial
+        else:
+            try:
+                net, _ = engines.gomoku("高级")
+            except FileNotFoundError:
+                if (engines.folder / "manifest.json").exists():
+                    raise
+
+    cards, cache = [], {}
+    for ply in range(len(moves)):
+        if cancelled():
+            return [], []
+        state = states[ply]
+        actual = moves[ply]
+        if state.ended or actual == RESUME or (player and state.turn != player):
+            continue
+        if game == "go":
+            lesson = go_lesson(engines.go, states, moves, ply, actual, cache)
+        else:
+            lesson = gomoku_lesson(net, state, ply, actual)
+        if lesson:
+            cards.append(lesson)
+    cards = sorted(cards, key=lambda lesson: -lesson.priority)[:3]
+
+    if cancelled():
+        return [], []
+    curve = []
+    if game == "gomoku" and net is not None:
+        ply_states = []
+        ply_nums = []
+        move_num = 0
+        for ply, st in enumerate(states):
+            if ply > 0 and moves[ply - 1] == RESUME:
+                continue
+            ply_nums.append(move_num)
+            ply_states.append(st)
+            move_num += 1
+        winrates = _batch_gomoku_winrates(net, ply_states)
+        for num, wr in zip(ply_nums, winrates):
+            curve.append({"ply": num, "winrate": round(wr, 3)})
+    elif game == "go":
+        move_num = 0
+        for ply, st in enumerate(states):
+            if ply > 0 and moves[ply - 1] == RESUME:
+                continue
+            info = cache.get(ply, {}).get("rootInfo", {})
+            if "winrate" in info:
+                wr = max(0.0, min(1.0, float(info["winrate"])))
+                curve.append({"ply": move_num, "winrate": round(wr, 3)})
+            elif st.ended:
+                wr = 1.0 if st.result == 1 else (0.0 if st.result == -1 else 0.5)
+                curve.append({"ply": move_num, "winrate": round(wr, 3)})
+            move_num += 1
+    return cards, curve

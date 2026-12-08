@@ -18,6 +18,8 @@ class WebDesk(Desk):
         self.branch_options = []
         root.withdraw()
         super().__init__(root)
+        if not hasattr(self, "review_curve"):
+            self.review_curve = []
 
     def layout(self):
         pass
@@ -211,14 +213,24 @@ class WebDesk(Desk):
                     "practiceStep": self.practice_step, "practiceReset": self.practice_reset,
                     "practiceExit": self.practice_exit, "practiceSave": self.practice_save,
                 }[action]()
-        elif action == "lesson":
-            self._args(args, ("index",))
-            index = self._index(args["index"], len(self.cards), "lesson")
-            self.select_lesson(index)
-        elif action == "branch":
-            self._args(args, ("index",))
-            index = self._index(args["index"], len(self.record["branches"]), "branch")
-            self.open_saved_branch(index)
+        elif action in ("lesson", "branch", "jump"):
+            if action == "lesson":
+                self._args(args, ("index",))
+                index = self._index(args["index"], len(self.cards), "lesson")
+                self.select_lesson(index)
+            elif action == "branch":
+                self._args(args, ("index",))
+                index = self._index(args["index"], len(self.record["branches"]), "branch")
+                self.open_saved_branch(index)
+            else:
+                self._args(args, ("ply",))
+                ply = args["ply"]
+                original = [p for p in self.record["moves"] if p != RESUME]
+                if type(ply) is not int or not 0 <= ply <= len(original):
+                    raise ValueError("目标手数无效")
+                if self.mode == "practice":
+                    raise ValueError("练习中不可跳转手数")
+                self.jump(ply)
         elif action == "deleteBranch":
             self._args(args, ("index", "revision"))
             if type(args["index"]) is not int or type(args["revision"]) is not int:
@@ -257,6 +269,8 @@ class WebDesk(Desk):
         cursor = self.record["branches"][self.branch]["ply"] if self.mode == "branch" else self.cursor
         pv = [p for p in self.card.pv if p != PASS] if self.card and self.stage >= 3 else []
         move_points = [None if p == PASS else p for p in counted]
+        curve = list(self.review_curve)
+        candidates = list(self.card.candidates) if self.card and getattr(self.card, "candidates", None) else []
         return {
             "game": game, "size": s.size, "board": list(s.board), "mode": self.mode,
             "turn": s.turn, "ended": s.ended, "moves": len(counted), "total": len(original),
@@ -284,6 +298,8 @@ class WebDesk(Desk):
             "activeBranch": self.branch if self.mode == "branch" else None,
             "pv": pv,
             "movePoints": move_points,
+            "curve": curve,
+            "candidates": candidates,
         }
 
     web_snapshot = snapshot

@@ -72,6 +72,7 @@ class WebModalTests(unittest.TestCase):
         self.web.notes = SimpleNamespace(get=lambda: "")
         self.web.recent_records = []
         self.web.continue_record_id = None
+        self.web.review_curve = []
         self.web.recent_records_warning = self.web.recent_record_error = ""
         self.web.opponent_choices = lambda game: ["本地双人"]
         for size, api_game in ((9, "gomoku"), (15, "gomoku15")):
