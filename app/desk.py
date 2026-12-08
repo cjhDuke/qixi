@@ -725,6 +725,9 @@ class Desk:
         self.mode, self.cursor, self.branch = ("review" if reviewing else "play"), len(self.record["moves"]), None
         self.practice, self.lesson_index = None, None
         self.cards, self.card, self.stage = [], None, 0
+        self.review_curve = []
+        self.review_candidates = {}
+        self._policy_cache = (None, [])
         self.clear_lessons()
         self.notes.set("")
         if reviewing:

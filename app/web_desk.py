@@ -51,7 +51,9 @@ class WebDesk(Desk):
         self.view = "review"
 
     def clear_lessons(self):
-        pass
+        self.review_curve = []
+        self.review_candidates = {}
+        self._policy_cache = (None, [])
 
     def present_lessons(self):
         pass

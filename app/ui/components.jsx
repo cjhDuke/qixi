@@ -489,7 +489,7 @@ function DeskControls({ view, actions }) {
           onClick={actions.refreshRecentRecords}>刷新</Button>
       )}
       {portal("recent-record-list", view.recentRecords.map(record =>
-        <RecentRecord key={record.id} record={record} busy={view.pending || view.recordLibraryBusy}
+        <RecentRecord key={record.id} record={record} busy={view.recordLibraryBusy}
           onOpen={actions.openRecentRecord} onManage={openManage} />
       ))}
       {portal("glass-open-record-library",

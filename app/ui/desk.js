@@ -93,6 +93,7 @@ async function runAction(action, args = {}, origin) {
     return false;
   } finally {
     pending = false;
+    render();
   }
 }
 

@@ -264,3 +264,13 @@ class WebReviewTests(unittest.TestCase):
                 # Switch to play mode -> returns []
                 self.web.mode = "play"
                 self.assertEqual(self.web.snapshot()["candidates"], [])
+
+    def test_new_game_clears_previous_curve_and_candidates(self):
+        self.web.review_curve = [{"ply": 1, "winrate": 0.5}]
+        self.web.review_candidates = {1: [{"point": 10, "weight": 1.0}]}
+        self.web._policy_cache = (("gomoku", 15, "KataGo", (), 1), [{"point": 0, "weight": 1.0}])
+        self.web.new_game()
+        snap = self.web.snapshot()
+        self.assertEqual(snap["curve"], [])
+        self.assertEqual(self.web.review_candidates, {})
+        self.assertEqual(self.web._policy_cache, (None, []))
