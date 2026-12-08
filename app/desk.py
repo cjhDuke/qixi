@@ -1082,6 +1082,14 @@ class Desk:
             return net
         return None
 
+    def _record_winrate(self, ply, winrate):
+        if ply <= 0 or not isinstance(winrate, (int, float)):
+            return
+        wr = round(max(0.0, min(1.0, float(winrate))), 3)
+        self.review_curve = [pt for pt in self.review_curve if pt["ply"] != ply]
+        self.review_curve.append({"ply": ply, "winrate": wr})
+        self.review_curve.sort(key=lambda pt: pt["ply"])
+
     def _update_gomoku_curve(self, full=False):
         try:
             from coach import eval_gomoku_winrate, gomoku_curve
@@ -1155,24 +1163,37 @@ class Desk:
         def think():
             if s.game == "go":
                 r = self.engines.go.analyze(moves, 48, size=s.size)
-                return go_point(min(r["moveInfos"], key=lambda m:m["order"])["move"], s.size), f"{VERSION}/{NETWORK}"
+                choice = min(r["moveInfos"], key=lambda m: m["order"])
+                before_wr = (r.get("rootInfo") or {}).get("winrate")
+                after_wr = choice.get("winrate")
+                from coach import _extract_go_candidates
+                cands = _extract_go_candidates(r, s.size)
+                return go_point(choice["move"], s.size), f"{VERSION}/{NETWORK}", (before_wr, after_wr, cands)
             if record["opponent"] == TRIAL:
                 net, version = self.trial(), self.trial_path.name
             else:
                 net, meta = self.engines.gomoku(record["opponent"])
                 version = meta["sha256"]
-            return best(searches(net, [s], 64)[0]), version
+            return best(searches(net, [s], 64)[0]), version, None
         def done(pair):
             if (self.record is not record or self.mode != mode or self.branch != branch
                     or self.history() != moves):
                 return
-            move, version = pair
+            move, version, extra = pair if len(pair) == 3 else (pair[0], pair[1], None)
             if record["model"] and record["model"] != version:
                 self.status.set("原陪练权重版本不匹配。" if mode == "branch"
                                 else "当前模型版本与保存的对局不同，请新开一局。")
                 return
             if mode == "play":
                 record["model"] = version
+                if s.game == "go" and extra is not None:
+                    before_wr, after_wr, cands = extra
+                    before_ply = sum(p != RESUME for p in moves)
+                    if before_ply > 0:
+                        self._record_winrate(before_ply, before_wr)
+                    self._record_winrate(before_ply + 1, after_wr)
+                    if cands:
+                        self.review_candidates[len(moves)] = cands
             self.append_move(move)
         self.submit(think, done, "AI 思考中…")
 

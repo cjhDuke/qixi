@@ -274,3 +274,16 @@ class WebReviewTests(unittest.TestCase):
         self.assertEqual(snap["curve"], [])
         self.assertEqual(self.web.review_candidates, {})
         self.assertEqual(self.web._policy_cache, (None, []))
+
+    def test_go_play_updates_live_winrate_curve_from_katago(self):
+        self.web.dispatch("newGame", {"game": "go9", "side": "执黑", "opponent": "KataGo"})
+        fake_reply = {
+            "rootInfo": {"winrate": 0.54},
+            "moveInfos": [{"order": 0, "move": "D4", "winrate": 0.48, "visits": 48, "prior": 0.6}],
+        }
+        with patch.object(self.web.engines.go, "analyze", return_value=fake_reply):
+            self.web.dispatch("place", {"point": 40})
+            self.publish_reply()
+        snap = self.published[-1]
+        self.assertEqual(snap["curve"], [{"ply": 1, "winrate": 0.54}, {"ply": 2, "winrate": 0.48}])
+        self.assertTrue(self.web.review_candidates.get(1))
