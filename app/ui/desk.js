@@ -397,8 +397,8 @@ function render(origin) {
     renderLessons();
     byId("branch-empty").hidden = state.branches.length !== 0;
     renderRecentRecordMessages();
-    renderWinrateChart("winrate-chart-play", state.curve, state.moves, false);
-    renderWinrateChart("winrate-chart-review", state.curve, state.moves, true);
+    renderWinrateChart("winrate-chart-play", reviewing ? [] : state.curve, state.moves, false);
+    renderWinrateChart("winrate-chart-review", reviewing ? state.curve : [], state.moves, true);
     boardView.render({ ...state, showMoveNumbers, showHeatmap });
   }
 
