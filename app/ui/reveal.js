@@ -29,20 +29,20 @@ function funnel(source, target, progress) {
   const left = [];
   const right = [];
 
-  for (let i = 0; i <= 48; i++) {
-    const v = i / 48;
-    const x = mix(startX, endX, v * v * (3 - 2 * v));
-    const y = direction * (start + height * v);
+  for (let i = 0; i <= 16; i++) {
+    const v = i / 16;
+    const x = Math.round(mix(startX, endX, v * v * (3 - 2 * v)) * 10) / 10;
+    const y = Math.round(direction * (start + height * v) * 10) / 10;
     const half = mix(startWidth, endWidth, v ** 1.85) / 2;
     const corner = Math.max(0, radius - height * Math.min(v, 1 - v));
     const inset = radius - Math.sqrt(Math.max(0, radius * radius - corner * corner));
-    left.push((x - half + inset) + "px " + y + "px");
-    right.push((x + half - inset) + "px " + y + "px");
+    left.push((Math.round((x - half + inset) * 10) / 10) + "px " + y + "px");
+    right.push((Math.round((x + half - inset) * 10) / 10) + "px " + y + "px");
   }
   return {
     clip: "polygon(" + left.concat(right.reverse()).join(",") + ")",
-    x: endX - endWidth / 2,
-    y: direction === 1 ? start : -end,
+    x: Math.round((endX - endWidth / 2) * 10) / 10,
+    y: Math.round((direction === 1 ? start : -end) * 10) / 10,
     width: endWidth,
     height,
   };
@@ -72,18 +72,22 @@ function warpModal(card, source, bounds, scrim, restore) {
   restore.push(() => overlay.remove());
 
   return progress => {
-    const shape = funnel(source, bounds, progress);
     const reveal = ease(.65, .73, progress);
+    if (reveal < 1) {
+      const shape = funnel(source, bounds, progress);
+      surface.style.clipPath = shape.clip;
+      copy.style.transform = "translate3d(" + shape.x + "px," + shape.y + "px,0) scale(" +
+        shape.width / bounds.width + "," + shape.height / bounds.height + ")";
+    } else {
+      surface.style.clipPath = "none";
+    }
     const bounceTime = clamp((progress - .70) / .30);
     const spring = Math.sin(bounceTime * 3 * Math.PI) * (1 - bounceTime) ** 1.8;
     overlay.style.opacity = (1 - reveal) * ease(0, .09, progress);
-    surface.style.clipPath = shape.clip;
     copy.style.opacity = ease(.13, .48, progress);
-    copy.style.transform = "translate(" + shape.x + "px," + shape.y + "px) scale(" +
-      shape.width / bounds.width + "," + shape.height / bounds.height + ")";
     card.style.setProperty("--qixi-reveal-opacity", reveal);
     card.style.setProperty("--qixi-reveal-transform",
-      "translateY(" + spring * 4 + "px) scale(" + (1 + spring * .042) + "," + (1 + spring * .091) + ")");
+      "translate3d(0, " + (spring * 4) + "px, 0) scale(" + (1 + spring * .042) + "," + (1 + spring * .091) + ")");
     scrim?.style.setProperty("--qixi-reveal-scrim", .6 * ease(.06, .74, progress));
   };
 }
@@ -99,7 +103,7 @@ function stretchPanel(panel, origin, bounds, kind) {
     const spring = Math.sin(settle * Math.PI * 2.6) * (1 - settle) ** 2;
     const x = mix(.96, 1, opened) + spring * .017;
     const y = mix(scaleY, 1, opened) + spring * .07;
-    panel.style.transform = "scale(" + x + "," + y + ")";
+    panel.style.transform = "scale3d(" + x + "," + y + ",1)";
     panel.style.opacity = ease(0, .45, progress);
   };
 }
@@ -138,6 +142,8 @@ export function animateReveal(target, origin, {
     remember(target, "--qixi-reveal-transform");
     remember(target, "--qixi-reveal-opacity");
     remember(scrim, "--qixi-reveal-scrim");
+    remember(target, "will-change");
+    target.style.willChange = "transform, opacity";
     render = warpModal(target, origin, bounds, scrim, restore);
   } else if (kind === "menu") {
     // Glisse measures the popup when it is repositioned. Clipping keeps its layout stable.

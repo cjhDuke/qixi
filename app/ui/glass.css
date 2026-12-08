@@ -198,7 +198,7 @@ body.liquid-controls dialog[open] .lg-dialog-card.lg-glass {
 :is(#glass-nav, #glass-side-tabs) .lg-segmented:not([data-lifted]) .lg-segmented-thumb {
   --qixi-jelly: sin(calc(clamp(0, var(--qixi-seg-pos), 1) * 180deg));
   transform:
-    translateX(calc(var(--lg-tab-width) * var(--qixi-seg-pos)))
+    translate3d(calc(var(--lg-tab-width) * var(--qixi-seg-pos)), 0, 0)
     scale(calc(1 + .16 * var(--qixi-jelly)), calc(1 - .14 * var(--qixi-jelly))) !important;
 }
 :is(#glass-nav, #glass-side-tabs) .lg-glass {
@@ -557,16 +557,25 @@ body.liquid-controls dialog[open]:not(.qixi-reveal-modal) .lg-dialog-card.lg-gla
   opacity: var(--qixi-reveal-scrim, calc(var(--qixi-reveal-landed, 0) * .6)) !important;
 }
 .qixi-reveal-modal[data-qixi-reveal-landed] { --qixi-reveal-landed: 1; }
-.qixi-reveal-modal[data-qixi-revealing] .lg-modal-card { pointer-events: none; }
+.qixi-reveal-modal[data-qixi-revealing] .lg-modal-card {
+  pointer-events: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
 .qixi-reveal-sheet,
 .qixi-reveal-surface {
   position: absolute;
   inset: 0;
   pointer-events: none;
 }
-/* These layers only exist during the reveal. The live card supplies the settled shadow. */
-.qixi-reveal-sheet { z-index: 2; will-change: opacity; }
-.qixi-reveal-surface { will-change: clip-path; }
+.qixi-reveal-sheet {
+  z-index: 2;
+  will-change: opacity;
+  contain: strict;
+}
+.qixi-reveal-surface {
+  will-change: clip-path;
+}
 .qixi-reveal-modal .lg-modal-card.qixi-reveal-copy {
   position: absolute;
   inset: 0 auto auto 0;
@@ -576,4 +585,16 @@ body.liquid-controls dialog[open]:not(.qixi-reveal-modal) .lg-dialog-card.lg-gla
   backdrop-filter: none;
   transform-origin: top left;
   will-change: transform, opacity;
+  contain: layout style paint;
+}
+.qixi-reveal-modal .lg-modal-card.qixi-reveal-copy * {
+  transition: none !important;
+  animation: none !important;
+}
+
+:is(#glass-nav, #glass-side-tabs) .lg-segmented {
+  contain: layout style;
+}
+:is(#glass-nav, #glass-side-tabs) .lg-segmented-thumb {
+  will-change: transform;
 }

@@ -18,6 +18,11 @@
     const baseCanvas = document.createElement('canvas');
     const base = baseCanvas.getContext('2d');
     if (!base) throw new Error('Canvas 2D is unavailable');
+    const positionCanvas = document.createElement('canvas');
+    const posCtx = positionCanvas.getContext('2d');
+    if (!posCtx) throw new Error('Canvas 2D is unavailable');
+
+    const stoneSprites = {}; // key: `${size}:${radius}:${black ? 1 : 0}` -> offscreen canvas
 
     let state = null;
     let target = null;
@@ -126,66 +131,114 @@
       live.textContent = target == null ? inputText : `光标位于 ${pointName(target)}。${inputText}`;
     }
 
-    function renderNow() {
-      if (!state || !Number.isInteger(state.size) || state.size < 2 ||
-          !Array.isArray(state.board) || state.board.length !== state.size * state.size) return;
-      const g = geometry();
-      drawBase(g);
-      ctx.save();
-      ctx.setLineDash([]);
-      ctx.shadowBlur = 0;
-      ctx.shadowOffsetX = 0;
-      ctx.shadowOffsetY = 0;
-      ctx.drawImage(baseCanvas, 0, 0);
+    let positionKey = '';
+
+    function getStoneSprite(g, black) {
       const radius = g.step * .442;
+      const blur = g.size === 19 ? 4 : 8;
+      const offsetY = g.size === 19 ? 3 : 5;
+      const key = `${g.size}:${radius}:${black ? 1 : 0}`;
+      if (stoneSprites[key]) return stoneSprites[key];
+
+      const pad = Math.ceil(blur + Math.abs(offsetY) + 2);
+      const diam = Math.ceil(radius * 2 + pad * 2);
+      const spr = document.createElement('canvas');
+      spr.width = diam;
+      spr.height = diam;
+      const sCtx = spr.getContext('2d');
+      if (!sCtx) return { canvas: spr, pad, radius };
+
+      const cx = diam / 2;
+      const cy = diam / 2;
+      sCtx.save();
+      const face = sCtx.createRadialGradient(cx - radius * .30, cy - radius * .38, 0, cx, cy, radius);
+      face.addColorStop(0, black ? '#4a453e' : '#fffbf0');
+      face.addColorStop(.76, black ? '#2b2926' : '#f6eddf');
+      face.addColorStop(1, black ? '#1b1a18' : '#dfd0b8');
+      sCtx.shadowColor = '#321b1271';
+      sCtx.shadowBlur = blur;
+      sCtx.shadowOffsetY = offsetY;
+      sCtx.beginPath();
+      sCtx.arc(cx, cy, radius, 0, Math.PI * 2);
+      sCtx.fillStyle = face;
+      sCtx.fill();
+      sCtx.restore();
+
+      stoneSprites[key] = { canvas: spr, pad, radius };
+      return stoneSprites[key];
+    }
+
+    function drawPosition(g) {
+      const pKey = `${stateKey(state)}|${g.size}|${g.width}|${canvas.height}`;
+      if (positionKey === pKey) return;
+      positionKey = pKey;
+
+      if (positionCanvas.width !== g.width || positionCanvas.height !== canvas.height) {
+        positionCanvas.width = g.width;
+        positionCanvas.height = canvas.height;
+      }
+      posCtx.clearRect(0, 0, g.width, canvas.height);
+      posCtx.drawImage(baseCanvas, 0, 0);
+
+      posCtx.save();
+      posCtx.setLineDash([]);
+      posCtx.shadowBlur = 0;
+      posCtx.shadowOffsetX = 0;
+      posCtx.shadowOffsetY = 0;
+
       for (let p = 0; p < state.board.length; p += 1) {
         const color = state.board[p];
         if (color !== 1 && color !== -1) continue;
         const x = g.margin + (p % g.size) * g.step;
         const y = g.margin + Math.floor(p / g.size) * g.step;
         const black = color === 1;
-        const face = ctx.createRadialGradient(x - radius * .30, y - radius * .38, 0, x, y, radius);
-        face.addColorStop(0, black ? '#4a453e' : '#fffbf0');
-        face.addColorStop(.76, black ? '#2b2926' : '#f6eddf');
-        face.addColorStop(1, black ? '#1b1a18' : '#dfd0b8');
-        ctx.shadowColor = '#321b1271';
-        ctx.shadowBlur = g.size === 19 ? 4 : 8;
-        ctx.shadowOffsetY = g.size === 19 ? 3 : 5;
-        ctx.beginPath();
-        ctx.arc(x, y, radius, 0, Math.PI * 2);
-        ctx.fillStyle = face;
-        ctx.fill();
-        ctx.shadowBlur = 0;
-        ctx.shadowOffsetY = 0;
+        const sprite = getStoneSprite(g, black);
+
+        posCtx.drawImage(sprite.canvas, x - sprite.canvas.width / 2, y - sprite.canvas.height / 2);
+
         if (p === state.last) {
-          ctx.beginPath();
-          ctx.arc(x, y, Math.max(5, g.step * .13), 0, Math.PI * 2);
-          ctx.strokeStyle = black ? '#f4cca9' : '#9c4d34';
-          ctx.lineWidth = 2.6;
-          ctx.stroke();
+          posCtx.beginPath();
+          posCtx.arc(x, y, Math.max(5, g.step * .13), 0, Math.PI * 2);
+          posCtx.strokeStyle = black ? '#f4cca9' : '#9c4d34';
+          posCtx.lineWidth = 2.6;
+          posCtx.stroke();
         }
         if (state.dead && state.dead.includes(p)) {
-          ctx.strokeStyle = '#c53e25';
-          ctx.lineWidth = Math.max(3, g.step * .07);
-          ctx.beginPath();
-          ctx.moveTo(x - g.step * .16, y - g.step * .16);
-          ctx.lineTo(x + g.step * .16, y + g.step * .16);
-          ctx.moveTo(x + g.step * .16, y - g.step * .16);
-          ctx.lineTo(x - g.step * .16, y + g.step * .16);
-          ctx.stroke();
+          posCtx.strokeStyle = '#c53e25';
+          posCtx.lineWidth = Math.max(3, g.step * .07);
+          posCtx.beginPath();
+          posCtx.moveTo(x - g.step * .16, y - g.step * .16);
+          posCtx.lineTo(x + g.step * .16, y + g.step * .16);
+          posCtx.moveTo(x + g.step * .16, y - g.step * .16);
+          posCtx.lineTo(x - g.step * .16, y + g.step * .16);
+          posCtx.stroke();
         }
       }
       if (state.marks) {
-        ctx.strokeStyle = '#a94729';
-        ctx.lineWidth = 3;
+        posCtx.strokeStyle = '#a94729';
+        posCtx.lineWidth = 3;
         for (const p of state.marks) {
           if (!Number.isInteger(p) || p < 0 || p >= state.board.length) continue;
           const x = g.margin + (p % g.size) * g.step;
           const y = g.margin + Math.floor(p / g.size) * g.step;
           const r = g.step * .25;
-          ctx.strokeRect(x - r, y - r, r * 2, r * 2);
+          posCtx.strokeRect(x - r, y - r, r * 2, r * 2);
         }
       }
+      posCtx.restore();
+    }
+
+    function renderNow() {
+      if (!state || !Number.isInteger(state.size) || state.size < 2 ||
+          !Array.isArray(state.board) || state.board.length !== state.size * state.size) return;
+      const g = geometry();
+      drawBase(g);
+      drawPosition(g);
+
+      ctx.save();
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(positionCanvas, 0, 0);
+
       if (target != null && (pointerInside || focused)) {
         const x = g.margin + (target % g.size) * g.step;
         const y = g.margin + Math.floor(target / g.size) * g.step;
