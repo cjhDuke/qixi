@@ -11,7 +11,7 @@ sys.path.insert(0, str(PROJECT / "app"))
 
 import desk
 from coach import Lesson
-from rules import PASS
+from rules import PASS, replay
 from web_desk import WebDesk
 
 
@@ -230,16 +230,37 @@ class WebReviewTests(unittest.TestCase):
             self.assertEqual(cands2, [{"point": 127, "weight": 0.88}])
             policy_mock.assert_called_once()
 
-            # 3. Snapshot includes live candidates when no card
+            # 3. In play mode, snapshot()["candidates"] is [] (live candidates are review/branch only)
+            self.assertEqual(self.web.snapshot()["candidates"], [])
+
+            # Switch to review mode
+            self.web.mode = "review"
+
+            # 4. Snapshot includes live candidates when no card
             snap = self.web.snapshot()
             self.assertEqual(snap["candidates"], [{"point": 127, "weight": 0.88}])
 
-            # 4. When web.card has candidates, snapshot prioritizes card candidates
+            # 5. When web.card has candidates, snapshot prioritizes card candidates
             self.web.card = Lesson(2, 1.0, "测", (), [128], "", ({"point": 128, "weight": 0.95},))
             snap_card = self.web.snapshot()
             self.assertEqual(snap_card["candidates"], [{"point": 128, "weight": 0.95}])
 
-            # 5. When ended or in practice mode, live candidates are ignored or empty
+            # 6. When ended or in practice mode, live candidates are ignored or empty
             self.web.card = None
             self.web.state = replace(self.web.state, result=1)
             self.assertEqual(self.web.snapshot()["candidates"], [])
+
+    def test_go_review_candidates_from_cached_analysis(self):
+        self.web.record.update(game="go", size=9, moves=[10, 11, 12])
+        self.web.mode = "review"
+        self.web.cursor = 2
+        self.web.state = replay("go", [10, 11, 12], 9)[-1]
+        with patch.object(self.web, "history", return_value=[10, 11, 12]):
+            with patch.object(self.web, "gomoku_live_candidates", return_value=[]):
+                self.web.review_candidates = {2: [{"point": 40, "weight": 0.72}]}
+                snap = self.web.snapshot()
+                self.assertEqual(snap["candidates"], [{"point": 40, "weight": 0.72}])
+
+                # Switch to play mode -> returns []
+                self.web.mode = "play"
+                self.assertEqual(self.web.snapshot()["candidates"], [])

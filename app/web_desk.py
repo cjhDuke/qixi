@@ -270,10 +270,14 @@ class WebDesk(Desk):
         pv = [p for p in self.card.pv if p != PASS] if self.card and self.stage >= 3 else []
         move_points = [None if p == PASS else p for p in counted]
         curve = list(self.review_curve)
-        candidates = list(self.card.candidates) if self.card and getattr(self.card, "candidates", None) else []
-        if not candidates and s.game == "gomoku" and not s.ended and self.mode != "practice":
-            if getattr(self, "record", None):
+        candidates = []
+        if self.mode in ("review", "branch"):
+            if self.card and getattr(self.card, "candidates", None):
+                candidates = list(self.card.candidates)
+            elif s.game == "gomoku" and not s.ended and getattr(self, "record", None):
                 candidates = self.gomoku_live_candidates()
+            elif s.game == "go" and not s.ended:
+                candidates = list(getattr(self, "review_candidates", {}).get(cursor, ()))
         return {
             "game": game, "size": s.size, "board": list(s.board), "mode": self.mode,
             "turn": s.turn, "ended": s.ended, "moves": len(counted), "total": len(original),

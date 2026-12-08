@@ -88,6 +88,7 @@ class Desk:
         self.recent_records_warning = self.recent_record_error = ""
         self.recent_continue_button = None
         self.review_curve = []
+        self.review_candidates = {}
         self._policy_cache = (None, [])
         self.layout()
         self.new_game()
@@ -674,6 +675,7 @@ class Desk:
     def clear_lessons(self):
         self.quiz.delete(0, "end")
         self.review_curve = []
+        self.review_candidates = {}
         self._policy_cache = (None, [])
 
     def present_lessons(self):
@@ -1524,7 +1526,12 @@ class Desk:
                                                  trial=model, cancelled=cancelled, size=size)
             return lessons(self.engines, game, moves, player, live, model, cancelled, size=size)
         def finish(result):
-            if not live and isinstance(result, tuple) and len(result) == 2:
+            if not live and isinstance(result, tuple) and len(result) == 3:
+                cards, curve, candidates_by_ply = result
+                self.review_curve = curve
+                self.review_candidates = candidates_by_ply
+                done(cards)
+            elif not live and isinstance(result, tuple) and len(result) == 2:
                 cards, curve = result
                 self.review_curve = curve
                 done(cards)

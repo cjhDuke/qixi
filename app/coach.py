@@ -149,18 +149,7 @@ def go_lesson(engine, states, moves, ply, actual, cache):
 
     state = states[ply]
     before = analysis(ply)
-    infos = [m for m in (before.get("moveInfos") or []) if m.get("move", "").upper() != "PASS"]
-    total_visits = sum(m.get("visits", 0) for m in infos)
-    cands = []
-    sorted_infos = sorted(infos, key=lambda m: (m.get("visits", 0), m.get("prior", 0.0)), reverse=True)
-    for info in sorted_infos[:6]:
-        try:
-            pt = go_point(info["move"].upper(), state.size)
-            if pt != PASS:
-                w = (info.get("visits", 0) / total_visits) if total_visits > 0 else info.get("prior", 0.0)
-                cands.append({"point": pt, "weight": round(float(w), 3)})
-        except (TypeError, ValueError):
-            continue
+    cands = _extract_go_candidates(before, state.size)
 
     choice = min(before["moveInfos"], key=lambda m: m["order"])
     pv = [go_point(p, state.size) for p in choice["pv"][:5]]
@@ -210,6 +199,22 @@ def lessons(engines, game, moves, player, live=False, trial=None, cancelled=lamb
         if lesson:
             result.append(lesson)
     return sorted(result, key=lambda lesson: -lesson.priority)[:3]
+
+
+def _extract_go_candidates(analysis_dict, size, top_k=6):
+    infos = [m for m in ((analysis_dict or {}).get("moveInfos") or []) if m.get("move", "").upper() != "PASS"]
+    total_visits = sum(m.get("visits", 0) for m in infos)
+    cands = []
+    sorted_infos = sorted(infos, key=lambda m: (m.get("visits", 0), m.get("prior", 0.0)), reverse=True)
+    for info in sorted_infos[:top_k]:
+        try:
+            pt = go_point(info["move"].upper(), size)
+            if pt != PASS and 0 <= pt < size * size:
+                w = (info.get("visits", 0) / total_visits) if total_visits > 0 else info.get("prior", 0.0)
+                cands.append({"point": pt, "weight": round(float(w), 3)})
+        except (TypeError, ValueError):
+            continue
+    return cands
 
 
 def _batch_gomoku_winrates(net, states):
@@ -349,8 +354,9 @@ def analyze_review(engines, game, moves, player, *, trial=None, cancelled=lambda
     cards = sorted(cards, key=lambda lesson: -lesson.priority)[:3]
 
     if cancelled():
-        return [], []
+        return [], [], {}
     curve = []
+    candidates_by_ply = {}
     if game == "gomoku" and net is not None:
         ply_states = []
         ply_nums = []
@@ -369,12 +375,18 @@ def analyze_review(engines, game, moves, player, *, trial=None, cancelled=lambda
         for ply, st in enumerate(states):
             if ply > 0 and moves[ply - 1] == RESUME:
                 continue
-            info = cache.get(ply, {}).get("rootInfo", {})
-            if "winrate" in info:
-                wr = max(0.0, min(1.0, float(info["winrate"])))
+            info = cache.get(ply, {})
+            root_info = info.get("rootInfo", {})
+            if "winrate" in root_info:
+                wr = max(0.0, min(1.0, float(root_info["winrate"])))
                 curve.append({"ply": move_num, "winrate": round(wr, 3)})
             elif st.ended:
                 wr = 1.0 if st.result == 1 else (0.0 if st.result == -1 else 0.5)
                 curve.append({"ply": move_num, "winrate": round(wr, 3)})
+
+            if 0 <= ply < len(states) and not states[ply].ended:
+                cands = _extract_go_candidates(info, states[ply].size)
+                if cands:
+                    candidates_by_ply[ply] = cands
             move_num += 1
-    return cards, curve
+    return cards, curve, candidates_by_ply
