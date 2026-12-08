@@ -104,6 +104,7 @@ h1,h2,p { margin:0; }
 .stone.light { background:#f6ecdb; border-color:#d5c5ad; }
 .side-rail { border:1px solid var(--line); border-radius:12px; background:#fcfbf8; min-width:0; }
 .tablist { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--control-gap); padding:0 var(--rail-inset); border-bottom:1px solid var(--line); }
+.tablist:empty { display:none; }
 .panel-content { padding:16px var(--rail-inset); }
 .coach-message { font-size:15px; line-height:1.75; color:#3d3d3a; }
 .coach-detail { margin-top:8px; color:var(--muted); }
@@ -124,7 +125,7 @@ h1,h2,p { margin:0; }
 .lesson span:last-child,.note { color:var(--muted); }
 .review-actions { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:var(--control-gap); }
 .review-actions .button { padding-inline:0; min-width:0; }
-.practice-panel { position:relative; padding:12px; border:1px solid var(--line); border-radius:9px; background:rgba(245,240,232,.58); }
+.practice-panel { position:relative; margin-top:0; padding:12px; border:1px solid var(--line); border-radius:9px; background:rgba(245,240,232,.58); }
 .practice-panel .review-head { margin-bottom:7px; }
 .practice-panel .glass-chip { flex:none; font-size:12px; }
 .practice-panel .note { margin-bottom:10px; font-size:13px; line-height:1.5; white-space:pre-line; overflow-wrap:anywhere; }
