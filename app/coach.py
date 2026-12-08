@@ -249,6 +249,25 @@ def eval_gomoku_winrate(net, state) -> float:
     return _batch_gomoku_winrates(net, [state])[0]
 
 
+def gomoku_curve(net, moves, size):
+    """用单次批量推理计算五子棋历史着法（1..N 手）的黑方胜率曲线。"""
+    if net is None or not moves:
+        return []
+    states = replay("gomoku", moves, size)
+    ply_states, ply_nums = [], []
+    move_num = 0
+    for ply in range(1, len(states)):
+        if moves[ply - 1] == RESUME:
+            continue
+        move_num += 1
+        ply_nums.append(move_num)
+        ply_states.append(states[ply])
+    if not ply_states:
+        return []
+    winrates = _batch_gomoku_winrates(net, ply_states)
+    return [{"ply": num, "winrate": round(wr, 3)} for num, wr in zip(ply_nums, winrates)]
+
+
 def analyze_review(engines, game, moves, player, *, trial=None, cancelled=lambda: False, size=None):
     states = replay(game, moves, size)
     net = None

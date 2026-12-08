@@ -193,3 +193,19 @@ class WebReviewTests(unittest.TestCase):
         self.assertIn("curve", state)
         with self.assertRaises(ValueError):
             self.web.dispatch("jump", {"ply": 99})
+
+    def test_loading_midgame_gomoku_backfills_full_winrate_curve(self):
+        import coach as _coach
+        saved = dict(self.web.record)
+        saved.update(id="20261208-120000-abcdef01", game="gomoku", size=15, opponent="本地双人", player=1,
+                     moves=[112, 113, 127, 128], branches=[], dead=[], scored=False)
+        with patch.object(self.web, "_gomoku_eval_net", return_value=object()), \
+             patch.object(_coach, "_batch_gomoku_winrates",
+                          side_effect=lambda net, states: [0.55 + 0.05 * i for i in range(len(states))]):
+            self.assertTrue(self.web.load_record(saved, notify=False))
+            snap = self.web.snapshot()
+            self.assertEqual([pt["ply"] for pt in snap["curve"]], [1, 2, 3, 4])
+            # Placing a 5th move appends ply 5 without losing ply 1..4
+            self.web.dispatch("place", {"point": 142})
+            snap2 = self.web.snapshot()
+            self.assertEqual([pt["ply"] for pt in snap2["curve"]], [1, 2, 3, 4, 5])

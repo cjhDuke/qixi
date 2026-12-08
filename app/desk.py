@@ -841,6 +841,8 @@ class Desk:
         self.choices(record["game"], saved_opponent=record["opponent"])
         self.side.set("执黑" if record["player"] == 1 else "执白")
         self.reset_view(review_only=review_only)
+        if record["game"] == "gomoku" and record["moves"]:
+            self._update_gomoku_curve(full=True)
         if from_library and availability == "missing" and status == "playing":
             self.status.set("原陪练引擎或权重不可用，已打开棋谱复盘。")
         return True
@@ -1061,24 +1063,38 @@ class Desk:
             self.save()
         self.update_board()
         if self.mode == "play" and self.record["game"] == "gomoku":
-            try:
-                from coach import eval_gomoku_winrate
-                net = None
-                if self.record["opponent"] == TRIAL:
-                    net = self.trial()
-                elif self.record["opponent"] in CHECKPOINTS or self.record["opponent"] in LEGACY_OPPONENTS:
-                    net, _ = self.engines.gomoku(next(reversed(CHECKPOINTS)))
-                elif self.record["opponent"] == HUMAN:
-                    net, _ = self.engines.gomoku(next(reversed(CHECKPOINTS)))
-                if net is not None:
-                    wr = eval_gomoku_winrate(net, self.state)
-                    ply = len([p for p in self.history() if p != RESUME])
-                    self.review_curve = [pt for pt in self.review_curve if pt["ply"] != ply]
-                    self.review_curve.append({"ply": ply, "winrate": round(wr, 3)})
-                    self.review_curve.sort(key=lambda pt: pt["ply"])
-            except Exception:
-                pass
+            self._update_gomoku_curve(full=False)
         self.maybe_ai()
+
+    def _gomoku_eval_net(self):
+        opponent = self.record["opponent"]
+        if opponent == TRIAL:
+            return self.trial()
+        if opponent in CHECKPOINTS or opponent in LEGACY_OPPONENTS or opponent == HUMAN:
+            net, _ = self.engines.gomoku(next(reversed(CHECKPOINTS)))
+            return net
+        return None
+
+    def _update_gomoku_curve(self, full=False):
+        try:
+            from coach import eval_gomoku_winrate, gomoku_curve
+            net = self._gomoku_eval_net()
+            if net is None:
+                return
+            moves = self.record["moves"] if full else self.history()
+            total_ply = sum(p != RESUME for p in moves)
+            if total_ply == 0:
+                self.review_curve = []
+                return
+            if full or len(self.review_curve) < total_ply - 1:
+                self.review_curve = gomoku_curve(net, moves, self.record["size"])
+            else:
+                wr = eval_gomoku_winrate(net, self.state)
+                self.review_curve = [pt for pt in self.review_curve if pt["ply"] != total_ply]
+                self.review_curve.append({"ply": total_ply, "winrate": round(wr, 3)})
+                self.review_curve.sort(key=lambda pt: pt["ply"])
+        except Exception:
+            pass
 
     def show_score(self):
         b,w = area_score(self.state.board, self.record["dead"])
