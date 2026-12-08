@@ -88,6 +88,7 @@ class Desk:
         self.recent_records_warning = self.recent_record_error = ""
         self.recent_continue_button = None
         self.review_curve = []
+        self._policy_cache = (None, [])
         self.layout()
         self.new_game()
         self.refresh_recent_records()
@@ -673,6 +674,7 @@ class Desk:
     def clear_lessons(self):
         self.quiz.delete(0, "end")
         self.review_curve = []
+        self._policy_cache = (None, [])
 
     def present_lessons(self):
         self.quiz.delete(0, "end")
@@ -1085,6 +1087,7 @@ class Desk:
             total_ply = sum(p != RESUME for p in moves)
             if total_ply == 0:
                 self.review_curve = []
+                self._policy_cache = (None, [])
                 return
             if full or len(self.review_curve) < total_ply - 1:
                 self.review_curve = gomoku_curve(net, moves, self.record["size"])
@@ -1095,6 +1098,23 @@ class Desk:
                 self.review_curve.sort(key=lambda pt: pt["ply"])
         except Exception:
             pass
+
+    def gomoku_live_candidates(self):
+        if not getattr(self, "record", None) or not isinstance(self.record, dict) or "game" not in self.record:
+            return []
+        key = (self.record["game"], self.record["size"], self.record["opponent"], tuple(self.state.board), self.state.turn)
+        if self._policy_cache[0] == key:
+            return list(self._policy_cache[1])
+        try:
+            net = self._gomoku_eval_net()
+            if net is None:
+                return []
+            from coach import eval_gomoku_policy
+            cands = eval_gomoku_policy(net, self.state)
+            self._policy_cache = (key, tuple(cands))
+            return list(cands)
+        except Exception:
+            return []
 
     def show_score(self):
         b,w = area_score(self.state.board, self.record["dead"])

@@ -3,6 +3,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from dataclasses import replace
 from unittest.mock import patch
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -209,3 +210,36 @@ class WebReviewTests(unittest.TestCase):
             self.web.dispatch("place", {"point": 142})
             snap2 = self.web.snapshot()
             self.assertEqual([pt["ply"] for pt in snap2["curve"]], [1, 2, 3, 4, 5])
+
+    def test_gomoku_live_candidates_and_key_move_priority(self):
+        import coach as _coach
+        self.web.record.update(game="gomoku", size=15, moves=[112, 113])
+        self.web.mode = "play"
+        self.web.card = None
+        mock_net = object()
+        with patch.object(self.web, "_gomoku_eval_net", return_value=mock_net) as eval_net_mock, \
+             patch.object(_coach, "eval_gomoku_policy", return_value=[{"point": 127, "weight": 0.88}]) as policy_mock:
+            # 1. First call computes and caches
+            self.web._policy_cache = (None, [])
+            cands1 = self.web.gomoku_live_candidates()
+            self.assertEqual(cands1, [{"point": 127, "weight": 0.88}])
+            policy_mock.assert_called_once_with(mock_net, self.web.state)
+
+            # 2. Second call hits cache without calling policy again
+            cands2 = self.web.gomoku_live_candidates()
+            self.assertEqual(cands2, [{"point": 127, "weight": 0.88}])
+            policy_mock.assert_called_once()
+
+            # 3. Snapshot includes live candidates when no card
+            snap = self.web.snapshot()
+            self.assertEqual(snap["candidates"], [{"point": 127, "weight": 0.88}])
+
+            # 4. When web.card has candidates, snapshot prioritizes card candidates
+            self.web.card = Lesson(2, 1.0, "测", (), [128], "", ({"point": 128, "weight": 0.95},))
+            snap_card = self.web.snapshot()
+            self.assertEqual(snap_card["candidates"], [{"point": 128, "weight": 0.95}])
+
+            # 5. When ended or in practice mode, live candidates are ignored or empty
+            self.web.card = None
+            self.web.state = replace(self.web.state, result=1)
+            self.assertEqual(self.web.snapshot()["candidates"], [])

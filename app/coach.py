@@ -249,6 +249,57 @@ def eval_gomoku_winrate(net, state) -> float:
     return _batch_gomoku_winrates(net, [state])[0]
 
 
+def eval_gomoku_policy(net, state, top_k=6):
+    """用单次神经网络前向推理返回五子棋当前盘面的 Top-K 候选点及归一化权重（~3-4ms）。"""
+    if net is None or state.ended:
+        return []
+    attack = wins(state, state.turn)
+    if attack:
+        return [{"point": int(q), "weight": 1.0} for q in attack[:top_k]]
+    threats = wins(state, -state.turn)
+    if len(threats) == 1:
+        return [{"point": int(threats[0]), "weight": 1.0}]
+
+    import numpy as np
+    import torch
+    from az import predict_15
+
+    device = next(net.parameters()).device
+    size = state.size
+    cells = size * size
+    board = np.asarray(state.board, dtype=np.int8)
+    turn = state.turn
+    inputs = np.empty((1, 3, cells), dtype=np.float32)
+    inputs[0, 0] = board == turn
+    inputs[0, 1] = board == -turn
+    inputs[0, 2] = 1.0 if turn == 1 else 0.0
+    planes = torch.from_numpy(inputs.reshape(1, 3, size, size)).to(device)
+    with torch.inference_mode():
+        logits, _ = predict_15(net, planes) if size == 15 else net(planes)
+    scores = logits[0].cpu().numpy()
+    legal = np.flatnonzero(board == 0)
+    if legal.size == 0:
+        return []
+    legal_scores = scores[legal]
+    legal_scores = legal_scores - float(np.max(legal_scores))
+    probs = np.exp(legal_scores)
+    total = float(np.sum(probs))
+    if total <= 0:
+        return []
+    probs = probs / total
+    order = np.argsort(-probs)[:top_k]
+    top_probs = probs[order]
+    top_sum = float(np.sum(top_probs))
+    if top_sum <= 0:
+        return []
+    out = []
+    for idx, prob in zip(order, top_probs):
+        weight = round(float(prob / top_sum), 3)
+        if weight >= 0.01:
+            out.append({"point": int(legal[idx]), "weight": weight})
+    return out
+
+
 def gomoku_curve(net, moves, size):
     """用单次批量推理计算五子棋历史着法（1..N 手）的黑方胜率曲线。"""
     if net is None or not moves:
