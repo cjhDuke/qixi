@@ -435,7 +435,7 @@ class Desk:
             row = {field: summary[field] for field in
                    ("id", "game", "size", "moves", "status", "opponent", "savedAt", "title", "revision")}
             self.library_records.append(dict(row, availability=availability))
-        fields = ("id", "game", "size", "moves", "status", "availability", "title")
+        fields = ("id", "game", "size", "moves", "status", "availability", "title", "revision")
         self.recent_records = [{field: row[field] for field in fields} for row in self.library_records[:RECENT_LIMIT]]
         if self.recent_continue_button is not None:
             if self.continue_record_id:

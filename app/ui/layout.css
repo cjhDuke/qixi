@@ -77,7 +77,7 @@ h1,h2,p { margin:0; }
 .record-library-menu :is(button,[role="button"]) { min-width:32px; }
 /* Anchor the original menu to the modal panel, outside the scrolling list. */
 .qixi-record-library .lg-modal-card { contain:layout; }
-.record-library-menu > .lg-menu-card:not([data-phase="ahead"]) {
+.qixi-record-library .record-library-menu > .lg-menu-card:not([data-phase="ahead"]) {
   position:fixed;
   inset:var(--qixi-menu-top, 0px) auto auto var(--qixi-menu-left, 0px);
 }

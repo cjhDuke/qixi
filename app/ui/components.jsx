@@ -262,6 +262,7 @@ function RecordActions({ label, busy, items }) {
     const menu = menuRef.current;
     const trigger = menu.querySelector("button");
     const panel = menu.closest(".lg-modal-card");
+    if (!panel) return;
     let card = null;
     const position = () => {
       const box = trigger.getBoundingClientRect();
@@ -296,27 +297,40 @@ function RecordActions({ label, busy, items }) {
     items={items.map(item => busy && item !== "separator" ? { ...item, disabled: true } : item)} />;
 }
 
-function RecordLibrary({ view, actions }) {
-  const [manage, setManage] = useState(null);
+function RecordManageDialog({ manage, onClose, onRestoreFocus, actions }) {
   const [title, setTitle] = useState("");
   const [manageError, setManageError] = useState("");
   const [saving, setSaving] = useState(false);
-  const managedRecord = useRef("");
-  const closeManage = () => {
-    setManage(null);
-    setManageError("");
-  };
-  const openManage = (kind, record) => {
-    managedRecord.current = record.id;
-    setTitle(record.title || "");
-    setManage({ kind, record });
-  };
-  const restoreRecordFocus = () => {
-    const library = document.getElementById("glass-record-library-dialog");
-    if (!library?.open) return;
-    const trigger = library.querySelector(`[data-record-id="${managedRecord.current}"] .record-library-menu button`);
-    (trigger || library.querySelector("button"))?.focus({ preventScroll: true });
-  };
+
+  useEffect(() => {
+    if (manage) {
+      setTitle(manage.record?.title || "");
+      setManageError("");
+    }
+  }, [manage]);
+
+  return (
+    <Dialog open={Boolean(manage)} onClose={onRestoreFocus} onOpenChange={open => {
+      if (!open && !saving) onClose();
+    }} title={manage?.kind === "rename" ? "重命名棋谱" : `删除“${manage?.record?.title || `${recordGames[manage?.record?.game] || "棋谱"} · ${manage?.record?.size} 路`}”？`}
+      description={manage?.kind === "delete" ? "移到 Windows 回收站，包含该对局的重下分支。" : "标题可留空，最多 80 个 Unicode 字符。"}
+      actions={<><Button disabled={saving} onClick={onClose}>取消</Button><Button destructive={manage?.kind === "delete"} variant={manage?.kind === "rename" ? "filled" : "glass"} loading={saving}
+        onClick={async () => {
+          if (!manage) return;
+          setSaving(true); setManageError("");
+          try {
+            const result = await actions.manageRecord(manage.kind, manage.record, title);
+            if (result === true) onClose();
+            else setManageError(typeof result === "string" ? result : "棋谱操作未完成，请重试。");
+          } finally { setSaving(false); }
+        }}>{manage?.kind === "rename" ? "保存" : "删除对局"}</Button></>}>
+      {manage?.kind === "rename" && <label className="record-rename-field">棋谱标题<Input aria-label="棋谱标题" value={title} onValueChange={value => setTitle(Array.from(value).slice(0, 80).join(""))} /> <span>{Array.from(title).length} / 80</span></label>}
+      {manageError && <p className="recent-records-message recent-records-error" role="alert">{manageError}</p>}
+    </Dialog>
+  );
+}
+
+function RecordLibrary({ view, actions, onManage }) {
   const records = view.recordLibrary?.records || [];
   const filtered = records.filter(record =>
     (view.recordLibraryFilters.game === "all" || record.game === view.recordLibraryFilters.game) &&
@@ -350,29 +364,12 @@ function RecordLibrary({ view, actions }) {
           {record.availability !== "ready" && <span className="glass-chip">{record.availability === "legacy" ? "旧版权重" : "原引擎或权重不可用"}</span>}
         </div><div className="record-library-row-actions"><Button disabled={view.recordLibraryBusy} onClick={() => actions.openRecentRecord(record.id)}>{action}</Button>
           <RecordActions label={`棋谱“${label}”的更多操作`} busy={view.recordLibraryBusy} items={[
-            { label: "重命名", onSelect: () => openManage("rename", record) },
-            { label: "删除对局", destructive: true, onSelect: () => openManage("delete", record) },
+            { label: "重命名", onSelect: () => onManage("rename", record, "library") },
+            { label: "删除对局", destructive: true, onSelect: () => onManage("delete", record, "library") },
           ]} />
         </div></li>;
       })}</ul>
     </div>
-    <Dialog open={Boolean(manage)} onClose={restoreRecordFocus} onOpenChange={open => {
-      if (!open && !saving) closeManage();
-    }} title={manage?.kind === "rename" ? "重命名棋谱" : `删除“${manage?.record?.title || `${recordGames[manage?.record?.game] || "棋谱"} · ${manage?.record?.size} 路`}”？`}
-      description={manage?.kind === "delete" ? "移到 Windows 回收站，包含该对局的重下分支。" : "标题可留空，最多 80 个 Unicode 字符。"}
-      actions={<><Button disabled={saving} onClick={closeManage}>取消</Button><Button destructive={manage?.kind === "delete"} variant={manage?.kind === "rename" ? "filled" : "glass"} loading={saving}
-        onClick={async () => {
-          if (!manage) return;
-          setSaving(true); setManageError("");
-          try {
-            const result = await actions.manageRecord(manage.kind, manage.record, title);
-            if (result === true) closeManage();
-            else setManageError(typeof result === "string" ? result : "棋谱操作未完成，请重试。");
-          } finally { setSaving(false); }
-        }}>{manage?.kind === "rename" ? "保存" : "删除对局"}</Button></>}>
-      {manage?.kind === "rename" && <label className="record-rename-field">棋谱标题<Input aria-label="棋谱标题" value={title} onValueChange={value => setTitle(Array.from(value).slice(0, 80).join(""))} /> <span>{Array.from(title).length} / 80</span></label>}
-      {manageError && <p className="recent-records-message recent-records-error" role="alert">{manageError}</p>}
-    </Dialog>
   </RevealModal>;
 }
 
@@ -387,28 +384,49 @@ function BranchDeletePrompt({ view, actions }) {
   </Dialog>;
 }
 
-function RecentRecord({ record, onOpen }) {
+function RecentRecord({ record, busy, onOpen, onManage }) {
   const game = `${recordGames[record.game]} · ${record.size} 路`;
   const title = record.title || game;
   const meta = `${record.title ? `${game} · ` : ""}${record.moves} 手 · ${recordStatuses[record.status]}`;
   const canResume = record.availability === "ready" && record.status === "playing";
   const action = record.status === "scoring" ? "继续数子" : canResume ? "续下" : "打开复盘";
   return (
-    <li className="recent-record-row">
+    <li className="recent-record-row" data-record-id={record.id}>
       <div className="recent-record-details">
         <strong>{title}</strong><span>{meta}</span>
         {record.availability !== "ready" && <span className="glass-chip recent-record-availability">
           {record.availability === "legacy" ? "旧版权重" : "原引擎或权重不可用"}
         </span>}
       </div>
-      <Button size="md" className="qixi-rounded-action" aria-label={`${action} · ${title} · ${meta}`}
-        onClick={() => onOpen(record.id)}>{action}</Button>
+      <div className="record-library-row-actions">
+        <Button size="md" className="qixi-rounded-action" disabled={busy} aria-label={`${action} · ${title} · ${meta}`}
+          onClick={() => onOpen(record.id)}>{action}</Button>
+        <RecordActions label={`棋谱“${title}”的更多操作`} busy={busy} items={[
+          { label: "重命名", onSelect: () => onManage("rename", record, "recent") },
+          { label: "删除对局", destructive: true, onSelect: () => onManage("delete", record, "recent") },
+        ]} />
+      </div>
     </li>
   );
 }
 
 function DeskControls({ view, actions }) {
   const reviewing = view.route === "review";
+  const [manage, setManage] = useState(null);
+  const managedRef = useRef({ id: "", source: "library" });
+  const openManage = (kind, record, source) => {
+    managedRef.current = { id: record.id, source };
+    setManage({ kind, record });
+  };
+  const restoreManageFocus = () => {
+    const { id, source } = managedRef.current;
+    const host = source === "library"
+      ? document.getElementById("glass-record-library-dialog")
+      : document.getElementById("recent-records");
+    if (!host || (source === "library" && !host.open)) return;
+    const trigger = host.querySelector(`[data-record-id="${id}"] .record-library-menu button`);
+    (trigger || host.querySelector("button"))?.focus({ preventScroll: true });
+  };
   return (
     <>
       {portal("glass-nav",
@@ -471,14 +489,16 @@ function DeskControls({ view, actions }) {
           onClick={actions.refreshRecentRecords}>刷新</Button>
       )}
       {portal("recent-record-list", view.recentRecords.map(record =>
-        <RecentRecord key={record.id} record={record} onOpen={actions.openRecentRecord} />
+        <RecentRecord key={record.id} record={record} busy={view.pending || view.recordLibraryBusy}
+          onOpen={actions.openRecentRecord} onManage={openManage} />
       ))}
       {portal("glass-open-record-library",
         <Button id="open-record-library" size="md" className="qixi-rounded-action" aria-haspopup="dialog"
           onClick={event => actions.openRecordLibrary(event.currentTarget)}>查看全部棋谱</Button>
       )}
       <Setup draft={view.draft} trigger={view.setupTrigger} actions={actions} />
-      <RecordLibrary key={view.recordLibraryInstance} view={view} actions={actions} />
+      <RecordLibrary key={view.recordLibraryInstance} view={view} actions={actions} onManage={openManage} />
+      <RecordManageDialog manage={manage} onClose={() => setManage(null)} onRestoreFocus={restoreManageFocus} actions={actions} />
       <BranchDeletePrompt view={view} actions={actions} />
       {portal("glass-practice-actions", view.practice && <div className="practice-button-grid">
         <Button variant="filled" disabled={!view.practice.canStep} onClick={actions.practiceStep}>
