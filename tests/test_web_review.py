@@ -166,3 +166,14 @@ class WebReviewTests(unittest.TestCase):
         self.assertEqual(self.web.history(), [112, 113, 129])
         self.assertTrue(self.published[-1]["practice"]["canCompare"])
         self.assertIn("暂时无法", self.published[-1]["status"])
+
+    def test_snapshot_pv_and_move_points(self):
+        self.web.record.update(game="go", size=9, moves=[10, PASS, 20])
+        self.web.dispatch("review", {})
+        state = self.published[-1]
+        self.assertEqual(state["movePoints"], [10, None, 20])
+        self.assertEqual(state["pv"], [])
+        self.web.card = Lesson(2, 1.0, "测", (), [30, 40], "")
+        self.web.stage = 3
+        state2 = self.web.snapshot()
+        self.assertEqual(state2["pv"], [30, 40])

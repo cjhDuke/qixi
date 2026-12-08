@@ -180,6 +180,15 @@
       posCtx.clearRect(0, 0, g.width, canvas.height);
       posCtx.drawImage(baseCanvas, 0, 0);
 
+      const boardFont = getComputedStyle(canvas).getPropertyValue('--board-font').trim() || 'Segoe UI, sans-serif';
+      const moveNumbers = new Map();
+      if (state.showMoveNumbers && state.movePoints) {
+        for (let i = 0; i < state.movePoints.length; i += 1) {
+          const pt = state.movePoints[i];
+          if (pt != null) moveNumbers.set(pt, i + 1);
+        }
+      }
+
       posCtx.save();
       posCtx.setLineDash([]);
       posCtx.shadowBlur = 0;
@@ -196,7 +205,9 @@
 
         posCtx.drawImage(sprite.canvas, x - sprite.canvas.width / 2, y - sprite.canvas.height / 2);
 
-        if (p === state.last) {
+        const isLast = p === state.last;
+        const moveNum = moveNumbers.get(p);
+        if (isLast && !moveNum) {
           posCtx.beginPath();
           posCtx.arc(x, y, Math.max(5, g.step * .13), 0, Math.PI * 2);
           posCtx.strokeStyle = black ? '#f4cca9' : '#9c4d34';
@@ -213,6 +224,16 @@
           posCtx.lineTo(x - g.step * .16, y + g.step * .16);
           posCtx.stroke();
         }
+
+        if (moveNum != null) {
+          posCtx.save();
+          posCtx.font = `500 ${Math.max(10, Math.round(g.step * (moveNum >= 100 ? 0.32 : moveNum >= 10 ? 0.38 : 0.44)))}px ${boardFont}`;
+          posCtx.textAlign = 'center';
+          posCtx.textBaseline = 'middle';
+          posCtx.fillStyle = isLast ? (black ? '#f4cca9' : '#9c4d34') : (black ? '#f5efe6' : '#2c221b');
+          posCtx.fillText(String(moveNum), x, y);
+          posCtx.restore();
+        }
       }
       if (state.marks) {
         posCtx.strokeStyle = '#a94729';
@@ -223,6 +244,39 @@
           const y = g.margin + Math.floor(p / g.size) * g.step;
           const r = g.step * .25;
           posCtx.strokeRect(x - r, y - r, r * 2, r * 2);
+        }
+      }
+      if (state.pv && state.pv.length > 0) {
+        const drawnPv = new Set();
+        for (let idx = 0; idx < state.pv.length; idx += 1) {
+          const p = state.pv[idx];
+          if (!Number.isInteger(p) || p < 0 || p >= state.board.length) continue;
+          if (state.board[p] !== 0 || drawnPv.has(p)) continue;
+          drawnPv.add(p);
+          const x = g.margin + (p % g.size) * g.step;
+          const y = g.margin + Math.floor(p / g.size) * g.step;
+          const pvBlack = (idx % 2 === 0 ? state.turn : -state.turn) === 1;
+          const sprite = getStoneSprite(g, pvBlack);
+
+          posCtx.save();
+          posCtx.globalAlpha = 0.72;
+          posCtx.drawImage(sprite.canvas, x - sprite.canvas.width / 2, y - sprite.canvas.height / 2);
+          posCtx.restore();
+
+          posCtx.save();
+          posCtx.strokeStyle = '#a94729';
+          posCtx.lineWidth = 2.2;
+          posCtx.beginPath();
+          posCtx.arc(x, y, sprite.radius * 0.92, 0, Math.PI * 2);
+          posCtx.stroke();
+
+          const seq = String(idx + 1);
+          posCtx.font = `500 ${Math.max(10, Math.round(g.step * (idx >= 99 ? 0.32 : idx >= 9 ? 0.38 : 0.44)))}px ${boardFont}`;
+          posCtx.textAlign = 'center';
+          posCtx.textBaseline = 'middle';
+          posCtx.fillStyle = pvBlack ? '#fff8ef' : '#7c3420';
+          posCtx.fillText(seq, x, y);
+          posCtx.restore();
         }
       }
       posCtx.restore();
@@ -242,6 +296,17 @@
       if (target != null && (pointerInside || focused)) {
         const x = g.margin + (target % g.size) * g.step;
         const y = g.margin + Math.floor(target / g.size) * g.step;
+        const canGhost = state.board[target] === EMPTY && !state.ended &&
+          state.mode !== 'review' && !(state.mode === 'practice' && !state.awaitingMove);
+        if (canGhost) {
+          const ghostBlack = state.turn === 1;
+          const sprite = getStoneSprite(g, ghostBlack);
+          ctx.save();
+          ctx.globalAlpha = 0.36;
+          ctx.drawImage(sprite.canvas, x - sprite.canvas.width / 2, y - sprite.canvas.height / 2);
+          ctx.restore();
+        }
+
         const r = g.step * .43;
         const arm = r * .48;
         ctx.strokeStyle = focused ? '#265a46' : '#47735f';
@@ -263,6 +328,8 @@
       return [next.size, next.board.join(','), next.last == null ? '' : next.last,
         (next.marks || []).join(','), (next.dead || []).join(','), next.mode || '',
         next.ended ? 1 : 0, next.canPass ? 1 : 0,
+        next.turn || 1, (next.pv || []).join(','), (next.movePoints || []).join(','),
+        next.showMoveNumbers ? 1 : 0,
         next.mode === 'practice' && next.practice ? (next.practice.awaitingMove ? 1 : 0) : ''].join('|');
     }
 
@@ -358,6 +425,10 @@
           mode: next.mode || 'play',
           ended: Boolean(next.ended),
           canPass: Boolean(next.canPass),
+          turn: next.turn === -1 ? -1 : 1,
+          pv: Array.isArray(next.pv) ? next.pv.slice() : [],
+          movePoints: Array.isArray(next.movePoints) ? next.movePoints.slice() : [],
+          showMoveNumbers: Boolean(next.showMoveNumbers),
           awaitingMove: Boolean(next.practice?.awaitingMove)
         };
         if (key !== previous) drawnKey = '';

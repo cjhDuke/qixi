@@ -12,7 +12,7 @@ const gameRules = {
   gomoku15: "15 × 15 自由规则 · 五连及以上获胜",
 };
 
-let state;
+let showMoveNumbers = false;
 let stateText;
 let draft;
 let setupTrigger;
@@ -291,8 +291,8 @@ const actions = {
   changeSetting,
   opponents: currentOpponents,
   rules: type => gameRules[type],
-  closeNotice() {
-    notice = undefined;
+  toggleMoveNumbers() {
+    showMoveNumbers = !showMoveNumbers;
     render();
   },
 };
@@ -363,7 +363,7 @@ function render(origin) {
     byId("last-move").hidden = !state.lastLabel;
     byId("move-separator").hidden = !state.lastLabel;
     updateText(byId("last-move"), state.lastLabel ? "末手 " + state.lastLabel : "");
-    byId("board-tools").hidden = mode === "practice" || (!state.canPass && !state.canScore && !state.canResume);
+    byId("board-tools").hidden = !state.moves && (mode === "practice" || (!state.canPass && !state.canScore && !state.canResume));
     updateText(byId("review-step"), state.moves + " / " + state.total);
     byId("review-nav").hidden = mode === "practice";
     byId("practice-panel").hidden = !practice;
@@ -382,7 +382,7 @@ function render(origin) {
     renderLessons();
     byId("branch-empty").hidden = state.branches.length !== 0;
     renderRecentRecordMessages();
-    boardView.render(state);
+    boardView.render({ ...state, showMoveNumbers });
   }
 
   window.renderQixiGlass({
@@ -405,6 +405,8 @@ function render(origin) {
     hintLabel: state?.hintLabel || "获取提示",
     hintDisabled: !state || state.hintDisabled || mode === "practice",
     continueRecordId: state?.continueRecordId,
+    showMoveNumbers,
+    hasMoves: Boolean(state?.moves),
   }, actions);
   if (origin && reveal) {
     window.qixiAnimateReveal(reveal, origin, { kind: revealingPage ? "page" : "inline" });

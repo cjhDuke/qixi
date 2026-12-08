@@ -255,6 +255,8 @@ class WebDesk(Desk):
         if self.card and self.stage >= 2:
             marks.update(self.card.region)
         cursor = self.record["branches"][self.branch]["ply"] if self.mode == "branch" else self.cursor
+        pv = [p for p in self.card.pv if p != PASS] if self.card and self.stage >= 3 else []
+        move_points = [None if p == PASS else p for p in counted]
         return {
             "game": game, "size": s.size, "board": list(s.board), "mode": self.mode,
             "turn": s.turn, "ended": s.ended, "moves": len(counted), "total": len(original),
@@ -280,6 +282,8 @@ class WebDesk(Desk):
             "branches": [{"index": i, "ply": self.move_number(b["ply"])} for i, b in enumerate(self.record["branches"])],
             "branchRevision": self.branch_revision,
             "activeBranch": self.branch if self.mode == "branch" else None,
+            "pv": pv,
+            "movePoints": move_points,
         }
 
     web_snapshot = snapshot
