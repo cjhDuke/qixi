@@ -439,6 +439,10 @@ function renderRecentRecordMessages() {
   byId("recent-record-error").hidden = !state.recentRecordError;
 }
 
+function haveOriginalMoves() {
+  return state.total > 0;
+}
+
 function renderWinrateChart(containerId, curve, currentPly, interactive) {
   const container = byId(containerId);
   if (!container) return;
