@@ -37,6 +37,10 @@ POST 请求必须是 `application/json`，正文上限 64 KiB，顶层必须为�
 | `deleteBranch` | `index`、`revision` | 按当前棋谱的 `branchRevision` 校验分支列表版本，只移除该分支并保存。删除活动分支会取消待处理的 AI 应手，回到原局的分支起点。响应附加 `branchDeleteError`。 |
 | `openRecord` | 无 | 从棋谱库显式打开外部 JSON 选择器。响应附加 `recordOpened`（布尔值）与 `recordOpenError`（空字符串表示取消或成功）。 |
 | `importModels` | 无 | 打开模型导入选择器。可能等待用户处理对话框。 |
+| `installCloudEngine` | 无 | 异步下载并校验官方 Windows OpenCL 训练引擎。 |
+| `selectCloudEngine` | 无 | 打开本机文件选择器，选择已安装的官方 KataGo 可执行文件。 |
+| `startCloudTraining` | `username`、`password`、`games`；可选 `backend`、`device` | 启动官方 `contribute` 进程。`games` 为 1–64；`backend` 为 `opencl`、`cuda` 或 `tensorrt`；`device` 为 0–255 或 `null`，留空时自动选择。账号不写入配置文件或进程命令行，也不进入状态快照。 |
+| `stopCloudTraining`、`forceStopCloudTraining` | 无 | 前者要求引擎结束当前对局并上传，后者立即停止未完成对局；关闭桌面也会立即停止进程。 |
 | `refreshRecentRecords` | 无 | 扫描应用棋谱目录，刷新最近棋谱和继续上局候选。 |
 | `openRecentRecord` | `id` | 以 JSON 内部编号查找应用目录中已索引的棋谱。待数子的围棋回到数子界面，可续下的棋局回到末手，其余棋局打开复盘。 |
 | `pass`、`score`、`resume`、`previous`、`next`、`play`、`review`、`analyze`、`hint`、`restart`、`compare` | 无 | 具体可用性取决于棋种、当前局面、模式和异步任务状态。无效状态按动作错误返回。 |
@@ -44,6 +48,8 @@ POST 请求必须是 `application/json`，正文上限 64 KiB，顶层必须为�
 | `practiceLine` | `line` | 切到学生走法 `trial`、实战对照 `actual` 或参考变化 `reference`。 |
 
 状态对象由 `WebDesk.snapshot()` 构造。字段为 `game`（上述棋种标识）、`size`、`board`（扁平棋盘）、`mode`、`turn`、`ended`、`moves`、`total`、`last`、`lastLabel`、`status`、`notes`、`marks`、`dead`、`opponent`、`side`、`opponents`、`canPrevious`、`canNext`、`hintLabel`、`hintDisabled`、`canAnalyze`、`canPass`、`canScore`、`canResume`、`busy`、`lessons`、`selectedLesson`、`branches`、`activeBranch`、`practice`、`pv`、`movePoints`、`curve`、`candidates`。`opponents` 按四种棋种标识映射对手列表。`lessons` 和 `branches` 的条目均含 `index` 和 `ply`。`lessons.ply` 是棋面手数，跳过围棋恢复对弈标记。布尔能力字段用于界面显示，后端仍按实际状态校验动作。`pv` 在复盘且 `stage >= 3` 时返回 AI 参考变化点位数组（过滤 `PASS`），否则返回 `[]`。`movePoints` 返回全盘历史落子点位数组（`PASS` 对应 `None`，用于按需绘制手数标记）。`curve` 返回胜率走势数组 `[{"ply": int, "winrate": float}]`。`candidates` 返回当前选中关键手或 AI 候选点的数组 `[{"point": int, "weight": float}]`。
+
+`cloudTraining` 为云端训练状态，含 `phase`、`message`、`engine`、`logs` 和本次进程检测到的上传数 `uploaded`。安装、连接和对弈均异步进行；日志由后台线程读取，状态变化经 Tk 主线程发布。`running` 表示客户端已连接服务器，并不证明已经完成上传。上传数量只统计官方客户端报告成功的日志行，最终记录以官方贡献页面为准。用户名和密码不进入快照；密码通过一次性本机命名管道交给训练引擎。
 
 `recentRecords` 含最近保存的至多六份棋谱，按文件修改时间降序排列。每项含 `id`、`game`（`go` 或 `gomoku`）、`size`、`moves`（原局手数，计入停着，跳过恢复对弈标记）、`status`（`playing`、`scoring` 或 `finished`）和 `availability`（`ready`、`legacy` 或 `missing`）。`continueRecordId` 为最近一份可恢复棋谱的编号，候选可在六条以外，无候选时为 `null`。`recentRecordsWarning` 提示目录中无法读取的棋谱，`recentRecordError` 说明单次打开失败，均以空字符串表示无提示。棋谱删除、读入校验失败或切换前无法保存当前对局时，动作返回带反馈的当前快照。
 
@@ -58,3 +64,11 @@ POST 请求必须是 `application/json`，正文上限 64 KiB，顶层必须为�
 错误响应体为 `{"error":"代码"}`。实现中可见的状态码与错误为：421 `invalid_host`。403 `unauthorized`。400 `invalid_json`、`invalid_body`、`invalid_action`、`action_failed`。413 `too_large`。415 `json_required`。404 `not_found`。503 `starting`。500 `invalid_ui`。无法序列化快照时 `_safe_json` 返回 200 和 `state_unavailable` 错误体。动作参数/状态校验失败映射为 `invalid_action`。分发期间其他异常映射为 `action_failed`，均为 400。不要向调用者暴露 Python 异常。
 
 HTTP 处理线程把动作排进队列。Tk 每 40 ms 在主线程处理队列。动作处理后发布快照，再以该快照回应。引擎任务可异步运行：提交后状态可能显示 `busy`，后续 `GET /api/state` 反映完成结果。当前 UI 在忙碌状态延迟 190 ms 轮询，否则延迟 650 ms（`desk.js` 的 `setTimeout`）。这是客户端调度值，不是服务端保证。维护动作分发或快照时，保持 Tk 主线程边界、动作前置条件校验、状态字段与 UI 消费处同步更新。
+
+`cloudTraining.boards` 是当前贡献会话内有限数量的局面快照，按最后收到棋步的新旧排序。每条仅含 `id`、`width`、`height`、棋盘颜色数组 `board`、`moveNumber`、`last`（停着为 `null`）、`lastColor`、`blackWinrate`（落子前黑方估计胜率，可能为 `null`）及 `status`（`live`、`uploaded`、`finished` 或 `ended`）。不传输引擎原始 JSON、账号或任务里的文本字段。
+
+### 训练与算力
+
+`GET /api/training` 返回自对弈训练状态（轮次、局数、样本、棋盘、逐轮损失、检查点与计算位置）。`POST /api/training` 接受 `{"action":"start","rounds":1}`（轮数 1–20）或 `{"action":"stop"}`。两者沿用环回服务的会话认证。任务切换页面时继续运行，退出棋习时停止。
+
+`setRemoteCompute` 接受 `play`、`training`、`contribution` 三个 SSH Host 别名字符串，空串表示本机。当前会话的配置在 `remoteCompute` 快照字段中发布；`POST /api/compute-check` 仅在用户点击测试时对 `{"alias":"qixi-gpu"}` 发起 SSH 能力检查。配置本身不包含凭据、不主动连接，也不迁移已经启动的训练任务。对局 AI 正忙时禁止切换其算力，避免已有计算结果混入新配置。

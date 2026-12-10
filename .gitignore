@@ -3,6 +3,11 @@
 /runtime/
 /dist/
 
+# Remote worker local binaries and generated contribution data
+/bin/
+/contribution-data/
+/cache/
+
 # Downloaded KataGo engine, network, and engine logs
 /app/models/katago/
 

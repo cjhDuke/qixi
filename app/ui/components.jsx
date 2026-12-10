@@ -6,6 +6,8 @@ import { animateReveal } from "./reveal.js";
 
 const navItems = [
   { value: "play", label: "对局室" },
+  { value: "training", label: "本地训练" },
+  { value: "contribute", label: "远程贡献" },
   { value: "report", label: "训练报告" },
 ];
 const tools = [
@@ -373,6 +375,182 @@ function RecordLibrary({ view, actions, onManage }) {
   </RevealModal>;
 }
 
+const contributionStatuses = {
+  live: "对弈中", uploaded: "已上传", finished: "已结束，未确认上传", ended: "会话已结束",
+};
+
+function ContributionWinrate({ points }) {
+  if (points.length < 2) return null;
+  const first = points[0][0], last = points.at(-1)[0];
+  const plot = points.map(([ply, rate]) => [8 + (ply - first) * 224 / Math.max(1, last - first), 6 + (1 - rate) * 68].join(",")).join(" ");
+  return <figure className="cloud-winrate">
+    <figcaption>黑方估计胜率 · 落子前</figcaption>
+    <svg viewBox="0 0 240 80" role="img" aria-label={"第 " + first + " 到 " + last + " 手的黑方估计胜率，虚线为 50%"}>
+      <line x1="8" y1="40" x2="232" y2="40" />
+      <polyline points={plot} />
+    </svg>
+    <div className="cloud-chart-axis"><span>第 {first} 手</span><span>第 {last} 手</span></div>
+  </figure>;
+}
+
+function ContributionBoard({ games }) {
+  const [selectedId, select] = useState("");
+  const game = games.find(entry => entry.id === selectedId) || games[0];
+  const currentId = game?.id ?? "";
+  useEffect(() => { if (currentId !== selectedId) select(currentId); }, [currentId, selectedId]);
+  if (!game) {
+    return <p className="cloud-empty">等 KataGo 开始落子后，这里会显示实际局面。连接、下载模型或显卡自检时还没有棋盘。</p>;
+  }
+  const gap = 20, margin = 20, radius = 8.8;
+  const edgeX = (game.width - 1) * gap + margin;
+  const edgeY = (game.height - 1) * gap + margin;
+  const opening = new Set(game.openingPoints);
+  const lastPoint = game.last === null ? "" : "ABCDEFGHJKLMNOPQRSTUVWXYZ"[game.last % game.width] + (game.height - Math.floor(game.last / game.width));
+  const stats = [
+    ["黑方估计胜率", typeof game.blackWinrate === "number" ? (game.blackWinrate * 100).toFixed(1) + "%" : "—"],
+    ["黑方预计领先", typeof game.blackLead === "number" ? (game.blackLead > 0 ? "+" : "") + game.blackLead.toFixed(1) + " 目" : "—"],
+    ["本手搜索访问", game.visits?.toLocaleString() ?? "—"],
+    ["盘上棋子", "黑 " + game.blackStones + " · 白 " + game.whiteStones],
+    ["提子（初始局面后）", "黑 " + game.blackCaptures + " · 白 " + game.whiteCaptures],
+    ["停着（初始局面后）", game.passes],
+  ];
+  return <>
+    <label className="cloud-game-picker">选择对局
+      <select value={game.id} onChange={event => select(event.target.value)}>
+        {games.map(entry => <option key={entry.id} value={entry.id}>
+          {entry.width}×{entry.height} · {entry.id.slice(-8)} · {contributionStatuses[entry.status]}
+        </option>)}
+      </select>
+    </label>
+    <div className="cloud-dashboard">
+      <div className="cloud-board-panel">
+        <div className="cloud-badges">
+          <strong>{contributionStatuses[game.status]} · 第 {game.moveNumber} 手</strong>
+          <span>{game.lastColor === 1 ? "黑" : "白"}方{game.last === null ? "停着" : "落子 " + lastPoint}</span>
+        </div>
+        <svg className="cloud-board" viewBox={["0", "0", edgeX + margin, edgeY + margin].join(" ")}
+          role="img" aria-label={"第 " + game.moveNumber + " 手，" + game.width + " 乘 " + game.height + " 路围棋局面"}>
+          <g className="cloud-grid-lines">
+            {Array.from({ length: game.width }, (_, i) => <line key={i} x1={margin + gap * i} x2={margin + gap * i} y1={margin} y2={edgeY} />)}
+            {Array.from({ length: game.height }, (_, i) => <line key={i} x1={margin} x2={edgeX} y1={margin + gap * i} y2={margin + gap * i} />)}
+          </g>
+          {game.board.map((color, p) => {
+            if (!color) return null;
+            const x = margin + gap * (p % game.width), y = margin + gap * Math.floor(p / game.width);
+            return <g key={p}>
+              <circle cx={x} cy={y} r={radius} className={color === 1 ? "cloud-stone black" : "cloud-stone white"} />
+              {opening.has(p) && <circle cx={x} cy={y} r={4} className={"cloud-opening " + (color === 1 ? "white" : "black")} />}
+              {game.last === p && <circle cx={x} cy={y} r={2.5} className={color === 1 ? "cloud-last white" : "cloud-last black"} />}
+            </g>;
+          })}
+        </svg>
+        {(game.setupStones > 0 || game.initialTurnNumber > 0) &&
+          <p className="cloud-note">
+            初始布局 {game.setupStones} 子{opening.size > 0 && "（空心圈标记）"}，接续起点第 {game.initialTurnNumber} 手，之后已走 {game.movesSinceStart} 手。
+          </p>}
+      </div>
+      <aside className="cloud-game-stats" aria-label="单局数据">
+        <h3>单局数据</h3>
+        <dl className="cloud-stat-grid">
+          {stats.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+        </dl>
+        <p className="cloud-note">胜率和目差是本手落子前的估计，不是终局结果。</p>
+        <ContributionWinrate points={game.winrates || []} />
+      </aside>
+    </div>
+  </>;
+}
+
+function CloudTrainingPage({ view, actions }) {
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [games, setGames] = useState("4");
+  const [backend, setBackend] = useState("opencl");
+  const [device, setDevice] = useState("");
+  const [error, setError] = useState("");
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsTrigger = useRef(null);
+  const cloud = view.cloudTraining || {};
+  const active = ["starting", "running", "stopping"].includes(cloud.phase);
+  const locked = active || cloud.phase === "installing" || view.pending;
+  const remote = view.remoteCompute?.contribution;
+  const closeSettings = () => { setSettingsOpen(false); setPassword(""); setError(""); };
+  useEffect(() => {
+    if (view.route !== "contribute") closeSettings();
+  }, [view.route]);
+  const start = async () => {
+    const count = Number(games);
+    if (!username.trim() || !password) { setError("请填写已验证邮箱的 KataGo 账号和密码。"); return; }
+    if (!Number.isInteger(count) || count < 1 || count > 64) { setError("同时对局数必须是 1 到 64 的整数。"); return; }
+    if (device && (!/^\d+$/.test(device) || Number(device) > 255)) { setError("显卡编号须为 0 到 255 的整数，或留空自动选择。"); return; }
+    if (!remote && !cloud.engine) { setError("请先安装或选择训练引擎。"); return; }
+    setError("");
+    const started = await actions.startCloudTraining(username, password, count, backend, device ? Number(device) : null);
+    if (started) closeSettings();
+    else setPassword("");
+  };
+  const boards = cloud.boards || [], perf = cloud.performance;
+  const runningCount = Math.max(boards.filter(game => game.status === "live").length, (cloud.started || 0) - (cloud.completed || 0));
+  const totals = [
+    ["进行中", active ? runningCount : 0],
+    ["已开局", cloud.started || 0],
+    ["已结束", cloud.completed || 0],
+    ["已上传", cloud.uploaded || 0],
+    ["每秒落子", perf ? perf.movesPerSecond.toFixed(2) : "—"],
+    ["每秒神经网络评估", perf ? perf.nnEvalsPerSecond.toFixed(1) : "—"],
+  ];
+  return <>
+    <section className="report-panel cloud-content" aria-labelledby="cloud-live-title">
+      <div className="cloud-live-header">
+        <h2 className="report-panel-title" id="cloud-live-title">实时跑谱</h2>
+        <div className="cloud-buttons">
+          <Button size="md" aria-haspopup="dialog" onClick={event => { settingsTrigger.current = event.currentTarget; setSettingsOpen(true); }}>贡献设置</Button>
+          {active && <Button disabled={view.pending || cloud.phase === "stopping"} onClick={actions.stopCloudTraining}>完成后停止</Button>}
+          {active && <Button disabled={view.pending} onClick={actions.forceStopCloudTraining}>立即停止</Button>}
+        </div>
+      </div>
+      <div className="cloud-status" role="status">
+        <strong>{cloud.message || "尚未开始贡献。"}</strong>
+        <span>算力：{active ? cloud.execution === "remote" ? "远程" : "本机" : remote ? "远程 · " + remote : "本机"}</span>
+        {cloud.download && cloud.message?.startsWith("正在下载") && <label className="cloud-download-progress">下载进度
+          <progress value={cloud.download.received} max={cloud.download.total} />
+          {Math.floor(cloud.download.received / cloud.download.total * 100)}%
+        </label>}
+      </div>
+      <dl className="cloud-stat-grid cloud-session-stats" aria-label="本次会话统计">
+        {totals.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+      </dl>
+      {perf && <p className="cloud-note">速度来自 KataGo 最近一次采样（{perf.seconds.toFixed(0)} 秒内）。</p>}
+      <ContributionBoard games={boards} />
+      {cloud.logs?.length > 0 && <details className="cloud-log"><summary>运行日志</summary><pre>{cloud.logs.join("\n")}</pre></details>}
+    </section>
+    <RevealModal id="cloud-settings-dialog" className="cloud-settings-dialog" open={settingsOpen}
+      trigger={settingsTrigger.current} onOpenChange={closeSettings} title="贡献设置" closeButton={false} size="lg"
+      footer={<><Button onClick={closeSettings}>关闭</Button>{!active &&
+        <Button variant="filled" disabled={locked} onClick={start}>开始贡献</Button>}</>}>
+      <div className="cloud-content">
+        <p>用 KataGo 生成自我对弈数据并上传到官方训练。模型和任务由服务器安排。</p>
+        <div className="cloud-links"><a href="https://katagotraining.org/accounts/signup/" target="_blank" rel="noopener noreferrer">注册并验证账号 ↗</a><a href="https://katagotraining.org/contributions/" target="_blank" rel="noopener noreferrer">查看我的贡献 ↗</a></div>
+        <p><strong>算力：{remote ? "远程 · " + remote : "本机"}</strong></p>
+        {!remote && <div className="cloud-engine"><strong>训练引擎</strong><span className="cloud-engine-path" title={cloud.engine || ""}>{cloud.engine || "尚未安装或选择"}</span>
+          <div className="cloud-buttons"><Button size="md" disabled={locked} onClick={actions.installCloudEngine}>安装或更新 OpenCL 引擎</Button><Button size="md" disabled={locked} onClick={actions.selectCloudEngine}>选择其他官方引擎…</Button></div>
+        </div>}
+        <div className="cloud-fields">
+          <label>用户名<input autoComplete="username" value={username} disabled={active} onChange={event => setUsername(event.target.value)} /></label>
+          <label>密码<input type="password" autoComplete="off" value={password} disabled={active} onChange={event => setPassword(event.target.value)} /></label>
+          <label>同时对局数<input type="number" min="1" max="64" value={games} disabled={active} onChange={event => setGames(event.target.value)} /></label>
+        </div>
+        <details className="cloud-advanced"><summary>显卡选择（可选）</summary><div className="cloud-device-fields">
+          <label>所选引擎类型<select value={backend} disabled={active} onChange={event => setBackend(event.target.value)}><option value="opencl">OpenCL</option><option value="cuda">CUDA</option><option value="tensorrt">TensorRT</option></select></label>
+          <label>显卡编号<input type="number" min="0" max="255" placeholder="自动选择" value={device} disabled={active} onChange={event => setDevice(event.target.value)} /></label>
+        </div><p>留空时由 KataGo 自动选择；指定编号时请与所选引擎类型一致。</p></details>
+        <p className="cloud-note">密码不保存。关闭棋习会停止任务；未完成对局不会上传。</p>
+        {error && <p className="recent-records-error" role="alert">{error}</p>}
+      </div>
+    </RevealModal>
+  </>;
+}
+
 function BranchDeletePrompt({ view, actions }) {
   const target = view.branchDeleteTarget;
   return <Dialog id="glass-branch-delete-dialog" open={Boolean(target)} onOpenChange={open => { if (!open && !view.pending) actions.closeDeleteBranch(); }}
@@ -430,10 +608,11 @@ function DeskControls({ view, actions }) {
   return (
     <>
       {portal("glass-nav",
-        <SegmentedControl aria-label="主导航" size="lg" items={navItems} value={view.route === "report" ? "report" : "play"}
-          onValueChange={value => value === "report"
-            ? actions.report(portalButton("glass-nav", 1))
-            : actions.play(portalButton("glass-nav", 0))} />
+        <nav className="qixi-main-nav" aria-label="主导航">
+          {navItems.map(({ value, label }) => <button key={value} type="button"
+            aria-current={(view.route === "review" ? "play" : view.route) === value ? "page" : undefined}
+            onClick={event => actions[value](event.currentTarget)}>{label}</button>)}
+        </nav>
       )}
       {portal("glass-main-actions",
         <>
@@ -497,6 +676,7 @@ function DeskControls({ view, actions }) {
           onClick={event => actions.openRecordLibrary(event.currentTarget)}>查看全部棋谱</Button>
       )}
       <Setup draft={view.draft} trigger={view.setupTrigger} actions={actions} />
+      {portal("glass-contribution-page", <CloudTrainingPage view={view} actions={actions} />)}
       <RecordLibrary key={view.recordLibraryInstance} view={view} actions={actions} onManage={openManage} />
       <RecordManageDialog manage={manage} onClose={() => setManage(null)} onRestoreFocus={restoreManageFocus} actions={actions} />
       <BranchDeletePrompt view={view} actions={actions} />

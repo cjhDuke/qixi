@@ -4,6 +4,7 @@ import os
 import queue
 import sys
 import threading
+import webbrowser
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -16,6 +17,7 @@ import torch
 
 from az import best, load_net, searches
 from coach import lessons, practice_commentary, practice_reply
+from cloud_training import CloudTraining
 from engines import CHECKPOINTS, LEGACY_OPPONENTS, Engines, LEVELS, go_point
 from evaluation import qualifies
 from game_library import RecordLibrary, normalize_record_title, read_record, summarize_record
@@ -62,6 +64,7 @@ class Desk:
         root.geometry("1080x705")
         root.minsize(850, 570)
         self.engines = Engines()
+        self.cloud_training = CloudTraining()
         self.trial_path = ROOT / "runs/local-smoke/round-00003.pt"
         self.trial_net = None
         self.ticket = 0
@@ -137,6 +140,7 @@ class Desk:
         tk.Label(header, text="棋习", font=("Microsoft YaHei UI", -24, "bold"), bg=dark, fg=white).pack(side="left")
         tk.Label(header, text="对局室", font=small_font, bg=dark, fg="#ccded3").pack(side="left", padx=12)
         ttk.Button(header, text="新开一局", command=self.new_game, style="Accent.TButton").pack(side="right")
+        ttk.Button(header, text="云端训练", command=self.show_cloud_training, style="Header.TButton").pack(side="right", padx=6)
         report = ROOT / "runs/gomoku-v2-50-125-200/training-summary.html"
         if report.is_file():
             ttk.Button(header, text="训练报告", command=lambda: os.startfile(report), style="Header.TButton").pack(side="right", padx=6)
@@ -331,7 +335,7 @@ class Desk:
         while True:
             task = self.jobs.get()
             if task is None:
-                self.engines.go.close()
+                self.engines.close()
                 return
             ticket, fn, done = task
             if ticket != self.ticket:
@@ -387,14 +391,15 @@ class Desk:
 
     def saved_model_version(self, game, opponent):
         try:
+            remote = getattr(self.engines, "remote", None) is not None
             if game == "go" and opponent == "KataGo":
-                if all(path.is_file() for path in (ASSETS / "katago.exe", ASSETS / NETWORK, ROOT / "go_analysis.cfg")):
+                if remote or all(path.is_file() for path in (ASSETS / "katago.exe", ASSETS / NETWORK, ROOT / "go_analysis.cfg")):
                     return f"{VERSION}/{NETWORK}"
             elif game == "gomoku" and opponent == TRIAL and self.trial_path.is_file():
                 return self.trial_path.name
             elif game == "gomoku" and (opponent in CHECKPOINTS or opponent in LEVELS):
                 path, meta = self.engines.gomoku_metadata(opponent)
-                if path.is_file() and isinstance(meta["sha256"], str):
+                if (remote or path.is_file()) and isinstance(meta["sha256"], str):
                     return meta["sha256"]
         except (OSError, ValueError, KeyError, TypeError, RecursionError, OverflowError):
             pass  # The record still opens for review when its saved model is unavailable.
@@ -1617,6 +1622,95 @@ class Desk:
                 self.status.set("可继续提示，或尝试自己的走法。")
             self.get_lessons(True, done)
 
+    def show_cloud_training(self):
+        """备用 Tk 界面与 Web 界面共用同一个训练管理器。"""
+        window = tk.Toplevel(self.root)
+        window.title("KataGo 云端训练")
+        window.geometry("690x610")
+        window.transient(self.root)
+        body = ttk.Frame(window, padding=16)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="为 KataGo 官方训练提供自我对弈数据", font=("Microsoft YaHei UI", 13, "bold")).pack(anchor="w")
+        ttk.Label(body, text="使用官方账号登录。训练使用本机显卡和网络，模型与任务由官方服务器安排。\n关闭棋习会立即停止训练，未完成的对局不会上传。", wraplength=650).pack(anchor="w", pady=(6, 10))
+        links = ttk.Frame(body)
+        links.pack(fill="x")
+        ttk.Button(links, text="注册账号", command=lambda: webbrowser.open("https://katagotraining.org/accounts/signup/")).pack(side="left")
+        ttk.Button(links, text="查看贡献", command=lambda: webbrowser.open("https://katagotraining.org/contributions/")).pack(side="left", padx=6)
+        ttk.Button(links, text="下载官方引擎", command=lambda: act(self.cloud_training.install)).pack(side="left", padx=6)
+
+        def choose_engine():
+            selected = filedialog.askopenfilename(parent=window, title="选择官方 KataGo 引擎", filetypes=[("KataGo", "*.exe")])
+            if selected:
+                act(lambda: self.cloud_training.select_engine(selected))
+
+        ttk.Button(links, text="选择其他引擎…", command=choose_engine).pack(side="left")
+        engine = tk.StringVar()
+        ttk.Label(body, textvariable=engine, wraplength=650).pack(anchor="w", pady=6)
+        form = ttk.Frame(body)
+        form.pack(fill="x")
+        username, password, games = tk.StringVar(), tk.StringVar(), tk.StringVar(value="4")
+        backend, device = tk.StringVar(value="opencl"), tk.StringVar()
+        for row, (label_text, variable, hidden) in enumerate((("用户名", username, False), ("密码", password, True), ("同时对局数（1–64）", games, False))):
+            ttk.Label(form, text=label_text).grid(row=row, column=0, sticky="w", pady=4)
+            ttk.Entry(form, textvariable=variable, show="•" if hidden else "").grid(row=row, column=1, sticky="ew", padx=8, pady=4)
+        form.columnconfigure(1, weight=1)
+        ttk.Label(form, text="引擎类型 / 显卡编号（可留空）").grid(row=3, column=0, sticky="w", pady=4)
+        device_row = ttk.Frame(form)
+        device_row.grid(row=3, column=1, sticky="ew", padx=8)
+        ttk.Combobox(device_row, textvariable=backend, values=("opencl", "cuda", "tensorrt"), state="readonly", width=12).pack(side="left")
+        ttk.Entry(device_row, textvariable=device, width=8).pack(side="left", padx=8)
+        ttk.Label(body, text="密码不会保存；OpenCL 支持多种显卡，也可选择官方 CUDA 等版本。", wraplength=650).pack(anchor="w", pady=6)
+        controls = ttk.Frame(body)
+        controls.pack(fill="x")
+
+        def act(operation):
+            try:
+                operation()
+            except (ValueError, OSError) as exc:
+                messagebox.showerror("云端训练", str(exc), parent=window)
+
+        def start():
+            try:
+                count = int(games.get())
+                gpu = int(device.get()) if device.get().strip() else None
+            except ValueError:
+                messagebox.showerror("云端训练", "对局数和显卡编号须为整数。", parent=window)
+                return
+            act(lambda: self.cloud_training.start(username.get(), password.get(), count, backend.get(), gpu))
+            password.set("")
+
+        start_button = ttk.Button(controls, text="开始训练", command=start)
+        start_button.pack(side="left")
+        stop_button = ttk.Button(controls, text="完成当前对局后停止", command=self.cloud_training.stop)
+        stop_button.pack(side="left", padx=6)
+        force_button = ttk.Button(controls, text="立即停止", command=lambda: self.cloud_training.stop(force=True))
+        force_button.pack(side="left")
+        status = tk.StringVar()
+        ttk.Label(body, textvariable=status, wraplength=650).pack(anchor="w", pady=8)
+        log = tk.Text(body, height=9, wrap="word", state="disabled")
+        log.pack(fill="both", expand=True)
+
+        def refresh():
+            if not window.winfo_exists():
+                return
+            snapshot = self.cloud_training.snapshot()
+            engine.set("训练引擎：" + (snapshot["engine"] or "尚未安装或选择"))
+            status.set(snapshot["message"] + f"  本次已上传：{snapshot['uploaded']} 局")
+            active = snapshot["phase"] in ("starting", "running", "stopping")
+            start_button.configure(state="disabled" if active or snapshot["phase"] == "installing" else "normal")
+            stop_button.configure(state="normal" if active and snapshot["phase"] != "stopping" else "disabled")
+            force_button.configure(state="normal" if active else "disabled")
+            content = "\n".join(snapshot["logs"])
+            if log.get("1.0", "end-1c") != content:
+                log.configure(state="normal")
+                log.delete("1.0", "end")
+                log.insert("1.0", content)
+                log.see("end")
+                log.configure(state="disabled")
+            window.after(600, refresh)
+
+        refresh()
+
     def close(self):
         self.save()
         self.cancel()
@@ -1624,7 +1718,8 @@ class Desk:
         if self.fit_job is not None:
             self.root.after_cancel(self.fit_job)
         self.jobs.put(None)
-        self.engines.go.stop()
+        self.cloud_training.close()
+        self.engines.stop()
         self.thread.join(timeout=3)
         self.root.destroy()
 

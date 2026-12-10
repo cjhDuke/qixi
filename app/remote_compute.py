@@ -1,0 +1,242 @@
+"""Trusted OpenSSH transport. No user input is interpolated into remote commands."""
+from dataclasses import dataclass
+import base64
+import json
+import math
+import re
+import shutil
+import subprocess
+import threading
+
+
+ALIAS = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z", re.ASCII)
+DIGEST = re.compile(r"[a-f0-9]{64}\Z")
+CHECKPOINT = re.compile(r"\A[a-f0-9]{12}-latest\.pt\Z")
+MAX_SNAPSHOT = 65536
+MAX_FRAME = 4_000_000
+MODES = frozenset({"analysis", "gomoku", "training", "contribution", "check"})
+
+
+def _send(process, payload):
+    process.stdin.write((json.dumps(payload, ensure_ascii=True, allow_nan=False) + "\n").encode("ascii"))
+    process.stdin.flush()
+
+
+def stop_process(process, *, timeout=3):
+    if process.poll() is not None:
+        return
+    process.terminate()
+    try:
+        process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=timeout)
+
+
+@dataclass(frozen=True)
+class RemoteCompute:
+    alias: str
+
+    def __post_init__(self):
+        if not isinstance(self.alias, str) or not ALIAS.fullmatch(self.alias):
+            raise ValueError("请输入 SSH 主机别名，例如 qixi-gpu（用户名和端口写在 SSH 配置里）。")
+
+    def popen(self, mode, *, stderr=subprocess.DEVNULL, text=False):
+        if mode not in MODES:
+            raise ValueError("未知的远程算力模式")
+        ssh = shutil.which("ssh")
+        if not ssh:
+            raise FileNotFoundError("未找到 OpenSSH 客户端 ssh")
+        # Config aliases allow IdentityFile and ProxyJump. Refuse interactive, agent/X11,
+        # known-host changes, and inherited port forwards without altering user config.
+        return subprocess.Popen(
+            [ssh, "-T", "-a", "-x", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+             "-o", "ClearAllForwardings=yes", "-o", "ControlPath=none", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=10",
+             "-o", "ServerAliveCountMax=2", self.alias, "python3", "-u", "~/qixi/tools/remote_worker.py", mode],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr,
+            text=text, encoding="utf-8" if text else None, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+    def _job(self, mode, payload, *, stderr=subprocess.DEVNULL):
+        process = self.popen(mode, stderr=stderr)
+        try:
+            _send(process, payload)
+        except BaseException:
+            stop_process(process)
+            process.stdin.close()
+            process.stdout.close()
+            raise
+        return process
+
+    def training(self, rounds):
+        if type(rounds) is not int or not 1 <= rounds <= 20:
+            raise ValueError("训练轮数须为 1–20 的整数")
+        return self._job("training", {"rounds": rounds})
+
+    def contribution(self, config):
+        if not isinstance(config, bytes) or not 1 <= len(config) <= 8192:
+            raise ValueError("贡献配置大小无效")
+        return self._job("contribution", {"config": base64.b64encode(config).decode("ascii")},
+                         stderr=subprocess.STDOUT)
+
+    def check(self):
+        process = self.popen("check", stderr=subprocess.PIPE)
+        try:
+            output, _ = process.communicate(timeout=25)
+        except subprocess.TimeoutExpired:
+            stop_process(process)
+            process.communicate()
+            raise RuntimeError("远程算力连接超时，请检查 SSH 别名和主机网络") from None
+        if process.returncode or len(output) > 4096:
+            raise RuntimeError("无法连接远程 worker，请检查主机指纹、SSH 公钥、Python 和 ~/qixi 目录")
+        try:
+            result = json.loads(output)
+            if result.get("protocol") == 1 and all(type(result.get(k)) is bool for k in ("analysis", "gomoku", "training", "contribution", "cuda")):
+                return result
+        except (ValueError, AttributeError):
+            pass
+        raise RuntimeError("远程 worker 版本不兼容")
+
+
+def clean_training_snapshot(raw, rounds):
+    """Validate worker output before publishing onto the local UI bridge."""
+    def integer(value, limit):
+        return type(value) is int and 0 <= value <= limit
+
+    if not raw or len(raw) > MAX_SNAPSHOT:
+        raise ValueError("远程训练进度数据大小无效")
+    try:
+        state = json.loads(raw)
+        if not isinstance(state, dict):
+            raise ValueError()
+        phase, board, last, metrics = (state[k] for k in ("phase", "board", "last", "metrics"))
+        games, samples, elapsed = (state[k] for k in ("games", "samples", "elapsed"))
+        checkpoint = state.get("checkpoint", "")
+        if (phase not in ("running", "stopping", "finished", "cancelled", "failed")
+                or not integer(state["rounds"], 20) or state["rounds"] != rounds
+                or not integer(games, rounds * 4) or not integer(samples, rounds * 4 * 81)
+                or not integer(elapsed, 7 * 86400)
+                or not isinstance(board, list) or len(board) != 81
+                or any(type(point) is not int or point not in (-1, 0, 1) for point in board)
+                or (last is not None and not integer(last, 80))
+                or not isinstance(metrics, list) or len(metrics) > rounds
+                or not isinstance(checkpoint, str)):
+            raise ValueError()
+        cleaned = []
+        for i, metric in enumerate(metrics, 1):
+            if not isinstance(metric, dict) or type(metric.get("round")) is not int or metric["round"] != i:
+                raise ValueError()
+            policy, value = metric["policy"], metric["value"]
+            if not all(type(x) in (int, float) and 0 <= x <= 1e9 and math.isfinite(x) for x in (policy, value)):
+                raise ValueError()
+            cleaned.append({"round": i, "policy": policy, "value": value})
+        name = checkpoint.rsplit("/", 1)[-1]
+        if name and not CHECKPOINT.fullmatch(name):
+            raise ValueError()
+        return {"phase": phase, "rounds": rounds, "games": games, "samples": samples, "elapsed": elapsed,
+                "board": board, "last": last, "metrics": cleaned, "checkpoint":
+                ("远程：app/runs/local-training/" + name) if name else ""}
+    except (ValueError, TypeError, KeyError, RecursionError, OverflowError):
+        raise ValueError("远程训练返回了无效的进度数据") from None
+
+
+class RemoteGomoku:
+    """Keep one encrypted session per model; search remotely in one round trip."""
+    def __init__(self, remote, digest, filename):
+        if not DIGEST.fullmatch(digest) or not re.fullmatch(r"round-\d{5}\.pt", filename):
+            raise ValueError("远程五子棋权重标识无效")
+        self.remote, self.digest, self.filename = remote, digest, filename
+        self.process = None
+        self.lock = threading.Lock()
+        self.stopping = threading.Event()
+
+    def stop(self):
+        # Do not acquire self.lock: a search may be blocked in a pipe read.
+        self.stopping.set()
+        process = self.process
+        if process is not None and process.poll() is None:
+            try:
+                process.terminate()
+            except OSError:
+                pass
+
+    def close(self):
+        self.stop()
+        with self.lock:
+            self._close()
+
+    def _close(self):
+        process, self.process = self.process, None
+        if process is not None:
+            stop_process(process)
+            process.stdin.close()
+            process.stdout.close()
+
+    def _request(self, payload):
+        with self.lock:
+            try:
+                if self.stopping.is_set():
+                    raise RuntimeError("远程五子棋引擎已关闭")
+                if self.process is None or self.process.poll() is not None:
+                    self._close()
+                    self.process = self.remote._job("gomoku", {"sha256": self.digest, "file": self.filename})
+                if self.stopping.is_set():
+                    raise RuntimeError("远程五子棋引擎已关闭")
+                _send(self.process, payload)
+                line = self.process.stdout.readline(MAX_FRAME + 1)
+                if not line or len(line) > MAX_FRAME:
+                    raise RuntimeError("远程五子棋引擎没有返回结果；请检查连接、运行环境和模型")
+                result = json.loads(line)
+                if result.get("error"):
+                    raise RuntimeError("远程五子棋引擎拒绝了请求；请核对权重哈希与运行环境")
+                return result
+            except (OSError, ValueError, RuntimeError, AttributeError, RecursionError):
+                self._close()
+                raise
+
+    def remote_search(self, positions, visits):
+        from az import Node
+
+        if len(positions) > 64 or not 1 <= visits <= 10000:
+            raise ValueError("远程五子棋搜索超出批量或访问数上限")
+        def decode(row, cells, depth=0):
+            count, prior, value, children = row
+            if (depth > 6 or type(count) is not int or not 0 <= count <= visits + 1
+                    or not isinstance(children, dict) or len(children) > cells
+                    or not math.isfinite(prior) or not 0 <= prior <= 1
+                    or not math.isfinite(value) or not -1 <= value <= 1):
+                raise ValueError("远程搜索返回无效节点")
+            node = Node(prior=prior, count=count, total=value * count)
+            for key, child in children.items():
+                move = int(key)
+                if not 0 <= move < cells:
+                    raise ValueError("远程搜索返回无效坐标")
+                node.children[move] = decode(child, cells, depth + 1)
+            return node
+
+        result = self._request({"type": "search", "positions": [[list(p.board), p.turn] for p in positions],
+                                "visits": visits}).get("roots")
+        if not isinstance(result, list) or len(result) != len(positions):
+            raise ValueError("远程搜索返回无效结果")
+        return [decode(row, len(position.board)) for row, position in zip(result, positions)]
+
+    def parameters(self):
+        # The proxy receives CPU arrays; the worker dispatches them to its actual device.
+        import torch
+        yield torch.empty(0)
+
+    def __call__(self, planes):
+        # Batch review uses direct network evaluation. Pack binary planes to keep the
+        # SSH payload small. Keep 15x15 patch assembly unchanged on the local side.
+        import numpy as np
+        import torch
+        if planes.ndim != 4 or tuple(planes.shape[1:]) != (3, 9, 9) or not 1 <= len(planes) <= 2048:
+            raise ValueError("远程五子棋推理批量无效")
+        packed = np.packbits(planes.cpu().numpy().astype(np.uint8).ravel())
+        result = self._request({"type": "predict", "n": len(planes),
+                                "bits": base64.b64encode(packed).decode("ascii")})
+        logits = torch.as_tensor(result.get("logits"), dtype=torch.float32, device=planes.device)
+        values = torch.as_tensor(result.get("values"), dtype=torch.float32, device=planes.device)
+        if (tuple(logits.shape) != (len(planes), 81) or tuple(values.shape) != (len(planes),)
+                or not torch.isfinite(logits).all() or not torch.isfinite(values).all()):
+            raise ValueError("远程五子棋推理结果无效")
+        return logits, values

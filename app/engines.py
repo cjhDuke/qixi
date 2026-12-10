@@ -5,6 +5,7 @@ import threading
 from pathlib import Path
 
 from az import load_net
+from remote_compute import RemoteGomoku
 from rules import GTP_COLUMNS, PASS, RESUME, RULES, KOMI, label
 from setup_katago import ASSETS, NETWORK, ROOT
 
@@ -28,7 +29,8 @@ def go_point(name, size=19):
 
 
 class KataGo:
-    def __init__(self):
+    def __init__(self, remote=None):
+        self.remote = remote
         self.process = None
         self.serial = 0
         self.log = None
@@ -43,6 +45,13 @@ class KataGo:
 
     def _start(self):
         if self.process is not None and self.process.poll() is None:
+            return
+        if self.remote is not None:
+            ASSETS.mkdir(parents=True, exist_ok=True)
+            if self.log:
+                self.log.close()
+            self.log = (ASSETS / "remote-engine.log").open("a", encoding="utf-8")
+            self.process = self.remote.popen("analysis", stderr=self.log, text=True)
             return
         exe, net = ASSETS / "katago.exe", ASSETS / NETWORK
         if not exe.is_file() or not net.is_file():
@@ -74,6 +83,8 @@ class KataGo:
                 raise RuntimeError(str(reply))
             if reply["id"] == query["id"] and not reply.get("isDuringSearch"):
                 return reply
+        if self.remote is not None:
+            raise RuntimeError(f"远程 KataGo 无响应，请核对 SSH 和远程引擎，日志位于 {ASSETS / 'remote-engine.log'}")
         raise RuntimeError(f"KataGo 已退出，日志位于 {ASSETS / 'engine.log'}")
 
     def stop(self):
@@ -102,6 +113,27 @@ class Engines:
         self.folder = Path(folder or ROOT / "models" / "gomoku")
         self.checkpoints = ROOT / "models" / "gomoku-checkpoints"
         self.cache = {}
+        self.remote_cache = {}
+        self.remote = None
+
+    def set_remote(self, remote):
+        if remote == self.remote:
+            return
+        self.close()
+        self.remote = remote
+        self.go = KataGo(remote)
+
+    def stop(self):
+        self.go.stop()
+        for net in tuple(self.remote_cache.values()):
+            net.stop()
+
+    def close(self):
+        self.stop()
+        self.go.close()
+        for net in self.remote_cache.values():
+            net.close()
+        self.remote_cache.clear()
 
     def gomoku_metadata(self, level):
         folder = self.checkpoints if level in CHECKPOINTS else self.folder
@@ -122,6 +154,10 @@ class Engines:
     def gomoku(self, level):
         path, record = self.gomoku_metadata(level)
         key = (path, record["sha256"])
+        if self.remote is not None:
+            if key not in self.remote_cache:
+                self.remote_cache[key] = RemoteGomoku(self.remote, record["sha256"], path.name)
+            return self.remote_cache[key], record
         if key not in self.cache:
             import hashlib
             with path.open("rb") as stream:

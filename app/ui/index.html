@@ -27,8 +27,25 @@
     </a>
     <div class="nav" id="glass-nav"></div>
     <div class="top-actions" id="glass-main-actions"></div>
+    <button id="compute-open" class="glass-control compute-button" type="button" aria-haspopup="dialog">远程算力</button>
   </div>
 </header>
+<dialog id="compute-dialog" class="compute-dialog" aria-labelledby="compute-title">
+  <form id="compute-form">
+    <h2 id="compute-title">远程算力</h2>
+    <p>填写已配置的 SSH Host 别名；留空用本机。只影响之后启动的任务，本次打开棋习期间有效。</p>
+    <label>对局与分析 <input name="play" maxlength="64" autocomplete="off" placeholder="本机"></label>
+    <label>自对弈训练 <input name="training" maxlength="64" autocomplete="off" placeholder="本机"></label>
+    <label>远程贡献 <input name="contribution" maxlength="64" autocomplete="off" placeholder="本机"></label>
+    <p id="compute-check-result" role="status" hidden></p>
+    <p id="compute-error" role="alert" hidden></p>
+    <div class="compute-actions">
+      <button class="glass-control" id="compute-check" type="button">测试连接</button>
+      <button class="glass-control" id="compute-cancel" type="button">取消</button>
+      <button class="glass-control" type="submit">应用</button>
+    </div>
+  </form>
+</dialog>
 <main class="main">
   <section id="desk" class="view">
     <div class="page-head">
@@ -116,6 +133,48 @@
       <div class="recent-records-footer" id="glass-open-record-library"></div>
     </section>
   </section>
+<section id="contribution-view" class="view report-view" hidden>
+  <div class="report-shell">
+    <header class="report-heading"><div>
+      <h1 class="report-title">远程贡献</h1>
+      <p>执行 KataGo 官方分布式任务，实时查看跑谱与贡献统计。</p>
+    </div></header>
+    <div id="glass-contribution-page"></div>
+  </div>
+</section>
+  <section id="training-view" class="view report-view" hidden>
+    <div class="report-shell training-shell">
+      <header class="report-heading">
+        <div><h1 class="report-title">训练</h1><p>9 路五子棋 · 自对弈 · 从头训练独立权重</p></div>
+      </header>
+      <section class="report-panel training-control" aria-labelledby="training-control-title">
+        <h2 id="training-control-title" class="report-panel-title">训练控制</h2>
+        <div class="training-actions">
+          <label for="training-rounds">训练轮数</label>
+          <input id="training-rounds" type="number" min="1" max="20" step="1" value="3" required>
+          <button class="glass-control" id="training-start" type="button" disabled>开始训练</button>
+          <button class="glass-control" id="training-stop" type="button" disabled>停止</button>
+        </div>
+        <p id="training-compute">下次训练：本机 CPU</p>
+        <p id="training-status" role="status">正在连接训练服务…</p>
+        <progress id="training-progress" max="1" value="0" aria-label="完成轮数"></progress>
+        <p id="training-details">每轮进行 4 局自对弈；不会覆盖或切换现有对局权重。</p>
+        <p id="training-checkpoint" hidden></p>
+      </section>
+      <div class="training-grid">
+        <section class="report-panel training-board-panel" aria-labelledby="training-board-title">
+          <h2 id="training-board-title" class="report-panel-title">自对弈棋盘</h2>
+          <p>显示本轮第 1 局，圆点标记最后一手。</p>
+          <div id="training-board"></div>
+        </section>
+        <section class="report-panel training-charts" aria-labelledby="training-charts-title">
+          <h2 id="training-charts-title" class="report-panel-title">逐轮损失</h2>
+          <p id="training-empty">完成第 1 轮后显示实际训练数据。</p>
+          <div id="training-losses"></div>
+        </section>
+      </div>
+    </div>
+  </section>
 <section id="report-view" class="view report-view" hidden>
   <div class="report-shell">
     <header class="report-heading">
@@ -178,6 +237,7 @@
 <div id="glisse-root"></div>
 <script src="/ui/glisse-controls.js" defer></script>
 <script src="/ui/board.js" defer></script>
+<script src="/ui/training.js" defer></script>
 <script src="/ui/desk.js" defer></script>
 </body>
 </html>

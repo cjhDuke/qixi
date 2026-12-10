@@ -19,7 +19,7 @@ let stateText;
 let draft;
 let setupTrigger;
 let notice;
-let reportVisible = false;
+let mainView = "play";
 let pending = false;
 let requestVersion = 0;
 let connectionLost = false;
@@ -165,7 +165,7 @@ function closeRecordLibrary(onClose) {
 }
 
 function showOpenedGame() {
-  reportVisible = false;
+  mainView = "play";
   closeRecordLibrary(() => {
     window.scrollTo(0, 0);
     byId("board").focus({ preventScroll: true });
@@ -203,23 +203,102 @@ async function startGame() {
   const { type, side, opponent } = draft;
   if (await runAction("newGame", { game: type, side, opponent })) {
     draft = undefined;
-    reportVisible = false;
+    mainView = "play";
     render();
   }
 }
 
+const trainingView = window.createQixiTraining(api);
+const computeDialog = byId("compute-dialog");
+const computeForm = byId("compute-form");
+const computeKeys = ["play", "training", "contribution"];
+const computeAliases = () => Object.fromEntries(computeKeys.map(role => [role, computeForm.elements.namedItem(role).value.trim()]));
+let computeRevision = 0;
+
+function openCompute() {
+  if (!state || computeDialog.open) return;
+  for (const role of computeKeys) computeForm.elements.namedItem(role).value = state.remoteCompute?.[role] || "";
+  byId("compute-error").hidden = true;
+  byId("compute-check-result").hidden = true;
+  computeDialog.showModal();
+}
+
+byId("compute-open").addEventListener("click", openCompute);
+byId("compute-cancel").addEventListener("click", () => computeDialog.close());
+computeForm.addEventListener("input", () => {
+  computeRevision += 1;
+  byId("compute-check-result").hidden = true;
+});
+byId("compute-check").addEventListener("click", async event => {
+  const button = event.currentTarget;
+  const aliases = [...new Set(Object.values(computeAliases()).filter(Boolean))];
+  const preview = byId("compute-check-result");
+  const version = ++computeRevision;
+  preview.hidden = false;
+  if (!aliases.length) {
+    updateText(preview, "未填 SSH 别名，三个任务都使用本机。");
+    return;
+  }
+  button.disabled = true;
+  updateText(preview, "正在检查 SSH 和远程环境…");
+  try {
+    const messages = await Promise.all(aliases.map(async alias => {
+      try {
+        const status = await api("/api/compute-check", { alias });
+        const capabilities = [["analysis", "围棋"], ["gomoku", "五子棋"], ["training", "自对弈训练"], ["contribution", "贡献"]]
+          .filter(([key]) => status[key]).map(([, label]) => label);
+        return `${alias}：${capabilities.join("、") || "没有可用任务"}；PyTorch CUDA ${status.cuda ? "可用" : "未检测到"}`;
+      } catch (error) {
+        return `${alias}：${error.message}`;
+      }
+    }));
+    if (version === computeRevision && computeDialog.open) updateText(preview, messages.join("\n"));
+  } finally {
+    button.disabled = false;
+  }
+});
+computeForm.addEventListener("submit", async event => {
+  event.preventDefault();
+  if (pending || !session) return;
+  const args = computeAliases();
+  const submit = computeForm.querySelector('button[type="submit"]');
+  const errorBox = byId("compute-error");
+  errorBox.hidden = true;
+  submit.disabled = pending = true;
+  requestVersion += 1;
+  try {
+    applyState(await api("/api/action", { action: "setRemoteCompute", args }));
+    computeDialog.close();
+  } catch (error) {
+    updateText(errorBox, error.message);
+    errorBox.hidden = false;
+  } finally {
+    submit.disabled = pending = false;
+    render();
+  }
+});
+
 const actions = {
+  openCompute,
   play(trigger) {
     const origin = trigger?.getBoundingClientRect();
-    if (reportVisible) {
-      reportVisible = false;
+    if (mainView !== "play") {
+      mainView = "play";
       render(origin);
     } else {
       runAction("play", {}, origin);
     }
   },
+  training(trigger) {
+    mainView = "training";
+    render(trigger?.getBoundingClientRect());
+  },
+  contribute(trigger) {
+    mainView = "contribute";
+    render(trigger?.getBoundingClientRect());
+  },
   report(trigger) {
-    reportVisible = true;
+    mainView = "report";
     render(trigger?.getBoundingClientRect());
   },
   review: trigger => runAction("review", {}, trigger?.getBoundingClientRect()),
@@ -284,6 +363,11 @@ const actions = {
   refreshRecordLibrary: () => runLibraryAction("listRecords"),
   openExternalRecord: () => runLibraryAction("openRecord"),
   importModels: () => runAction("importModels"),
+  installCloudEngine: () => runAction("installCloudEngine"),
+  selectCloudEngine: () => runAction("selectCloudEngine"),
+  startCloudTraining: (username, password, games, backend, device) => runAction("startCloudTraining", { username, password, games, backend, device }),
+  stopCloudTraining: () => runAction("stopCloudTraining"),
+  forceStopCloudTraining: () => runAction("forceStopCloudTraining"),
   openSetup,
   closeSetup() {
     draft = undefined;
@@ -348,16 +432,19 @@ function render(origin) {
   const mode = state?.mode || "play";
   const reviewing = mode !== "play";
   const practice = state?.practice || null;
-  const route = reportVisible ? "report" : reviewing ? "review" : "play";
-  const desk = byId("desk");
-  const report = byId("report-view");
-  const page = reportVisible ? report : desk;
+  const route = mainView === "play" && reviewing ? "review" : mainView;
+  const pages = { play: byId("desk"), training: byId("training-view"), contribute: byId("contribution-view"), report: byId("report-view") };
+  const page = pages[mainView];
   const pane = byId(reviewing ? "review" : "coach");
   const revealingPage = page.hidden;
-  const reveal = revealingPage ? page : !reportVisible && pane.hidden ? pane : null;
-  desk.hidden = reportVisible;
-  report.hidden = !reportVisible;
-  byId("glass-main-actions").hidden = reportVisible;
+  const reveal = revealingPage ? page : mainView === "play" && pane.hidden ? pane : null;
+  for (const [name, element] of Object.entries(pages)) element.hidden = name !== mainView;
+  byId("glass-main-actions").hidden = mainView !== "play";
+  if (session) trainingView.show(mainView === "training");
+  const trainHost = state?.remoteCompute?.training;
+  updateText(byId("training-compute"), trainHost ? `下次训练：远程 · ${trainHost}` : "下次训练：本机 CPU");
+  const playHost = state?.remoteCompute?.play;
+  updateText(byId("compute-open"), playHost && mainView === "play" ? `远程算力 · ${playHost}` : "远程算力");
 
   if (state) {
     const coachContent = byId("coach-content");
@@ -404,6 +491,7 @@ function render(origin) {
 
   window.renderQixiGlass({
     route, draft, setupTrigger, notice,
+    cloudTraining: state?.cloudTraining, remoteCompute: state?.remoteCompute,
     recordLibraryOpen, recordLibraryInstance, recordLibraryTrigger, recordLibrary, recordLibraryFilters,
     recordLibraryError, recordLibraryBusy, branchDeleteTarget, branchDeleteError, pending,
     canPrevious: Boolean(state?.canPrevious),

@@ -15,6 +15,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
+from training import Training
 from web_desk import WebDesk
 
 APP_ROOT = Path(__file__).resolve().parent
@@ -22,7 +23,7 @@ UI_ROOT = APP_ROOT / "ui"
 REPORT_ROOT = APP_ROOT / "runs" / "local-4060"
 CHECKPOINT_REPORT_ROOT = APP_ROOT / "runs" / "gomoku-v2-50-125-200"
 STATIC_FILES = {"index.html", "layout.css", "glass.css", "desk.js", "board.js",
-                "glisse-controls.js", "component-template.html"}
+                "glisse-controls.js", "component-template.html", "training.js"}
 REPORT_FILES = {"metrics.csv", "evaluation-1.html", "evaluation-1.json", "gpu-samples.csv"}
 CHECKPOINT_REPORT_FILES = {"head-to-head-50-125-200.json", "head-to-head-15x15-50-125-200.json"}
 MAX_BODY = 64 * 1024
@@ -122,6 +123,8 @@ def launch(root) -> bool:
     process = None
     shutdown_lock = threading.Lock()
     closing = threading.Event()
+    training = Training()
+    compute_checks = threading.BoundedSemaphore(3)
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "QixiLocal/1"
@@ -172,6 +175,10 @@ def launch(root) -> bool:
                 html = html.replace("<!-- QIXI_SESSION -->", meta)
                 csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
                 return self.send(200, html.encode("utf-8"), "text/html; charset=utf-8", (("Content-Security-Policy", csp),))
+            if path == "/api/training":
+                if not self.valid_origin(False) or not secrets.compare_digest(self.headers.get("X-Qixi-Session", ""), token):
+                    return self.send(403, b'{"error":"unauthorized"}')
+                return self.send(200, _safe_json(training.snapshot()))
             if path == "/api/state":
                 if not self.valid_origin(False) or not secrets.compare_digest(self.headers.get("X-Qixi-Session", ""), token):
                     return self.send(403, b'{"error":"unauthorized"}')
@@ -246,6 +253,31 @@ def launch(root) -> bool:
             except (UnicodeDecodeError, ValueError, json.JSONDecodeError):
                 return self.send(400, b'{"error":"invalid_json"}')
             path = urlsplit(self.path).path
+            if path == "/api/compute-check":
+                if set(body) != {"alias"} or type(body["alias"]) is not str:
+                    return self.send(400, _safe_json({"error": "需要一个 SSH 主机别名。"}))
+                from remote_compute import RemoteCompute
+
+                if not compute_checks.acquire(blocking=False):
+                    return self.send(429, _safe_json({"error": "连接测试繁忙，请稍后重试。"}))
+                try:
+                    result = RemoteCompute(body["alias"]).check()
+                    return self.send(200, _safe_json(result))
+                except (OSError, RuntimeError, ValueError) as error:
+                    return self.send(400, _safe_json({"error": str(error)}))
+                finally:
+                    compute_checks.release()
+            if path == "/api/training":
+                try:
+                    if body.get("action") == "start" and set(body) == {"action", "rounds"}:
+                        snapshot = training.start(body["rounds"])
+                    elif body == {"action": "stop"}:
+                        snapshot = training.stop()
+                    else:
+                        raise ValueError("训练操作无效。")
+                except ValueError as error:
+                    return self.send(400, _safe_json({"error": str(error)}))
+                return self.send(200, _safe_json(snapshot))
             if path == "/api/close":
                 if body:
                     return self.send(400, b'{"error":"invalid_body"}')
@@ -304,6 +336,7 @@ def launch(root) -> bool:
             if closing.is_set():
                 return
             closing.set()
+            training.close()
         if server is not None:
             threading.Thread(target=server.shutdown, daemon=True).start()
         if process is not None and process.poll() is None:
@@ -373,7 +406,7 @@ def launch(root) -> bool:
                 state_bytes = _safe_json(snapshot)
                 return snapshot
 
-        desk = WebDesk(root, publish)
+        desk = WebDesk(root, publish, training=training)
         publish()  # Initial immutable snapshot, created only on the Tk thread.
         root.after(POLL_MS, drain_requests)
 

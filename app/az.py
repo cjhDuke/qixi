@@ -152,6 +152,10 @@ def searches(net, positions, visits, rng=None):
     """搜索一批同尺寸或混合尺寸的未终局盘面，返回次序与输入一致。"""
     if visits < 1 or any(s.ended for s in positions):
         raise ValueError("搜索需要正访问数和未终局的盘面")
+    if hasattr(type(net), "remote_search"):
+        if rng is not None:
+            raise ValueError("远程推理权重不能用于训练；请选择远程训练模式")
+        return net.remote_search(positions, visits)
     roots = [None] * len(positions)
     groups = {}
     for index, state in enumerate(positions):

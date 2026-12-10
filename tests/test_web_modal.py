@@ -1,5 +1,6 @@
 """WebDesk 的原生文件框应使用临时 Tk owner，并在结束后释放。"""
 import sys
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -27,7 +28,30 @@ class WebModalTests(unittest.TestCase):
     def setUp(self):
         self.web = object.__new__(web_desk.WebDesk)
         self.web.root = object()
+        self.web.remote_compute = dict.fromkeys(("play", "training", "contribution"), None)
+        self.web.cloud_training = SimpleNamespace(snapshot=lambda: {"phase": "idle"})
         self.owner = _Owner(self.web.root)
+
+    def test_remote_compute_routes_each_workload_and_resets(self):
+        configured, training, contributions = [], [], []
+        self.web.main_thread = threading.get_ident()
+        self.web.active = False
+        self.web._sync = lambda: None
+        self.web.engines = SimpleNamespace(set_remote=configured.append)
+        self.web.refresh_recent_records = lambda **kwargs: None
+        self.web.training = SimpleNamespace(set_remote=training.append)
+        self.web.cloud_training = SimpleNamespace(start=lambda *args, **kwargs: contributions.append(kwargs["remote"]))
+        self.web.dispatch("setRemoteCompute", {"play": "play-gpu", "training": "train-gpu", "contribution": "go-gpu"})
+        self.web.dispatch("startCloudTraining", {"username": "placeholder", "password": "placeholder", "games": 1})
+        self.assertEqual([entry[0].alias for entry in (configured, training, contributions)],
+                         ["play-gpu", "train-gpu", "go-gpu"])
+        self.web.active = True
+        with self.assertRaises(ValueError):
+            self.web.dispatch("setRemoteCompute", {"play": "", "training": "", "contribution": ""})
+        self.web.active = False
+        self.web.dispatch("setRemoteCompute", {"play": "", "training": "", "contribution": ""})
+        self.assertIsNone(configured[-1])
+        self.assertIsNone(training[-1])
 
     def test_dialog_uses_mapped_temporary_owner_and_releases_it(self):
         def open_dialog(**kwargs):
@@ -59,6 +83,21 @@ class WebModalTests(unittest.TestCase):
 
         names = [name for name, _ in self.owner.calls]
         self.assertIn(("attributes", ("-topmost", False)), self.owner.calls)
+        self.assertEqual(names[-1], "destroy")
+
+    def test_cloud_engine_dialog_uses_visible_temporary_owner(self):
+        self.web.main_thread = threading.get_ident()
+        selected = []
+        self.web.cloud_training = SimpleNamespace(select_engine=selected.append)
+        self.web._sync = lambda: None
+        with patch.object(web_desk.tk, "Toplevel", return_value=self.owner), \
+             patch.object(desk.filedialog, "askopenfilename", return_value="katago.exe") as dialog:
+            self.web.dispatch("selectCloudEngine", {})
+        self.assertEqual(selected, ["katago.exe"])
+        self.assertIs(dialog.call_args.kwargs["parent"], self.owner)
+        names = [name for name, _ in self.owner.calls]
+        self.assertIn("deiconify", names)
+        self.assertLess(names.index("update_idletasks"), names.index("update"))
         self.assertEqual(names[-1], "destroy")
 
     def test_snapshot_keeps_nine_and_fifteen_line_gomoku_api_entries(self):
