@@ -33,4 +33,14 @@ Edge 首页和 Tk 共用 `Desk.refresh_recent_records` / `open_recent_record`。
 
 两种五子棋尺寸共用 9×9 训练权重。`app/az.py` 的 15 路推理合并九块重叠的 9×9 预测，再搜索全盘并优先处理一步成五和挡五。权重清单的训练棋规仍为 `freestyle-9`，与棋谱的实际棋规分别校验。
 
+「模型调试」为围棋和五子棋分别设置 AI 对弈的访问上限、每次搜索时间上限及搜索参数；普通重下复用同一设置。`Desk.set_model_debug_settings` 原子校验参数，`Desk.maybe_ai` 在提交任务时复制设置并在有效应手完成后记录实际耗时和访问数。围棋由 `KataGo.analyze` 传递请求参数，五子棋由 `az.searches` 在搜索迭代间检查时间。设置不影响提示与复盘，只在进程内保留。Web 状态和动作见[内部界面接口](../api.md)，回归见 `tests/test_model_debug.py`。
+
+调试面板还可选择新对局的默认模型，或添加本地围棋与五子棋权重。`Engines.import_weight` 校验后把文件复制到各自的自选目录，不覆盖已有权重；`opponent_choices` 发布可选项。自选围棋切换时 `KataGo` 重启进程加载对应网络，自选五子棋沿用 `load_net` 和缓存。棋谱以已有对手和模型版本字段绑定实际权重，续下及普通分支仍校验版本。权重首选项不改变当前棋局，重启应用后恢复为跟随开局选择。回归见 `tests/test_model_weights.py`。
+
+调试面板可分别关闭围棋和五子棋的提示/复盘模型分析；对局 AI 仍正常运行。`Desk.get_lessons`、`practice_step` 传递开关，`coach.py` 的规则分支不调用模型，五子棋仍提供直接连五与唯一挡五提示。关闭时清除旧模型分析，停止自动胜率与候选点推理；正在分析的棋种须等待任务结束后切换。对应回归见 `tests/test_model_analysis_toggle.py`。
+
+主界面顶栏的模型分析快捷按钮由 `Desk.toggle_model_analysis` 和 `analysis_shortcut_status` 管理，Web 使用 `analysisShortcut` 快照，Tk 使用同一状态。启动在后台执行并提示首次加载可能较慢；`KataGo.is_ready` 要求引擎存活且已返回有效搜索结果，`warm_gomoku` 在五子棋网络进入缓存前完成真实前向推理。当前棋种的模型就绪或计算中显示绿灯；加载中显示黄灯，未加载、关闭和错误显示红灯。进程退出时 Web 主动刷新状态，失败可重试；切换棋局按任务编号丢弃旧结果。回归见 `tests/test_analysis_shortcut.py`。
+
 验证权重升级和旧棋谱时，可用离线版 Python 运行 `runtime\python.exe -B -m unittest discover -s tests -v`。迁移时用相同的 9×9 搜索、每手 64 次访问，对照第 200 轮与旧第 100 轮。Python `random.Random(1605)` 抽取 40 个四手开局，各换先一次，第 200 轮执黑和执白各得 40 胜。
+
+模型控制集中在 `Desk.selected_model`、`Desk.set_model_debug_settings` 和任务票号。分析、对弈和启动共用权重；关停会取消 AI 任务，KataGo 可重新启动，五子棋搜索在下一搜索批次响应取消。当前棋局不会重置。

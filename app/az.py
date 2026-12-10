@@ -1,5 +1,6 @@
 """9 路自由五子棋的策略价值网络与 PUCT。"""
 import math
+import time
 from dataclasses import dataclass, field
 from functools import cached_property
 
@@ -86,14 +87,14 @@ class Node:
     def value(self):
         return self.total / self.count if self.count else 0.0
 
-    def select(self):
-        scale = 1.5 * math.sqrt(max(1, self.count))
+    def select(self, exploration=1.5):
+        scale = exploration * math.sqrt(max(1, self.count))
         return max(self.children.items(), key=lambda item:
                    -item[1].value + scale * item[1].prior / (1 + item[1].count))
 
 
 @torch.inference_mode()
-def _search_same_size(net, positions, visits, rng=None):
+def _search_same_size(net, positions, visits, rng=None, *, max_time=0, exploration=1.5, cancelled=None):
     """同步推进多盘搜索，每次将不同棋局的叶子合成一个设备批次。"""
     if visits < 1 or any(s.ended for s in positions):
         raise ValueError("搜索需要正访问数和未终局的盘面")
@@ -103,14 +104,17 @@ def _search_same_size(net, positions, visits, rng=None):
     size = positions[0].size
     cells = size * size
     device = next(net.parameters()).device
+    deadline = time.monotonic() + max_time if max_time else None
     for step in range(visits + 1):
+        if cancelled and cancelled():
+            raise RuntimeError("模型任务已停止")
         pending = []
         paths = []
         for state, root in zip(positions, roots):
             node, path = root, [root]
             # 未访问节点尚未展开；先检查 count，避免 cached_property 缓存空 children。
             while node.count and node.children:
-                move, node = node.select()
+                move, node = node.select(exploration)
                 state = state.play(move)
                 path.append(node)
             if state.ended:
@@ -145,10 +149,13 @@ def _search_same_size(net, positions, visits, rng=None):
                 node.count += 1
                 node.total += value
                 value = -value
+        # Always complete root expansion and one child visit so best() has a move.
+        if step >= 1 and deadline is not None and time.monotonic() >= deadline:
+            break
     return roots
 
 
-def searches(net, positions, visits, rng=None):
+def searches(net, positions, visits, rng=None, *, max_time=0, exploration=1.5, cancelled=None):
     """搜索一批同尺寸或混合尺寸的未终局盘面，返回次序与输入一致。"""
     if visits < 1 or any(s.ended for s in positions):
         raise ValueError("搜索需要正访问数和未终局的盘面")
@@ -157,7 +164,8 @@ def searches(net, positions, visits, rng=None):
     for index, state in enumerate(positions):
         groups.setdefault(state.size, []).append((index, state))
     for items in groups.values():
-        result = _search_same_size(net, [state for _, state in items], visits, rng)
+        result = _search_same_size(net, [state for _, state in items], visits, rng,
+                                   max_time=max_time, exploration=exploration, cancelled=cancelled)
         for (index, _), root in zip(items, result):
             roots[index] = root
     return roots

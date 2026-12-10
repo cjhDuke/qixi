@@ -1,8 +1,10 @@
 """无原生控件的 Web 状态适配器；规则、引擎和存档由 Desk 复用。"""
 import threading
 import tkinter as tk
+from copy import deepcopy
 
-from desk import Desk, GAMES, PASS, RESUME, label, replay
+from desk import (Desk, GAMES, MODEL_ANALYSIS_DEFAULTS, MODEL_DEBUG_DEFAULTS,
+                  MODEL_WEIGHT_DEFAULTS, PASS, RESUME, label, replay)
 from game_library import is_record_id, is_record_revision
 
 
@@ -16,6 +18,7 @@ class WebDesk(Desk):
         self.main_thread = threading.get_ident()
         self.view = "play"
         self.branch_options = []
+        self._last_analysis_shortcut = None
         root.withdraw()
         super().__init__(root)
         if not hasattr(self, "review_curve"):
@@ -24,7 +27,7 @@ class WebDesk(Desk):
     def layout(self):
         pass
 
-    def select_record_file(self):
+    def _with_dialog_owner(self, select):
         owner = tk.Toplevel(self.root)
         try:
             owner.overrideredirect(True)
@@ -34,12 +37,18 @@ class WebDesk(Desk):
             owner.deiconify()
             owner.update_idletasks()
             owner.update()
-            return super().select_record_file(parent=owner)
+            return select(owner)
         finally:
             try:
                 owner.attributes("-topmost", False)
             finally:
                 owner.destroy()
+
+    def select_record_file(self):
+        return self._with_dialog_owner(lambda owner: super(WebDesk, self).select_record_file(parent=owner))
+
+    def select_model_weight_file(self, game, *, parent=None):
+        return self._with_dialog_owner(lambda owner: super(WebDesk, self).select_model_weight_file(game, parent=owner))
 
     def set_opponent_choices(self, options):
         self.opponent_options = list(options)
@@ -99,7 +108,10 @@ class WebDesk(Desk):
         before = self.active
         had_results = not self.results.empty()
         super().poll()
-        if before != self.active or had_results:
+        last = self._last_analysis_shortcut
+        engine_exited = (last and last["game"] == "go" and last["state"] == "ready"
+                         and not self.engines.go.is_ready())
+        if before != self.active or had_results or engine_exited:
             self._sync()
 
     @staticmethod
@@ -136,6 +148,21 @@ class WebDesk(Desk):
             self.side.set(side)
             self.opponent.set(opponent)
             self.new_game()
+        elif action == "setModelDebug":
+            self._args(args, ("settings",), ("weights", "analysis"))
+            if "weights" in args and args["weights"] is None:
+                raise ValueError("模型权重选择不完整")
+            if "analysis" in args and args["analysis"] is None:
+                raise ValueError("模型分析开关不完整")
+            self.set_model_debug_settings(args["settings"], args.get("weights"), args.get("analysis"))
+        elif action == "importModelWeight":
+            self._args(args, ("game",))
+            if type(args["game"]) is not str or args["game"] not in MODEL_WEIGHT_DEFAULTS:
+                raise ValueError("棋种无效")
+            self.import_model_weight(args["game"])
+        elif action == "toggleModelAnalysis":
+            self._args(args)
+            self.toggle_model_analysis()
         elif action == "openRecord":
             self._args(args)
             opened, error = self.open_game()
@@ -271,15 +298,18 @@ class WebDesk(Desk):
         cursor = self.record["branches"][self.branch]["ply"] if self.mode == "branch" else self.cursor
         pv = [p for p in self.card.pv if p != PASS] if self.card and self.stage >= 3 else []
         move_points = [None if p == PASS else p for p in counted]
-        curve = list(self.review_curve)
+        analysis_enabled = getattr(self, "model_analysis_enabled", MODEL_ANALYSIS_DEFAULTS)[s.game]
+        curve = list(self.review_curve) if analysis_enabled else []
         candidates = []
-        if self.mode in ("review", "branch"):
+        if analysis_enabled and self.mode in ("review", "branch"):
             if self.card and getattr(self.card, "candidates", None):
                 candidates = list(self.card.candidates)
             elif s.game == "gomoku" and not s.ended and getattr(self, "record", None):
                 candidates = self.gomoku_live_candidates()
             elif s.game == "go" and not s.ended:
                 candidates = list(getattr(self, "review_candidates", {}).get(cursor, ()))
+        shortcut = self.analysis_shortcut_status()
+        self._last_analysis_shortcut = shortcut
         return {
             "game": game, "size": s.size, "board": list(s.board), "mode": self.mode,
             "turn": s.turn, "ended": s.ended, "moves": len(counted), "total": len(original),
@@ -298,6 +328,22 @@ class WebDesk(Desk):
             "canPass": self.can_pass(),
             "canScore": scoring and not self.record["scored"], "canResume": scoring,
             "busy": self.active,
+            "analysisShortcut": shortcut,
+            "modelDebug": {"settings": deepcopy(getattr(self, "model_debug_settings", MODEL_DEBUG_DEFAULTS)),
+                           "defaults": deepcopy(MODEL_DEBUG_DEFAULTS),
+                           "weights": deepcopy(getattr(self, "model_debug_weights", MODEL_WEIGHT_DEFAULTS)),
+                           "weightDefaults": dict(MODEL_WEIGHT_DEFAULTS),
+                           "weightOptions": {game: self.model_weight_options(game) for game in MODEL_WEIGHT_DEFAULTS},
+                           "weightLabels": {game: {value: self.model_weight_label(game, value)
+                                                   for value in self.model_weight_options(game)}
+                                            for game in MODEL_WEIGHT_DEFAULTS},
+                           "analysisEnabled": dict(getattr(self, "model_analysis_enabled", MODEL_ANALYSIS_DEFAULTS)),
+                           "analysisDefaults": dict(MODEL_ANALYSIS_DEFAULTS),
+                           "analysisBusyGame": (getattr(self, "active_analysis_game", None)
+                                                if self.active and getattr(self, "active_kind", None) in ("analysis", "analysis_start")
+                                                else None),
+                           "importMessage": getattr(self, "model_debug_import_message", ""),
+                           "last": deepcopy(getattr(self, "model_debug_last", None))},
             "practice": practice,
             "lessons": [{"index": i, "ply": self.move_number(card.ply)} for i, card in enumerate(self.cards)],
             "selectedLesson": (self.lesson_index if self.card and self.mode in ("review", "practice")

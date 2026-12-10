@@ -132,7 +132,10 @@ class BranchAITests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.web.dispatch("pass", {})
             self.publish_reply(self.take_reply())
-            analyze.assert_called_once_with([PASS], 48, size=9)
+            analyze.assert_called_once()
+        self.assertEqual(analyze.call_args.args, ([PASS], 48))
+        self.assertEqual(analyze.call_args.kwargs["size"], 9)
+        self.assertTrue(callable(analyze.call_args.kwargs["cancelled"]))
         self.assertTrue(self.web.snapshot()["ended"])
         self.assertFalse(self.web.snapshot()["canPass"])
         self.assertFalse(self.web.active)

@@ -37,6 +37,9 @@ POST 请求必须是 `application/json`，正文上限 64 KiB，顶层必须为�
 | `deleteBranch` | `index`、`revision` | 按当前棋谱的 `branchRevision` 校验分支列表版本，只移除该分支并保存。删除活动分支会取消待处理的 AI 应手，回到原局的分支起点。响应附加 `branchDeleteError`。 |
 | `openRecord` | 无 | 从棋谱库显式打开外部 JSON 选择器。响应附加 `recordOpened`（布尔值）与 `recordOpenError`（空字符串表示取消或成功）。 |
 | `importModels` | 无 | 打开模型导入选择器。可能等待用户处理对话框。 |
+| `setModelDebug` | `settings`，可选 `weights`、`analysis` | 同时设置搜索参数、对弈与分析共用的权重及 AI 开关。无效输入整体拒绝；切换当前棋种的权重或关停会取消旧任务，不重开棋局。 |
+| `toggleModelAnalysis` | 无 | 启动或关闭当前棋种的 AI 对弈与分析。关闭时立即取消当前模型任务；开启后如果正轮到 AI，则使用选定权重从当前局面继续。 |
+| `importModelWeight` | `game` | `game` 为 `go` 或 `gomoku`。打开本机文件选择框，异步校验并复制兼容权重；当前有后台任务时拒绝。导入结果通过 `modelDebug.importMessage` 和后续状态发布。 |
 | `refreshRecentRecords` | 无 | 扫描应用棋谱目录，刷新最近棋谱和继续上局候选。 |
 | `openRecentRecord` | `id` | 以 JSON 内部编号查找应用目录中已索引的棋谱。待数子的围棋回到数子界面，可续下的棋局回到末手，其余棋局打开复盘。 |
 | `pass`、`score`、`resume`、`previous`、`next`、`play`、`review`、`analyze`、`hint`、`restart`、`compare` | 无 | 具体可用性取决于棋种、当前局面、模式和异步任务状态。无效状态按动作错误返回。 |
@@ -44,6 +47,25 @@ POST 请求必须是 `application/json`，正文上限 64 KiB，顶层必须为�
 | `practiceLine` | `line` | 切到学生走法 `trial`、实战对照 `actual` 或参考变化 `reference`。 |
 
 状态对象由 `WebDesk.snapshot()` 构造。字段为 `game`（上述棋种标识）、`size`、`board`（扁平棋盘）、`mode`、`turn`、`ended`、`moves`、`total`、`last`、`lastLabel`、`status`、`notes`、`marks`、`dead`、`opponent`、`side`、`opponents`、`canPrevious`、`canNext`、`hintLabel`、`hintDisabled`、`canAnalyze`、`canPass`、`canScore`、`canResume`、`busy`、`lessons`、`selectedLesson`、`branches`、`activeBranch`、`practice`、`pv`、`movePoints`、`curve`、`candidates`。`opponents` 按四种棋种标识映射对手列表。`lessons` 和 `branches` 的条目均含 `index` 和 `ply`。`lessons.ply` 是棋面手数，跳过围棋恢复对弈标记。布尔能力字段用于界面显示，后端仍按实际状态校验动作。`pv` 在复盘且 `stage >= 3` 时返回 AI 参考变化点位数组（过滤 `PASS`），否则返回 `[]`。`movePoints` 返回全盘历史落子点位数组（`PASS` 对应 `None`，用于按需绘制手数标记）。`curve` 返回胜率走势数组 `[{"ply": int, "winrate": float}]`。`candidates` 返回当前选中关键手或 AI 候选点的数组 `[{"point": int, "weight": float}]`。
+
+`modelDebug` 含当前 `settings`、`defaults`、`weights`、`weightDefaults`、`weightOptions`、`weightLabels`、`analysisEnabled`、`analysisDefaults`、`analysisBusyGame`、`importMessage` 和 `last`。`weightLabels` 将每个可选标识映射为显示文字，内置围棋模型会显示文件名。`setModelDebug` 的 `settings` 必须完整包含以下两个对象，不接受额外字段：
+
+```json
+{
+  "go": {"visits": 48, "maxTime": 0, "policyTemperature": 0},
+  "gomoku": {"visits": 64, "maxTime": 0, "exploration": 1.5}
+}
+```
+
+`visits` 围棋为 2–100000、五子棋为 1–100000 的整数；KataGo 需要至少两次访问才能返回候选着法。`maxTime` 是 0–600 秒，0 表示不设时间上限。围棋 `policyTemperature` 为 0（使用引擎默认值）或 0.01–5；五子棋 `exploration` 为 0.1–5。访问数和时间是独立上限，先达到任一上限即结束搜索。五子棋至少完成一次子节点访问，单次网络推理或引擎初始化也可能超过所设时间。参数仅存于本次进程，应用于之后的对弈与普通重下 AI 应手，不改变提示、复盘或棋谱格式。`last` 初始为 `null`，成功返回后包括 `game`、`opponent`、`move`、实际 `visits`（不可得时为 `null`）、总 `elapsed` 秒以及本次任务所用 `settings`。切换局面后被丢弃的结果不会发布。
+
+可选 `weights` 必须完整包含 `go`、`gomoku`，值属于对应 `weightOptions`；默认值均为 `跟随开局选择`。选择具体权重后，Web 新对局弹窗和 Tk 新开局默认选用该对手，用户仍可在开局设置中另选对手。权重选择只影响新对局，不改变当前或已保存棋谱；普通重下和续下继续核对棋谱原有的模型版本。新对局默认选择仅保留至进程退出，导入的文件则保留在本地。
+
+可选 `analysis` 必须完整包含 `go`、`gomoku` 两个布尔字段，默认均为 `true`。设为 `false` 后，该棋种的提示、复盘、练习应手及胜率/候选点不再调用模型；五子棋仍保留棋规可以直接判定的连五及唯一挡五提示和应手，围棋不生成新的模型提示。AI 陪练下棋不受开关影响。更改当前棋种开关会清除已生成的模型分析结果，不改变棋谱；正在进行的练习保留已有内容。`analysisBusyGame` 在提示、复盘、练习分析或快捷启动进行中为对应棋种，否则为 `null`；对应棋种须等待分析结束后才能切换，其他棋种仍可更改。开关仅保留至进程退出。
+
+顶栏快捷按钮使用 `analysisShortcut` 对象：`game` 为当前 `go` 或 `gomoku`，`state` 为 `off`、`unloaded`、`loading`、`ready`、`busy` 或 `error`，`label` 是顶栏短提示，`message` 是详细状态说明，`canToggle` 表示当前能否操作。`weight` 是当前实际选用的模型。`ready` 和使用已就绪模型计算时的 `busy` 均亮绿灯；`loading` 提示首次加载可能较慢。围棋须收到有效的 KataGo 搜索结果、五子棋须完成实际网络推理后才可就绪。失败时显示原因并允许重试。AI 计算或加载时可关闭并中断当前任务；其他后台任务不会被启动操作抢占。开关已允许但模型尚未加载时显示 `unloaded`，可通过快捷按钮预加载，也可由提示或复盘按需加载。
+
+围棋自选权重支持 `.bin.gz` 和 `.bin`，通过本机 KataGo 实际载入并搜索以校验；五子棋支持棋习训练格式的 `.pt`，通过网络与棋规载入校验。原文件保留，成功后副本分别位于 `app/models/katago/custom/` 和 `app/models/gomoku-custom/`；相同内容不会重复复制，也不覆盖现有文件。自选权重以 `KataGo · 文件名` 或 `自选 · 文件名` 作为对手标识，棋谱的既有 `model` 字段记录版本与 SHA-256；原先的内置围棋权重版本格式不变。文件删除或内容变化后，原棋谱仍可复盘，但不会用不同权重自动续下。
 
 `recentRecords` 含最近保存的至多六份棋谱，按文件修改时间降序排列。每项含 `id`、`game`（`go` 或 `gomoku`）、`size`、`moves`（原局手数，计入停着，跳过恢复对弈标记）、`status`（`playing`、`scoring` 或 `finished`）和 `availability`（`ready`、`legacy` 或 `missing`）。`continueRecordId` 为最近一份可恢复棋谱的编号，候选可在六条以外，无候选时为 `null`。`recentRecordsWarning` 提示目录中无法读取的棋谱，`recentRecordError` 说明单次打开失败，均以空字符串表示无提示。棋谱删除、读入校验失败或切换前无法保存当前对局时，动作返回带反馈的当前快照。
 

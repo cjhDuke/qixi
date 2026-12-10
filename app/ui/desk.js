@@ -18,6 +18,8 @@ let showHeatmap = false;
 let stateText;
 let draft;
 let setupTrigger;
+let modelDebugOpen = false;
+let modelDebugTrigger;
 let notice;
 let reportVisible = false;
 let pending = false;
@@ -176,9 +178,16 @@ function openSetup(trigger) {
   if (!state || pending) return;
   const { game: type, side, opponent } = state;
   const options = currentOpponents(type);
-  draft = { type, side, opponent: options.includes(opponent) ? opponent : options[0] };
+  draft = { type, side, opponent: preferredOpponent(type, opponent, options) };
   setupTrigger = trigger;
   render();
+}
+
+function preferredOpponent(type, current, options = currentOpponents(type)) {
+  const game = type === "go19" || type === "go9" ? "go" : "gomoku";
+  const preferred = state?.modelDebug?.weights?.[game];
+  if (preferred && options.includes(preferred)) return preferred;
+  return options.includes(current) ? current : options[0];
 }
 
 function changeType(type) {
@@ -187,7 +196,7 @@ function changeType(type) {
   draft = {
     ...draft,
     type,
-    opponent: options.includes(draft.opponent) ? draft.opponent : options[0],
+    opponent: preferredOpponent(type, draft.opponent, options),
   };
   render();
 }
@@ -284,6 +293,20 @@ const actions = {
   refreshRecordLibrary: () => runLibraryAction("listRecords"),
   openExternalRecord: () => runLibraryAction("openRecord"),
   importModels: () => runAction("importModels"),
+  toggleModelAnalysis: () => runAction("toggleModelAnalysis"),
+  openModelDebug(trigger) {
+    if (!state || pending) return;
+    modelDebugTrigger = trigger;
+    modelDebugOpen = true;
+    render();
+  },
+  closeModelDebug() {
+    modelDebugOpen = false;
+    afterDialogClose("glass-model-debug-dialog", () => modelDebugTrigger?.focus({ preventScroll: true }));
+    render();
+  },
+  saveModelDebug: (settings, weights, analysis) => runAction("setModelDebug", { settings, weights, analysis }),
+  importModelWeight: game => runAction("importModelWeight", { game }),
   openSetup,
   closeSetup() {
     draft = undefined;
@@ -358,6 +381,7 @@ function render(origin) {
   desk.hidden = reportVisible;
   report.hidden = !reportVisible;
   byId("glass-main-actions").hidden = reportVisible;
+  byId("glass-analysis-shortcut").hidden = reportVisible;
 
   if (state) {
     const coachContent = byId("coach-content");
@@ -403,7 +427,9 @@ function render(origin) {
   }
 
   window.renderQixiGlass({
-    route, draft, setupTrigger, notice,
+    route, draft, setupTrigger, notice, modelDebugOpen, modelDebugTrigger,
+    modelDebug: state?.modelDebug, modelDebugBusy: Boolean(state?.busy),
+    analysisShortcut: state?.analysisShortcut,
     recordLibraryOpen, recordLibraryInstance, recordLibraryTrigger, recordLibrary, recordLibraryFilters,
     recordLibraryError, recordLibraryBusy, branchDeleteTarget, branchDeleteError, pending,
     canPrevious: Boolean(state?.canPrevious),
