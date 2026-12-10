@@ -458,30 +458,30 @@ function renderWinrateChart(containerId, curve, currentPly, interactive) {
   const height = 60;
   const padY = 4;
   const spanY = height - padY * 2;
+  // 手数包含停着、排除恢复标记；尚未落子时默认显示黑方。
+  const showBlack = currentPly === 0 || currentPly % 2 === 1;
+  const sideName = showBlack ? "黑" : "白";
+  const curveColor = showBlack ? "#2e2b27" : "#a9583e";
   const maxPly = Math.max(...curve.map(pt => pt.ply), 1);
   const points = curve.map(pt => {
     const black = Math.min(1, Math.max(0, pt.winrate));
-    const white = 1 - black;
+    const winrate = showBlack ? black : 1 - black;
     const x = (pt.ply / maxPly) * width;
     return {
       x,
-      yBlack: padY + (1 - black) * spanY,
-      yWhite: padY + (1 - white) * spanY,
+      y: padY + (1 - winrate) * spanY,
       ply: pt.ply,
-      black,
-      white,
+      winrate,
     };
   });
 
-  const blackPathD = points.map((pt, i) => (i === 0 ? `M ${pt.x} ${pt.yBlack}` : `L ${pt.x} ${pt.yBlack}`)).join(" ");
-  const whitePathD = points.map((pt, i) => (i === 0 ? `M ${pt.x} ${pt.yWhite}` : `L ${pt.x} ${pt.yWhite}`)).join(" ");
+  const pathD = points.map((pt, i) => (i === 0 ? `M ${pt.x} ${pt.y}` : `L ${pt.x} ${pt.y}`)).join(" ");
   const firstX = points[0].x;
   const lastX = points[points.length - 1].x;
-  const areaD = `${blackPathD} L ${lastX} ${height} L ${firstX} ${height} Z`;
+  const areaD = `${pathD} L ${lastX} ${height} L ${firstX} ${height} Z`;
 
-  const curPt = points.find(pt => pt.ply === currentPly) || points[points.length - 1];
-  const blackPct = curPt ? Math.round(curPt.black * 100) : 50;
-  const whitePct = 100 - blackPct;
+  const curPt = points.find(pt => pt.ply === currentPly);
+  const percentage = curPt ? `${Math.round(curPt.winrate * 100)}%` : "—";
 
   const head = document.createElement("div");
   head.className = "winrate-chart-head";
@@ -491,23 +491,15 @@ function renderWinrateChart(containerId, curve, currentPly, interactive) {
   const legend = document.createElement("span");
   legend.className = "winrate-legend";
 
-  const blackItem = document.createElement("span");
-  blackItem.className = "winrate-side";
-  const blackDot = document.createElement("i");
-  blackDot.className = "winrate-dot black";
-  const blackText = document.createElement("strong");
-  blackText.textContent = `黑 ${blackPct}%`;
-  blackItem.append(blackDot, blackText);
+  const sideItem = document.createElement("span");
+  sideItem.className = "winrate-side";
+  const sideDot = document.createElement("i");
+  sideDot.className = `winrate-dot ${showBlack ? "black" : "white"}`;
+  const sideText = document.createElement("strong");
+  sideText.textContent = `${sideName} ${percentage}`;
+  sideItem.append(sideDot, sideText);
 
-  const whiteItem = document.createElement("span");
-  whiteItem.className = "winrate-side";
-  const whiteDot = document.createElement("i");
-  whiteDot.className = "winrate-dot white";
-  const whiteText = document.createElement("strong");
-  whiteText.textContent = `白 ${whitePct}%`;
-  whiteItem.append(whiteDot, whiteText);
-
-  legend.append(blackItem, whiteItem);
+  legend.append(sideItem);
   head.append(labelSpan, legend);
 
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -518,9 +510,9 @@ function renderWinrateChart(containerId, curve, currentPly, interactive) {
   grad.id = "winrate-grad-" + containerId;
   grad.setAttribute("x1", "0"); grad.setAttribute("y1", "0"); grad.setAttribute("x2", "0"); grad.setAttribute("y2", "1");
   const stop1 = document.createElementNS("http://www.w3.org/2000/svg", "stop");
-  stop1.setAttribute("offset", "0%"); stop1.setAttribute("stop-color", "#2e2b27"); stop1.setAttribute("stop-opacity", "0.14");
+  stop1.setAttribute("offset", "0%"); stop1.setAttribute("stop-color", curveColor); stop1.setAttribute("stop-opacity", "0.14");
   const stop2 = document.createElementNS("http://www.w3.org/2000/svg", "stop");
-  stop2.setAttribute("offset", "100%"); stop2.setAttribute("stop-color", "#2e2b27"); stop2.setAttribute("stop-opacity", "0.01");
+  stop2.setAttribute("offset", "100%"); stop2.setAttribute("stop-color", curveColor); stop2.setAttribute("stop-opacity", "0.01");
   grad.append(stop1, stop2);
   defs.append(grad);
   svg.append(defs);
@@ -540,20 +532,12 @@ function renderWinrateChart(containerId, curve, currentPly, interactive) {
   svg.append(midline);
 
   if (points.length >= 2) {
-    const whiteLine = document.createElementNS("http://www.w3.org/2000/svg", "path");
-    whiteLine.setAttribute("d", whitePathD);
-    whiteLine.setAttribute("fill", "none");
-    whiteLine.setAttribute("stroke", "#a9583e");
-    whiteLine.setAttribute("stroke-opacity", "0.85");
-    whiteLine.setAttribute("stroke-width", "1.75");
-    svg.append(whiteLine);
-
-    const blackLine = document.createElementNS("http://www.w3.org/2000/svg", "path");
-    blackLine.setAttribute("d", blackPathD);
-    blackLine.setAttribute("fill", "none");
-    blackLine.setAttribute("stroke", "#2e2b27");
-    blackLine.setAttribute("stroke-width", "2");
-    svg.append(blackLine);
+    const line = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    line.setAttribute("d", pathD);
+    line.setAttribute("fill", "none");
+    line.setAttribute("stroke", curveColor);
+    line.setAttribute("stroke-width", showBlack ? "2" : "1.75");
+    svg.append(line);
   }
 
   if (interactive && Array.isArray(state?.lessons)) {
@@ -561,7 +545,7 @@ function renderWinrateChart(containerId, curve, currentPly, interactive) {
     for (const pt of points) {
       if (!lessonPlys.has(pt.ply)) continue;
       const mark = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-      mark.setAttribute("cx", pt.x); mark.setAttribute("cy", pt.yBlack);
+      mark.setAttribute("cx", pt.x); mark.setAttribute("cy", pt.y);
       mark.setAttribute("r", "3");
       mark.setAttribute("fill", "#c53e25");
       mark.setAttribute("stroke", "#fff");
@@ -578,21 +562,13 @@ function renderWinrateChart(containerId, curve, currentPly, interactive) {
     vline.setAttribute("stroke-dasharray", "2 2");
     svg.append(vline);
 
-    const whiteCur = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-    whiteCur.setAttribute("cx", curPt.x); whiteCur.setAttribute("cy", curPt.yWhite);
-    whiteCur.setAttribute("r", "3");
-    whiteCur.setAttribute("fill", "#fffdfa");
-    whiteCur.setAttribute("stroke", "#a9583e");
-    whiteCur.setAttribute("stroke-width", "1.6");
-    svg.append(whiteCur);
-
-    const blackCur = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-    blackCur.setAttribute("cx", curPt.x); blackCur.setAttribute("cy", curPt.yBlack);
-    blackCur.setAttribute("r", "3.5");
-    blackCur.setAttribute("fill", "#2e2b27");
-    blackCur.setAttribute("stroke", "#fff");
-    blackCur.setAttribute("stroke-width", "1.4");
-    svg.append(blackCur);
+    const marker = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+    marker.setAttribute("cx", curPt.x); marker.setAttribute("cy", curPt.y);
+    marker.setAttribute("r", showBlack ? "3.5" : "3");
+    marker.setAttribute("fill", showBlack ? "#2e2b27" : "#fffdfa");
+    marker.setAttribute("stroke", showBlack ? "#fff" : "#a9583e");
+    marker.setAttribute("stroke-width", showBlack ? "1.4" : "1.6");
+    svg.append(marker);
   }
 
   if (interactive) {
