@@ -9,6 +9,7 @@ import threading
 from pathlib import Path
 
 from az import load_net
+from remote_compute import RemoteGomoku
 from rules import GTP_COLUMNS, N, PASS, RESUME, RULES, KOMI, label
 from setup_katago import ASSETS, NETWORK, ROOT, VERSION
 
@@ -44,7 +45,8 @@ def warm_gomoku(net):
 
 
 class KataGo:
-    def __init__(self):
+    def __init__(self, remote=None):
+        self.remote = remote
         self.process = None
         self.serial = 0
         self.log = None
@@ -67,6 +69,23 @@ class KataGo:
 
     def _start(self, model_path=None):
         exe, net = ASSETS / "katago.exe", Path(model_path or ASSETS / NETWORK).resolve()
+        if self.remote is not None:
+            model_key = self._model_key(model_path)
+            if self.process is not None and self.process.poll() is None and self.model_key == model_key:
+                return
+            self._close_process()
+            ASSETS.mkdir(parents=True, exist_ok=True)
+            if self.log:
+                self.log.close()
+            self.log = (ASSETS / "remote-engine.log").open("a", encoding="utf-8")
+            if model_key[2] == "default":
+                self.process = self.remote.popen("analysis", stderr=self.log, text=True)
+            else:
+                with net.open("rb") as stream:
+                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                self.process = self.remote.custom_analysis(net.name, digest, stderr=self.log)
+            self.model_key = model_key
+            return
         if not exe.is_file() or not net.is_file():
             raise FileNotFoundError("请运行 python setup_katago.py 下载围棋引擎和权重")
         stat = net.stat()
@@ -118,16 +137,24 @@ class KataGo:
                 root = reply.get("rootInfo") or {}
                 self.ready_model_key = self.model_key if reply.get("moveInfos") and root.get("visits", 0) > 0 else None
                 return reply
+        if self.remote is not None:
+            raise RuntimeError(f"远程 KataGo 无响应，请核对 SSH 和远程引擎，日志位于 {ASSETS / 'remote-engine.log'}")
         raise RuntimeError(f"KataGo 已退出，日志位于 {ASSETS / 'engine.log'}")
+
+    def _model_key(self, model_path=None):
+        path = Path(model_path or ASSETS / NETWORK).resolve()
+        if self.remote is not None and path == (ASSETS / NETWORK).resolve():
+            return ("remote", self.remote.alias, "default")
+        stat = path.stat()
+        key = (path, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+        return ("remote", self.remote.alias, key) if self.remote is not None else key
 
     def is_ready(self, model_path=None):
         process, key = self.process, self.model_key
         if process is None or key is None or self.ready_model_key != key or process.poll() is not None:
             return False
         try:
-            path = Path(model_path or ASSETS / NETWORK).resolve()
-            stat = path.stat()
-            return key == (path, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+            return key == self._model_key(model_path)
         except OSError:
             return False
 
@@ -179,6 +206,9 @@ class Engines:
         self.custom_gomoku = ROOT / "models" / "gomoku-custom"
         self.cache = {}
         self.hash_cache = {}
+        self.remote_cache = {}
+        self.remote = None
+        self.validation_go = None
 
     def file_hash(self, path):
         stat = path.stat()
@@ -222,8 +252,16 @@ class Engines:
         if game == "go":
             if not name.lower().endswith((".bin.gz", ".bin")):
                 raise ValueError("围棋权重须为 .bin.gz 或 .bin 文件")
-            # Reuse the worker's engine so application shutdown can interrupt validation.
-            self.go.analyze([], 1, size=9, model_path=source.resolve())
+            # Validate local imports locally, even when play uses a remote host.
+            if self.remote is None:
+                self.go.analyze([], 1, size=9, model_path=source.resolve())
+            else:
+                validation = self.validation_go = KataGo()
+                try:
+                    validation.analyze([], 1, size=9, model_path=source.resolve())
+                finally:
+                    validation.close()
+                    self.validation_go = None
             folder, prefix = self.custom_go, GO_CUSTOM_PREFIX
             extension = ".bin.gz" if name.lower().endswith(".bin.gz") else ".bin"
         elif game == "gomoku":
@@ -253,6 +291,32 @@ class Engines:
         temporary.rename(target)
         return prefix + target.name
 
+    def set_remote(self, remote):
+        if remote == self.remote:
+            return
+        self.close()
+        self.remote = remote
+        self.go = KataGo(remote)
+
+    def stop(self):
+        self.go.stop()
+        validation = self.validation_go
+        if validation is not None:
+            validation.stop()
+        for net in tuple(self.remote_cache.values()):
+            net.stop()
+
+    def interrupt_remote_gomoku(self):
+        for net in tuple(self.remote_cache.values()):
+            net.stop()
+
+    def close(self):
+        self.stop()
+        self.go.close()
+        for net in self.remote_cache.values():
+            net.close()
+        self.remote_cache.clear()
+
     def gomoku_metadata(self, level):
         if level.startswith(GOMOKU_CUSTOM_PREFIX):
             path = self.custom_model_path("gomoku", level)
@@ -275,6 +339,20 @@ class Engines:
     def gomoku(self, level):
         path, record = self.gomoku_metadata(level)
         key = (path, record["sha256"])
+        if self.remote is not None:
+            if key in self.remote_cache and self.remote_cache[key].stopping.is_set():
+                self.remote_cache.pop(key).close()
+            if key not in self.remote_cache:
+                net = RemoteGomoku(self.remote, record["sha256"], path.name)
+                self.remote_cache[key] = net
+                try:
+                    warm_gomoku(net)
+                    net.ready = True
+                except BaseException:
+                    self.remote_cache.pop(key, None)
+                    net.close()
+                    raise
+            return self.remote_cache[key], record
         if key not in self.cache:
             with path.open("rb") as stream:
                 if hashlib.file_digest(stream, "sha256").hexdigest() != record["sha256"]:

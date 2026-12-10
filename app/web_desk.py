@@ -13,12 +13,15 @@ _GAME_NAMES = {"go19": "围棋", "go9": "围棋（9路）",
 
 
 class WebDesk(Desk):
-    def __init__(self, root, on_change=lambda: None):
+    def __init__(self, root, on_change=lambda: None, *, training=None):
+        self.training = training
+        self.remote_compute = dict.fromkeys(("play", "training", "contribution"), None)
         self.on_change = on_change
         self.main_thread = threading.get_ident()
         self.view = "play"
         self.branch_options = []
         self._last_analysis_shortcut = None
+        self._cloud_state = None
         root.withdraw()
         super().__init__(root)
         if not hasattr(self, "review_curve"):
@@ -109,9 +112,12 @@ class WebDesk(Desk):
         had_results = not self.results.empty()
         super().poll()
         last = self._last_analysis_shortcut
-        engine_exited = (last and last["game"] == "go" and last["state"] == "ready"
-                         and not self.engines.go.is_ready())
-        if before != self.active or had_results or engine_exited:
+        engine_exited = (last and last["game"] in ("go", "gomoku") and last["state"] == "ready"
+                         and not self.analysis_model_ready(last["game"]))
+        cloud = self.cloud_training.snapshot()
+        cloud_changed = cloud != self._cloud_state
+        self._cloud_state = cloud
+        if before != self.active or had_results or engine_exited or cloud_changed:
             self._sync()
 
     @staticmethod
@@ -191,6 +197,52 @@ class WebDesk(Desk):
         elif action == "importModels":
             self._args(args)
             self.import_models()
+        elif action == "setRemoteCompute":
+            from remote_compute import RemoteCompute
+
+            self._args(args, ("play", "training", "contribution"))
+            if any(type(value) is not str for value in args.values()):
+                raise ValueError("SSH 别名必须是字符串。")
+            targets = {role: RemoteCompute(value) if value else None for role, value in args.items()}
+            if args["play"] != getattr(self.remote_compute["play"], "alias", ""):
+                if self.active:
+                    raise ValueError("请等本次 AI 任务结束，再切换对局算力。")
+                self.engines.set_remote(targets["play"])
+                self.refresh_recent_records(clear_error=False)
+            if self.training is not None:
+                self.training.set_remote(targets["training"])
+            self.remote_compute = targets
+        elif action == "installCloudEngine":
+            self._args(args)
+            self.cloud_training.install()
+        elif action == "selectCloudEngine":
+            self._args(args)
+            owner = tk.Toplevel(self.root)
+            try:
+                owner.overrideredirect(True)
+                owner.geometry("1x1+0+0")
+                owner.attributes("-alpha", 0.0)
+                owner.attributes("-topmost", True)
+                owner.deiconify()
+                owner.update_idletasks()
+                owner.update()
+                from tkinter import filedialog
+                selected = filedialog.askopenfilename(parent=owner, title="选择官方 KataGo 训练引擎", filetypes=[("KataGo", "*.exe")])
+                if selected:
+                    self.cloud_training.select_engine(selected)
+            finally:
+                try:
+                    owner.attributes("-topmost", False)
+                finally:
+                    owner.destroy()
+        elif action == "startCloudTraining":
+            self._args(args, ("username", "password", "games"), ("backend", "device"))
+            self.cloud_training.start(args["username"], args["password"], args["games"],
+                                      args.get("backend", "opencl"), args.get("device"),
+                                      remote=self.remote_compute["contribution"])
+        elif action in ("stopCloudTraining", "forceStopCloudTraining"):
+            self._args(args)
+            self.cloud_training.stop(force=action == "forceStopCloudTraining")
         elif action == "place":
             self._args(args, ("point",))
             p = args["point"]
@@ -355,6 +407,9 @@ class WebDesk(Desk):
             "movePoints": move_points,
             "curve": curve,
             "candidates": candidates,
+            "cloudTraining": self.cloud_training.snapshot(),
+            "remoteCompute": {role: target.alias if target else ""
+                              for role, target in self.remote_compute.items()},
         }
 
     web_snapshot = snapshot

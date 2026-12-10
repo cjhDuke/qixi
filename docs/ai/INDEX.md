@@ -13,6 +13,7 @@ GitHub 的 `Windows checks` 在针对 `main` 的 PR 和 `main` 更新时运行�
 | 本机连接 | `app/web_host.py` 负责环回 HTTP、会话鉴权和窗口生命周期，`app/web_desk.py` 将界面操作交给 `Desk`。浏览器请求经队列交到 Tk 主线程，异步引擎结束后同步状态。Edge 棋谱库内的「打开外部 JSON…」文件框使用临时置顶父窗口，选择或取消后释放。 |
 | 对局与文件 | `app/desk.py` 管理开局、棋谱保存、复盘分支和权重导入。`app/game_library.py` 校验 `app/games/` 中的 JSON，并缓存按最后保存时间排序的摘要。围棋和五子棋局面由 `app/rules.py` 回放。Web 模式 `gomoku` 和 `gomoku15` 分别表示 9 路、15 路，棋谱用 `game=gomoku`、`size` 与对应的 `freestyle-9` 或 `freestyle-15` 区分。旧棋谱缺省尺寸为 9。 |
 | 引擎与训练报告 | `app/engines.py` 接 KataGo 和五子棋权重。内置五子棋三档是第 50、125、200 轮，目录为 `app/models/gomoku-checkpoints/`。`app/coach.py` 生成提示，内置档及旧实验档的棋谱分析用第 200 轮。原版训练数据在 `app/runs/local-4060/`，新版权重的对局记录在 `app/runs/gomoku-v2-50-125-200/`。 |
+| KataGo 云端训练 | `app/cloud_training.py` 下载校验官方 OpenCL 客户端，管理 `contribute` 子进程及本机管道凭据；Web 和 Tk 共用该管理器。`docs/cloud-training.md` 记录参与方式、显卡与停止语义；`tests/test_cloud_training.py` 验证凭据、安装校验和动作。 |
 | 离线打包 | 运行 `runtime\python.exe -B tools\build_offline_zip.py`，产物为 `dist/棋习-Windows-x64-离线版.zip`。包根包含启动脚本、`app/` 和随包 `runtime/`，按资源清单收录内置权重、CPU 版 KataGo、界面和两代报告。 |
 
 改界面时，第 1 手落子、回放、分支、原局返回以及开局弹窗的选择都应通过本机接口验证。底图缓存在绘制层，棋规由 Python 后端执行。界面资源和模板均可离线加载。
@@ -37,10 +38,13 @@ Edge 首页和 Tk 共用 `Desk.refresh_recent_records` / `open_recent_record`。
 
 调试面板还可选择新对局的默认模型，或添加本地围棋与五子棋权重。`Engines.import_weight` 校验后把文件复制到各自的自选目录，不覆盖已有权重；`opponent_choices` 发布可选项。自选围棋切换时 `KataGo` 重启进程加载对应网络，自选五子棋沿用 `load_net` 和缓存。棋谱以已有对手和模型版本字段绑定实际权重，续下及普通分支仍校验版本。权重首选项不改变当前棋局，重启应用后恢复为跟随开局选择。回归见 `tests/test_model_weights.py`。
 
-调试面板可分别关闭围棋和五子棋的提示/复盘模型分析；对局 AI 仍正常运行。`Desk.get_lessons`、`practice_step` 传递开关，`coach.py` 的规则分支不调用模型，五子棋仍提供直接连五与唯一挡五提示。关闭时清除旧模型分析，停止自动胜率与候选点推理；正在分析的棋种须等待任务结束后切换。对应回归见 `tests/test_model_analysis_toggle.py`。
+调试面板可分别关闭围棋和五子棋的 AI 对弈与模型分析；`Desk.get_lessons`、`practice_step` 传递开关，`coach.py` 的规则分支不调用模型，五子棋仍提供直接连五与唯一挡五提示。关闭时取消当前模型任务并清除旧模型分析，停止自动胜率与候选点推理，保留棋局；重新开启后可继续。对应回归见 `tests/test_model_analysis_toggle.py`。
 
-主界面顶栏的模型分析快捷按钮由 `Desk.toggle_model_analysis` 和 `analysis_shortcut_status` 管理，Web 使用 `analysisShortcut` 快照，Tk 使用同一状态。启动在后台执行并提示首次加载可能较慢；`KataGo.is_ready` 要求引擎存活且已返回有效搜索结果，`warm_gomoku` 在五子棋网络进入缓存前完成真实前向推理。当前棋种的模型就绪或计算中显示绿灯；加载中显示黄灯，未加载、关闭和错误显示红灯。进程退出时 Web 主动刷新状态，失败可重试；切换棋局按任务编号丢弃旧结果。回归见 `tests/test_analysis_shortcut.py`。
+主界面顶栏的模型分析快捷按钮由 `Desk.toggle_model_analysis` 和 `analysis_shortcut_status` 管理，Web 使用 `analysisShortcut` 快照。启动在后台执行并提示首次加载可能需要几分钟；`KataGo.is_ready` 要求引擎存活且已返回有效搜索结果，`warm_gomoku` 在五子棋网络就绪前完成真实前向推理。当前棋种的模型就绪或计算中显示绿灯；加载中显示黄灯，未加载、关闭和错误显示红灯。进程退出时 Web 主动刷新状态，失败可重试；切换棋局按任务编号丢弃旧结果。回归见 `tests/test_analysis_shortcut.py`。
 
 验证权重升级和旧棋谱时，可用离线版 Python 运行 `runtime\python.exe -B -m unittest discover -s tests -v`。迁移时用相同的 9×9 搜索、每手 64 次访问，对照第 200 轮与旧第 100 轮。Python `random.Random(1605)` 抽取 40 个四手开局，各换先一次，第 200 轮执黑和执白各得 40 胜。
 
 模型控制集中在 `Desk.selected_model`、`Desk.set_model_debug_settings` 和任务票号。分析、对弈和启动共用权重；关停会取消 AI 任务，KataGo 可重新启动，五子棋搜索在下一搜索批次响应取消。当前棋局不会重置。
+远程贡献的逐手局面由 `app/contribution_boards.py` 从 KataGo 官方 JSON 更新棋盘（含初始摆子、提子和停着），再通过 `cloudTraining.boards` 交给 Edge 的独立贡献页绘制。
+
+Edge 自对弈训练由 `app/training.py` 执行，`app/ui/training.js` 只在训练页可见时轮询可视化数据；切到其他页面不暂停训练。生成的权重独立存放，且不自动激活。三个工作负载可以分别配置 SSH 远程算力；参见[远程算力](../remote-compute.md)。

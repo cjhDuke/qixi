@@ -14,9 +14,12 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = "棋习-Windows-x64-离线版"
 OUTPUT = ROOT / "dist" / f"{PACKAGE}.zip"
 
+REMOTE_FILES = ("tools/remote_worker.py", "docs/remote-compute.md")
 APP_FILES = (
     "az.py",
     "coach.py",
+    "cloud_training.py",
+    "contribution_boards.py",
     "desk.py",
     "engines.py",
     "evaluation.py",
@@ -24,6 +27,8 @@ APP_FILES = (
     "recycle_bin.py",
     "rules.py",
     "setup_katago.py",
+    "remote_compute.py",
+    "training.py",
     "web_desk.py",
     "web_host.py",
     "go_analysis.cfg",
@@ -35,6 +40,7 @@ UI_FILES = (
     "layout.css",
     "glass.css",
     "desk.js",
+    "training.js",
     "board.js",
     "glisse-controls.js",
     "component-template.html",
@@ -82,7 +88,7 @@ class BuildError(Exception):
 
 
 def _required_files() -> list[Path]:
-    paths = [ROOT / name for name in LAUNCHER_FILES]
+    paths = [ROOT / name for name in (*LAUNCHER_FILES, *REMOTE_FILES)]
     paths += [ROOT / "app" / name for name in APP_FILES]
     paths += [ROOT / "app" / "ui" / name for name in UI_FILES]
     paths += [ROOT / "app" / "models" / "gomoku-checkpoints" / name for name in GOMOKU_WEIGHTS]
@@ -133,7 +139,7 @@ def _runtime_files() -> list[Path]:
 
 
 def _source_files() -> list[Path]:
-    fixed = [ROOT / name for name in LAUNCHER_FILES]
+    fixed = [ROOT / name for name in (*LAUNCHER_FILES, *REMOTE_FILES)]
     fixed += [ROOT / "app" / name for name in APP_FILES]
     fixed += [ROOT / "app/ui" / name for name in UI_FILES]
     fixed += [ROOT / "app/models/gomoku-checkpoints" / name for name in (*GOMOKU_WEIGHTS, "manifest.json")]

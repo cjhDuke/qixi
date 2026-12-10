@@ -68,6 +68,7 @@ class AnalysisShortcutTests(unittest.TestCase):
             status = self.web.snapshot()["analysisShortcut"]
             self.assertEqual((status["state"], status["label"]), ("loading", "启动中"))
             self.assertIn("首次加载可能较慢", status["message"])
+            self.assertIn("可能需要几分钟", status["message"])
             self.assertTrue(status["canToggle"])
             self.assertEqual(self.web.snapshot()["modelDebug"]["analysisBusyGame"], "go")
             release.set()
