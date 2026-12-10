@@ -20,6 +20,14 @@ body { isolation:isolate; background:#f8f7f3; }
 .top-actions { width:calc(var(--rail-width) - 2 * var(--rail-inset)); padding:0; }
 .top-actions > button { width:100%; }
 .top-actions .lg-button[data-variant="filled"] { isolation:isolate; }
+#glass-analysis-shortcut { flex:0 1 170px; min-width:0; }
+.analysis-shortcut-control { display:grid; justify-items:center; gap:2px; }
+.analysis-shortcut-row { display:flex; align-items:center; justify-content:center; gap:7px; }
+.analysis-indicator { width:11px; height:11px; flex:none; border-radius:50%; background:#f23d38;
+  box-shadow:0 0 0 1px #a62623, 0 0 7px #ef4d4999; }
+.analysis-indicator.is-ready { background:#27e66b; box-shadow:0 0 0 1px #169744, 0 0 8px #30e975a6; }
+.analysis-shortcut-note { max-width:170px; color:#65594e; font-size:12px; line-height:1.25; text-align:center;
+  overflow-wrap:anywhere; }
 .top-inner > :not(.header-glass-host) { position:relative; }
 .header-glass-host,.sidebar-glass-host,.report-glass-host,.glass-layer-host {
   position:absolute;
@@ -136,9 +144,28 @@ body.liquid-controls dialog[open] .lg-dialog-card.lg-glass {
   color:var(--ink); font-family:var(--serif); font-weight:300; letter-spacing:-.04em;
 }
 .glass-setup-heading { font:300 26px/1 var(--serif); letter-spacing:-.045em; }
+.model-debug-content { display:grid; gap:12px; color:#564438; font-size:14px; line-height:1.5; }
+.model-debug-content p { margin:0; }
+.model-debug-content fieldset { min-width:0; margin:0; padding:8px 12px 12px; border:1px solid #7b4f3938; border-radius:12px; }
+.model-debug-content legend { padding:0 5px; color:var(--ink); font-weight:600; }
+.model-debug-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+.model-debug-fields .setup-wide { grid-column:1 / -1; }
+.model-analysis-toggle { grid-column:1 / -1; display:flex; align-items:center; gap:7px; }
+.model-debug-field { display:grid; gap:4px; min-width:0; }
+.model-debug-field:last-child { grid-column:1 / -1; }
+.model-debug-field input { width:100%; min-width:0; padding:7px 10px; border:1px solid #a9907a; border-radius:8px; background:#fffdfa; color:var(--ink); font:inherit; }
+.model-debug-field input:focus-visible { outline:2px solid #9b573b; outline-offset:2px; }
+.model-debug-result { padding:10px 12px; border-radius:12px; background:#e8ded099; }
+.model-debug-result strong { display:block; margin-bottom:4px; color:var(--ink); }
+.model-debug-error { color:#a23525; }
+@media (max-width:480px) {
+  .model-debug-fields { grid-template-columns:minmax(0,1fr); }
+  .model-debug-field:last-child { grid-column:auto; }
+}
 
 @media(max-width:940px) {
   .top-inner { padding-inline:var(--rail-inset); }
+  #glass-analysis-shortcut { flex-basis:145px; }
   .top-actions { gap:6px; }
   #glass-review-actions button { font-size:14px; }
 }

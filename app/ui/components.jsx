@@ -239,6 +239,130 @@ function Setup({ draft, trigger, actions }) {
   );
 }
 
+function ModelDebug({ view, actions }) {
+  const [values, setValues] = useState(null);
+  const [weights, setWeights] = useState(null);
+  const [analysis, setAnalysis] = useState(null);
+  const [error, setError] = useState("");
+  const asStrings = settings => Object.fromEntries(Object.entries(settings).map(([game, fields]) =>
+    [game, Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, String(value)]))]));
+
+  useEffect(() => {
+    if (view.modelDebugOpen && view.modelDebug) {
+      setValues(asStrings(view.modelDebug.settings));
+      setWeights({ ...view.modelDebug.weights });
+      setAnalysis({ ...view.modelDebug.analysisEnabled });
+      setError("");
+    }
+  }, [view.modelDebugOpen]);
+
+  const change = (game, key, value) => {
+    setValues(current => ({ ...current, [game]: { ...current[game], [key]: value } }));
+    setError("");
+  };
+  const apply = async () => {
+    if (!values || !weights || !analysis) return;
+    const settings = {};
+    for (const game of ["go", "gomoku"]) {
+      if (!view.modelDebug.weightOptions[game].includes(weights[game])) {
+        setError("所选模型权重不可用，请重新选择。");
+        return;
+      }
+      settings[game] = {};
+      for (const [key, raw] of Object.entries(values[game])) {
+        if (!raw.trim() || !Number.isFinite(Number(raw))) {
+          setError("请为每项输入有效数字。");
+          return;
+        }
+        settings[game][key] = Number(raw);
+      }
+      const minimumVisits = game === "go" ? 2 : 1;
+      if (!Number.isInteger(settings[game].visits) || settings[game].visits < minimumVisits || settings[game].visits > 100000) {
+        setError(`${game === "go" ? "围棋" : "五子棋"}访问次数须为 ${minimumVisits} 至 100000 的整数。`);
+        return;
+      }
+      if (settings[game].maxTime < 0 || settings[game].maxTime > 600) {
+        setError("思考时间上限须为 0 至 600 秒。");
+        return;
+      }
+    }
+    if (settings.go.policyTemperature !== 0 && (settings.go.policyTemperature < 0.01 || settings.go.policyTemperature > 5)) {
+      setError("围棋搜索宽度须为 0（默认）或 0.01 至 5。");
+      return;
+    }
+    if (settings.gomoku.exploration < 0.1 || settings.gomoku.exploration > 5) {
+      setError("五子棋探索系数须为 0.1 至 5。");
+      return;
+    }
+    if (await actions.saveModelDebug(settings, weights, analysis)) actions.closeModelDebug();
+  };
+  const field = (game, key, label, min, max, step) => (
+    <label className="model-debug-field" key={key}>
+      <span>{label}</span>
+      <input type="number" min={min} max={max} step={step} value={values[game][key]}
+        onChange={event => change(game, key, event.target.value)} />
+    </label>
+  );
+  const last = view.modelDebug?.last;
+  return (
+    <RevealModal id="glass-model-debug-dialog" className="model-debug-dialog"
+      open={view.modelDebugOpen} trigger={view.modelDebugTrigger} onOpenChange={actions.closeModelDebug}
+      title={<span className="glass-setup-heading">模型调试</span>} closeButton={false} size="lg"
+      footer={<>
+        <Button disabled={view.pending} onClick={() => {
+          setValues(asStrings(view.modelDebug.defaults));
+          setWeights({ ...view.modelDebug.weightDefaults });
+          setAnalysis(current => ({ ...view.modelDebug.analysisDefaults,
+            ...(view.modelDebug.analysisBusyGame && { [view.modelDebug.analysisBusyGame]:
+              current?.[view.modelDebug.analysisBusyGame] ?? view.modelDebug.analysisEnabled[view.modelDebug.analysisBusyGame] }) }));
+          setError("");
+        }}>恢复默认</Button>
+        <Button disabled={view.pending} onClick={actions.closeModelDebug}>取消</Button>
+        <Button disabled={view.pending} variant="filled" onClick={apply}>应用</Button>
+      </>}>
+      {values && weights && analysis && <div className="model-debug-content">
+        <p>参数用于后续 AI 应手；所选权重作为新对局的默认对手，已有棋谱继续使用原权重。提示与复盘使用各自的分析设置。</p>
+        <fieldset><legend>围棋 · KataGo</legend><div className="model-debug-fields">
+          <SetupChoice id="debug-go-weight" label="围棋新对局权重" wide value={weights.go}
+            items={view.modelDebug.weightOptions.go.map(value => ({ value, label: view.modelDebug.weightLabels.go[value] }))}
+            onValueChange={value => setWeights(current => ({ ...current, go: value }))} />
+          <label className="model-analysis-toggle"><input type="checkbox" checked={analysis.go}
+            disabled={view.pending || view.modelDebug.analysisBusyGame === "go"}
+            onChange={event => setAnalysis(current => ({ ...current, go: event.target.checked }))} />启用提示与复盘的模型分析</label>
+          {field("go", "visits", "访问次数上限（至少 2 次）", 2, 100000, 1)}
+          {field("go", "maxTime", "思考时间上限（秒）", 0, 600, "any")}
+          {field("go", "policyTemperature", "搜索宽度（0 为引擎默认）", 0, 5, "any")}
+          <Button size="md" disabled={view.pending || view.modelDebugBusy} onClick={() => actions.importModelWeight("go")}>添加围棋权重…</Button>
+        </div></fieldset>
+        <fieldset><legend>五子棋</legend><div className="model-debug-fields">
+          <SetupChoice id="debug-gomoku-weight" label="五子棋新对局权重" wide value={weights.gomoku}
+            items={view.modelDebug.weightOptions.gomoku.map(value => ({ value, label: view.modelDebug.weightLabels.gomoku[value] }))}
+            onValueChange={value => setWeights(current => ({ ...current, gomoku: value }))} />
+          <label className="model-analysis-toggle"><input type="checkbox" checked={analysis.gomoku}
+            disabled={view.pending || view.modelDebug.analysisBusyGame === "gomoku"}
+            onChange={event => setAnalysis(current => ({ ...current, gomoku: event.target.checked }))} />启用提示与复盘的模型分析</label>
+          {field("gomoku", "visits", "访问次数上限", 1, 100000, 1)}
+          {field("gomoku", "maxTime", "思考时间上限（秒）", 0, 600, "any")}
+          {field("gomoku", "exploration", "探索系数（默认 1.5）", 0.1, 5, "any")}
+          <Button size="md" disabled={view.pending || view.modelDebugBusy} onClick={() => actions.importModelWeight("gomoku")}>添加五子棋权重…</Button>
+        </div></fieldset>
+        {view.modelDebug.importMessage && <p role="status">{view.modelDebug.importMessage}</p>}
+        {view.modelDebug.analysisBusyGame && <p role="status">当前正在分析，完成后可切换对应棋种的模型分析开关。</p>}
+        <p>关闭模型分析不会影响 AI 对手下棋；五子棋仍保留直接连五和唯一挡五提示，围棋不再生成模型提示或复盘。</p>
+        <p>时间填 0 表示不限；访问次数和时间达到任一上限即停止。加载模型或完成单次推理可能额外耗时。设置仅在本次启动期间有效。</p>
+        <div className="model-debug-result" aria-live="polite"><strong>最近一次 AI 思考</strong>
+          {last ? <p>{last.game === "go" ? "围棋" : "五子棋"} · {last.opponent} · 落子 {last.move}<br />
+            实际访问 {last.visits ?? "未知"} 次 · 总耗时 {last.elapsed.toFixed(2)} 秒<br />
+            当时设置：访问上限 {last.settings.visits} 次，时间上限 {last.settings.maxTime || "不限"}{last.settings.maxTime ? " 秒" : ""}，
+            {last.game === "go" ? `搜索宽度 ${last.settings.policyTemperature || "引擎默认"}` : `探索系数 ${last.settings.exploration}`}</p>
+            : <p>本次启动后暂无记录。</p>}
+        </div>
+        {error && <p className="model-debug-error" role="alert">{error}</p>}
+      </div>}
+    </RevealModal>
+  );
+}
+
 function Notice({ notice, actions }) {
   return (
     <Dialog
@@ -443,6 +567,24 @@ function DeskControls({ view, actions }) {
             onClick={event => actions.openSetup(event.currentTarget)}>新开一局</Button>
         </>
       )}
+      {portal("glass-analysis-shortcut", (() => {
+        const info = view.analysisShortcut;
+        const status = info?.state || "unloaded";
+        const label = { ready: "关闭分析", loading: "加载中…", error: "重试启动" }[status] || "启动分析";
+        return <div className="analysis-shortcut-control">
+          <div className="analysis-shortcut-row">
+            <span aria-hidden="true" className={`analysis-indicator${status === "ready" ? " is-ready" : ""}`} />
+            <Button size="md" disabled={!info?.canToggle || view.pending} onClick={actions.toggleModelAnalysis}
+              aria-label={`${label}，${info?.message || "模型尚未加载"}`}>{label}</Button>
+          </div>
+          <span className="analysis-shortcut-note" role="status" aria-live="polite" title={info?.message}>
+            {info?.message || "模型尚未加载"}
+          </span>
+        </div>;
+      })())}
+      {portal("glass-model-debug",
+        <Button size="md" aria-haspopup="dialog" onClick={event => actions.openModelDebug(event.currentTarget)}>模型调试</Button>
+      )}
       {portal("glass-side-tabs", view.practice ? null :
         <SegmentedControl aria-label="对局工具" size="lg" items={tools} value={reviewing ? "review" : "play"}
           onValueChange={value => value === "review"
@@ -497,6 +639,7 @@ function DeskControls({ view, actions }) {
           onClick={event => actions.openRecordLibrary(event.currentTarget)}>查看全部棋谱</Button>
       )}
       <Setup draft={view.draft} trigger={view.setupTrigger} actions={actions} />
+      <ModelDebug view={view} actions={actions} />
       <RecordLibrary key={view.recordLibraryInstance} view={view} actions={actions} onManage={openManage} />
       <RecordManageDialog manage={manage} onClose={() => setManage(null)} onRestoreFocus={restoreManageFocus} actions={actions} />
       <BranchDeletePrompt view={view} actions={actions} />

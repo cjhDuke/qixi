@@ -18,7 +18,7 @@ class Lesson:
     candidates: tuple = ()
 
 
-def practice_reply(engines, history, state, load_gomoku) -> int | None:
+def practice_reply(engines, history, state, load_gomoku, *, use_model=True) -> int | None:
     """为练习首手生成一手合法应手；确定性五子棋战术优先于搜索。"""
     if state.ended:
         return None
@@ -29,6 +29,8 @@ def practice_reply(engines, history, state, load_gomoku) -> int | None:
         enemy_wins = wins(state, -state.turn)
         if len(enemy_wins) == 1:
             return enemy_wins[0]
+        if not use_model:
+            return None
         net = load_gomoku()
         if net is None:
             return None
@@ -40,6 +42,8 @@ def practice_reply(engines, history, state, load_gomoku) -> int | None:
             return None
         return point
 
+    if not use_model:
+        return None
     analysis = engines.go.analyze(history, 120, size=state.size)
     candidates = analysis.get("moveInfos") or []
     try:
@@ -171,10 +175,13 @@ def go_lesson(engine, states, moves, ply, actual, cache):
     return Lesson(ply, loss, "先判断哪一片区域值得先走，再比较对手的应对。", marks, pv, detail, tuple(cands))
 
 
-def lessons(engines, game, moves, player, live=False, trial=None, cancelled=lambda: False, *, size=None):
+def lessons(engines, game, moves, player, live=False, trial=None, cancelled=lambda: False, *, size=None,
+            use_model=True):
     states = replay(game, moves, size)
+    if game == "go" and not use_model:
+        return []
     net = None
-    if game == "gomoku":
+    if game == "gomoku" and use_model:
         if trial is not None:
             net = trial
         else:
@@ -324,10 +331,13 @@ def gomoku_curve(net, moves, size):
     return [{"ply": num, "winrate": round(wr, 3)} for num, wr in zip(ply_nums, winrates)]
 
 
-def analyze_review(engines, game, moves, player, *, trial=None, cancelled=lambda: False, size=None):
+def analyze_review(engines, game, moves, player, *, trial=None, cancelled=lambda: False, size=None,
+                   use_model=True):
     states = replay(game, moves, size)
+    if game == "go" and not use_model:
+        return [], [], {}
     net = None
-    if game == "gomoku":
+    if game == "gomoku" and use_model:
         if trial is not None:
             net = trial
         else:
