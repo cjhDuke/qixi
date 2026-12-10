@@ -39,6 +39,8 @@ Edge 首页和 Tk 共用 `Desk.refresh_recent_records` / `open_recent_record`。
 
 调试面板可分别关闭围棋和五子棋的提示/复盘模型分析；对局 AI 仍正常运行。`Desk.get_lessons`、`practice_step` 传递开关，`coach.py` 的规则分支不调用模型，五子棋仍提供直接连五与唯一挡五提示。关闭时清除旧模型分析，停止自动胜率与候选点推理；正在分析的棋种须等待任务结束后切换。对应回归见 `tests/test_model_analysis_toggle.py`。
 
-主界面顶栏的模型分析快捷按钮由 `Desk.toggle_model_analysis` 和 `analysis_shortcut_status` 管理，Web 使用 `analysisShortcut` 快照，Tk 使用同一状态。启动在后台执行并提示首次加载可能较慢；`KataGo.is_ready` 要求引擎存活且已返回有效搜索结果，`warm_gomoku` 在五子棋网络进入缓存前完成真实前向推理。只有当前棋种的分析模型可用且开关开启时显示绿灯，加载中、关闭和错误显示红灯。进程退出时 Web 主动刷新状态，失败可重试；切换棋局按任务编号丢弃旧结果。回归见 `tests/test_analysis_shortcut.py`。
+主界面顶栏的模型分析快捷按钮由 `Desk.toggle_model_analysis` 和 `analysis_shortcut_status` 管理，Web 使用 `analysisShortcut` 快照，Tk 使用同一状态。启动在后台执行并提示首次加载可能较慢；`KataGo.is_ready` 要求引擎存活且已返回有效搜索结果，`warm_gomoku` 在五子棋网络进入缓存前完成真实前向推理。当前棋种的模型就绪或计算中显示绿灯；加载中显示黄灯，未加载、关闭和错误显示红灯。进程退出时 Web 主动刷新状态，失败可重试；切换棋局按任务编号丢弃旧结果。回归见 `tests/test_analysis_shortcut.py`。
 
 验证权重升级和旧棋谱时，可用离线版 Python 运行 `runtime\python.exe -B -m unittest discover -s tests -v`。迁移时用相同的 9×9 搜索、每手 64 次访问，对照第 200 轮与旧第 100 轮。Python `random.Random(1605)` 抽取 40 个四手开局，各换先一次，第 200 轮执黑和执白各得 40 胜。
+
+模型控制集中在 `Desk.selected_model`、`Desk.set_model_debug_settings` 和任务票号。分析、对弈和启动共用权重；关停会取消 AI 任务，KataGo 可重新启动，五子棋搜索在下一搜索批次响应取消。当前棋局不会重置。

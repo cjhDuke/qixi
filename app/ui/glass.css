@@ -26,6 +26,7 @@ body { isolation:isolate; background:#f8f7f3; }
 .analysis-indicator { width:11px; height:11px; flex:none; border-radius:50%; background:#f23d38;
   box-shadow:0 0 0 1px #a62623, 0 0 7px #ef4d4999; }
 .analysis-indicator.is-ready { background:#27e66b; box-shadow:0 0 0 1px #169744, 0 0 8px #30e975a6; }
+.analysis-indicator.is-loading { background:#f0af35; box-shadow:0 0 0 1px #ac701c, 0 0 7px #f0af3570; }
 .analysis-shortcut-note { max-width:170px; color:#65594e; font-size:12px; line-height:1.25; text-align:center;
   overflow-wrap:anywhere; }
 .top-inner > :not(.header-glass-host) { position:relative; }

@@ -94,7 +94,7 @@ class Node:
 
 
 @torch.inference_mode()
-def _search_same_size(net, positions, visits, rng=None, *, max_time=0, exploration=1.5):
+def _search_same_size(net, positions, visits, rng=None, *, max_time=0, exploration=1.5, cancelled=None):
     """同步推进多盘搜索，每次将不同棋局的叶子合成一个设备批次。"""
     if visits < 1 or any(s.ended for s in positions):
         raise ValueError("搜索需要正访问数和未终局的盘面")
@@ -106,6 +106,8 @@ def _search_same_size(net, positions, visits, rng=None, *, max_time=0, explorati
     device = next(net.parameters()).device
     deadline = time.monotonic() + max_time if max_time else None
     for step in range(visits + 1):
+        if cancelled and cancelled():
+            raise RuntimeError("模型任务已停止")
         pending = []
         paths = []
         for state, root in zip(positions, roots):
@@ -153,7 +155,7 @@ def _search_same_size(net, positions, visits, rng=None, *, max_time=0, explorati
     return roots
 
 
-def searches(net, positions, visits, rng=None, *, max_time=0, exploration=1.5):
+def searches(net, positions, visits, rng=None, *, max_time=0, exploration=1.5, cancelled=None):
     """搜索一批同尺寸或混合尺寸的未终局盘面，返回次序与输入一致。"""
     if visits < 1 or any(s.ended for s in positions):
         raise ValueError("搜索需要正访问数和未终局的盘面")
@@ -163,7 +165,7 @@ def searches(net, positions, visits, rng=None, *, max_time=0, exploration=1.5):
         groups.setdefault(state.size, []).append((index, state))
     for items in groups.values():
         result = _search_same_size(net, [state for _, state in items], visits, rng,
-                                   max_time=max_time, exploration=exploration)
+                                   max_time=max_time, exploration=exploration, cancelled=cancelled)
         for (index, _), root in zip(items, result):
             roots[index] = root
     return roots

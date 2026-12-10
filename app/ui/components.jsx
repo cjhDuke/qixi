@@ -312,43 +312,40 @@ function ModelDebug({ view, actions }) {
         <Button disabled={view.pending} onClick={() => {
           setValues(asStrings(view.modelDebug.defaults));
           setWeights({ ...view.modelDebug.weightDefaults });
-          setAnalysis(current => ({ ...view.modelDebug.analysisDefaults,
-            ...(view.modelDebug.analysisBusyGame && { [view.modelDebug.analysisBusyGame]:
-              current?.[view.modelDebug.analysisBusyGame] ?? view.modelDebug.analysisEnabled[view.modelDebug.analysisBusyGame] }) }));
+          setAnalysis({ ...view.modelDebug.analysisDefaults });
           setError("");
         }}>恢复默认</Button>
         <Button disabled={view.pending} onClick={actions.closeModelDebug}>取消</Button>
         <Button disabled={view.pending} variant="filled" onClick={apply}>应用</Button>
       </>}>
       {values && weights && analysis && <div className="model-debug-content">
-        <p>参数用于后续 AI 应手；所选权重作为新对局的默认对手，已有棋谱继续使用原权重。提示与复盘使用各自的分析设置。</p>
+        <p>所选权重用于当前棋种的 AI 对弈、提示和复盘；切换不会重开棋局。</p>
         <fieldset><legend>围棋 · KataGo</legend><div className="model-debug-fields">
-          <SetupChoice id="debug-go-weight" label="围棋新对局权重" wide value={weights.go}
+          <SetupChoice id="debug-go-weight" label="围棋权重" wide value={weights.go}
             items={view.modelDebug.weightOptions.go.map(value => ({ value, label: view.modelDebug.weightLabels.go[value] }))}
             onValueChange={value => setWeights(current => ({ ...current, go: value }))} />
           <label className="model-analysis-toggle"><input type="checkbox" checked={analysis.go}
-            disabled={view.pending || view.modelDebug.analysisBusyGame === "go"}
-            onChange={event => setAnalysis(current => ({ ...current, go: event.target.checked }))} />启用提示与复盘的模型分析</label>
+            disabled={view.pending}
+            onChange={event => setAnalysis(current => ({ ...current, go: event.target.checked }))} />启用 AI 对弈和分析</label>
           {field("go", "visits", "访问次数上限（至少 2 次）", 2, 100000, 1)}
           {field("go", "maxTime", "思考时间上限（秒）", 0, 600, "any")}
           {field("go", "policyTemperature", "搜索宽度（0 为引擎默认）", 0, 5, "any")}
           <Button size="md" disabled={view.pending || view.modelDebugBusy} onClick={() => actions.importModelWeight("go")}>添加围棋权重…</Button>
         </div></fieldset>
         <fieldset><legend>五子棋</legend><div className="model-debug-fields">
-          <SetupChoice id="debug-gomoku-weight" label="五子棋新对局权重" wide value={weights.gomoku}
+          <SetupChoice id="debug-gomoku-weight" label="五子棋权重" wide value={weights.gomoku}
             items={view.modelDebug.weightOptions.gomoku.map(value => ({ value, label: view.modelDebug.weightLabels.gomoku[value] }))}
             onValueChange={value => setWeights(current => ({ ...current, gomoku: value }))} />
           <label className="model-analysis-toggle"><input type="checkbox" checked={analysis.gomoku}
-            disabled={view.pending || view.modelDebug.analysisBusyGame === "gomoku"}
-            onChange={event => setAnalysis(current => ({ ...current, gomoku: event.target.checked }))} />启用提示与复盘的模型分析</label>
+            disabled={view.pending}
+            onChange={event => setAnalysis(current => ({ ...current, gomoku: event.target.checked }))} />启用 AI 对弈和分析</label>
           {field("gomoku", "visits", "访问次数上限", 1, 100000, 1)}
           {field("gomoku", "maxTime", "思考时间上限（秒）", 0, 600, "any")}
           {field("gomoku", "exploration", "探索系数（默认 1.5）", 0.1, 5, "any")}
           <Button size="md" disabled={view.pending || view.modelDebugBusy} onClick={() => actions.importModelWeight("gomoku")}>添加五子棋权重…</Button>
         </div></fieldset>
         {view.modelDebug.importMessage && <p role="status">{view.modelDebug.importMessage}</p>}
-        {view.modelDebug.analysisBusyGame && <p role="status">当前正在分析，完成后可切换对应棋种的模型分析开关。</p>}
-        <p>关闭模型分析不会影响 AI 对手下棋；五子棋仍保留直接连五和唯一挡五提示，围棋不再生成模型提示或复盘。</p>
+        <p>对弈和分析共用所选权重；关闭会停止当前 AI 任务和自动应手，保留棋局。五子棋仍可查看不依赖模型的战术提示。</p>
         <p>时间填 0 表示不限；访问次数和时间达到任一上限即停止。加载模型或完成单次推理可能额外耗时。设置仅在本次启动期间有效。</p>
         <div className="model-debug-result" aria-live="polite"><strong>最近一次 AI 思考</strong>
           {last ? <p>{last.game === "go" ? "围棋" : "五子棋"} · {last.opponent} · 落子 {last.move}<br />
@@ -570,15 +567,16 @@ function DeskControls({ view, actions }) {
       {portal("glass-analysis-shortcut", (() => {
         const info = view.analysisShortcut;
         const status = info?.state || "unloaded";
-        const label = { ready: "关闭分析", loading: "加载中…", error: "重试启动" }[status] || "启动分析";
+        const indicatorClass = ["ready", "busy"].includes(status) ? " is-ready" : status === "loading" ? " is-loading" : "";
+        const label = ["ready", "busy", "loading"].includes(status) ? "关闭 AI" : "启动 AI";
         return <div className="analysis-shortcut-control">
           <div className="analysis-shortcut-row">
-            <span aria-hidden="true" className={`analysis-indicator${status === "ready" ? " is-ready" : ""}`} />
+            <span aria-hidden="true" className={`analysis-indicator${indicatorClass}`} />
             <Button size="md" disabled={!info?.canToggle || view.pending} onClick={actions.toggleModelAnalysis}
               aria-label={`${label}，${info?.message || "模型尚未加载"}`}>{label}</Button>
           </div>
           <span className="analysis-shortcut-note" role="status" aria-live="polite" title={info?.message}>
-            {info?.message || "模型尚未加载"}
+            {info?.label || "断开"}
           </span>
         </div>;
       })())}

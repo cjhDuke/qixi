@@ -71,7 +71,10 @@ class ModelDebugTests(unittest.TestCase):
             newer["go"]["visits"] = 77
             self.web.dispatch("setModelDebug", {"settings": newer})
             self.publish(result)
-        analyze.assert_called_once_with([0], 321, size=9, max_time=0.5, policy_temperature=1.3)
+        analyze.assert_called_once()
+        self.assertEqual(analyze.call_args.args, ([0], 321))
+        self.assertEqual({k: v for k, v in analyze.call_args.kwargs.items() if k != "cancelled"},
+                         {"size": 9, "max_time": 0.5, "policy_temperature": 1.3})
         debug = self.web.snapshot()["modelDebug"]
         self.assertEqual(debug["settings"]["go"]["visits"], 77)
         self.assertEqual(debug["last"]["settings"], values["go"])
@@ -89,7 +92,9 @@ class ModelDebugTests(unittest.TestCase):
             self.web.dispatch("place", {"point": 0})
             self.publish(self.web.results.get(timeout=5))
         self.assertEqual(search.call_args.args[2], 123)
-        self.assertEqual(search.call_args.kwargs, {"max_time": 0.25, "exploration": 2.0})
+        self.assertTrue(callable(search.call_args.kwargs["cancelled"]))
+        self.assertEqual({k: v for k, v in search.call_args.kwargs.items() if k != "cancelled"},
+                         {"max_time": 0.25, "exploration": 2.0})
         last = self.web.snapshot()["modelDebug"]["last"]
         self.assertEqual((last["game"], last["visits"], last["settings"]["exploration"]), ("gomoku", 7, 2.0))
 

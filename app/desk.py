@@ -164,7 +164,7 @@ class Desk:
         self.analysis_button = ttk.Button(shortcut_row, text="启动分析", command=self.toggle_model_analysis,
                                           style="Header.TButton")
         self.analysis_button.pack(side="left")
-        self.analysis_shortcut_text = tk.StringVar(value="模型尚未加载")
+        self.analysis_shortcut_text = tk.StringVar(value="断开")
         tk.Label(shortcut, textvariable=self.analysis_shortcut_text, bg=dark, fg="#e7eee8", font=small_font,
                  wraplength=170, justify="left").pack(anchor="w")
         ttk.Button(header, text="新开一局", command=lambda: self.new_game(prefer_debug=True), style="Accent.TButton").pack(side="right")
@@ -413,27 +413,43 @@ class Desk:
             if any(type(value) is not bool for value in analysis.values()):
                 raise ValueError("模型分析开关须为开启或关闭")
             enabled = dict(analysis)
-            if (self.active and self.active_kind in ("analysis", "analysis_start") and self.active_analysis_game
-                    and enabled[self.active_analysis_game] != self.model_analysis_enabled[self.active_analysis_game]):
-                raise ValueError("请等待当前分析完成后再切换模型分析")
-        changed = [] if enabled is None else [game for game in enabled
-                                               if enabled[game] != self.model_analysis_enabled[game]]
+        changed = {game for game in MODEL_ANALYSIS_DEFAULTS if
+                   (enabled is not None and enabled[game] != self.model_analysis_enabled[game])
+                   or (selected is not None and selected[game] != self.model_debug_weights[game])}
+        record = getattr(self, "record", None)
+        game = record["game"] if record else None
+        if game in changed:
+            if self.active_kind in ("ai", "analysis", "analysis_start"):
+                self.cancel()
+            if game == "go" and not self.active:
+                self.engines.go.interrupt()
         self.model_debug_settings = checked
         if selected is not None:
             self.model_debug_weights = selected
         if enabled is not None:
             self.model_analysis_enabled = enabled
-        for game in changed:
-            if self.record and self.record["game"] == game:
-                self.review_curve = []
-                self.review_candidates = {}
-                self._policy_cache = (None, [])
-                if self.mode != "practice":
-                    self.cards, self.card, self.stage, self.lesson_index = [], None, 0, None
-                    self.clear_lessons()
-                    self.notes.set("" if enabled[game] else "模型分析已关闭；AI 对手仍可继续下棋。")
-                    self.update_hint_button()
-                    self.draw()
+        if game in changed:
+            self.analysis_start_error[game] = ""
+            self.clear_lessons()
+            self.review_curve = []
+            self.review_candidates = {}
+            self._policy_cache = (None, [])
+            if self.mode != "practice":
+                self.cards, self.card, self.stage, self.lesson_index = [], None, 0, None
+            else:
+                # Previously shown rules-only/recorded moves remain usable; recompute any
+                # generated trial reply with the new model on the next explicit request.
+                self.practice.replies.pop("trial", None)
+                if self.recorded_practice_reply() is None:
+                    self.practice.replies.pop("actual", None)
+                self.update_board()
+            on = self.model_analysis_enabled[game]
+            self.notes.set("" if on else "AI 已关闭，分析和自动应手已暂停。")
+            self.status.set("已选择 " + self.selected_model(game) if on else "AI 已关闭，当前棋局保留。")
+            self.update_hint_button()
+            self.draw()
+            if on:
+                self.maybe_ai()
         self.update_analysis_shortcut()
 
     def gomoku_analysis_level(self, opponent):
@@ -441,22 +457,38 @@ class Desk:
             return None
         if (opponent in CHECKPOINTS or opponent in LEGACY_OPPONENTS
                 or opponent.startswith(GOMOKU_CUSTOM_PREFIX)
-                or (opponent == HUMAN and not (self.engines.folder / "manifest.json").is_file())):
+                or (opponent == HUMAN and (not hasattr(self, "engines")
+                    or not (self.engines.folder / "manifest.json").is_file()))):
             return next(reversed(CHECKPOINTS))
         return "高级"
+
+    def selected_model(self, game, opponent=None):
+        """One weight choice for AI moves, hints, review, and model warm-up."""
+        if opponent is None:
+            opponent = (getattr(self, "record", None) or {}).get("opponent", HUMAN)
+        selected = getattr(self, "model_debug_weights", MODEL_WEIGHT_DEFAULTS)[game]
+        if selected != FOLLOW_OPPONENT:
+            return selected
+        if game == "go":
+            return "KataGo" if opponent == HUMAN else opponent
+        if opponent == HUMAN or opponent in LEGACY_OPPONENTS:
+            return self.gomoku_analysis_level(opponent)
+        return opponent
 
     def analysis_model_ready(self, game, opponent=None):
         if not hasattr(self, "engines"):
             return False
-        if game == "go":
-            return self.engines.go.is_ready()
-        if game != "gomoku":
-            return False
-        opponent = opponent or (self.record or {}).get("opponent", HUMAN)
-        if opponent == TRIAL:
-            return self.trial_net is not None
         try:
-            path, meta = self.engines.gomoku_metadata(self.gomoku_analysis_level(opponent))
+            chosen = self.selected_model(game, opponent)
+            if game == "go":
+                if chosen == "KataGo":
+                    return self.engines.go.is_ready()
+                return self.engines.go.is_ready(self.engines.go_model(chosen)[0])
+            if game != "gomoku":
+                return False
+            if chosen == TRIAL:
+                return self.trial_net is not None
+            path, meta = self.engines.gomoku_metadata(chosen)
             return (path, meta["sha256"]) in self.engines.cache
         except (OSError, ValueError, KeyError, TypeError, RecursionError, OverflowError):
             return False
@@ -465,86 +497,79 @@ class Desk:
         state = getattr(self, "state", None)
         game = getattr(state, "game", "go")
         enabled = getattr(self, "model_analysis_enabled", MODEL_ANALYSIS_DEFAULTS).get(game, False)
-        ready = self.analysis_model_ready(game)
+        ready = self.analysis_model_ready(game) if enabled else False
         active = getattr(self, "active", False)
         kind = getattr(self, "active_kind", None)
         active_game = getattr(self, "active_analysis_game", None)
-        busy_analysis = active and kind in ("analysis", "analysis_start") and active_game == game
+        busy_model = active and kind in ("ai", "analysis", "analysis_start") and active_game == game
         error = getattr(self, "analysis_start_error", {}).get(game, "")
         if not enabled:
-            status, message = "off", "模型分析未开启"
-        elif busy_analysis and (kind == "analysis_start" or not ready):
-            status, message = "loading", "正在加载模型，首次加载可能较慢…"
+            status, message = "off", "AI 已关闭 · 对弈和分析均暂停"
+        elif busy_model:
+            status = "busy" if ready and kind != "analysis_start" else "loading"
+            message = "AI 正在计算，可随时停止。" if status == "busy" else "正在加载模型，首次加载可能较慢；可随时停止。"
         elif error:
             status, message = "error", "启动失败：" + error
         elif ready:
             status, message = "ready", "模型已就绪"
         else:
-            status, message = "unloaded", "模型尚未加载"
-        can_toggle = (not active or ((status == "ready" or (status == "off" and ready))
-                                     and not busy_analysis and kind != "analysis_start"))
-        if active and not can_toggle and status != "loading":
-            message += "；当前任务结束后可操作"
-        return {"game": game, "state": status, "message": message, "canToggle": can_toggle}
+            status, message = "unloaded", "模型已开启，尚未加载"
+        label = {"ready": "已连接", "busy": "AI 思考中", "loading": "启动中"}.get(status, "断开")
+        return {"game": game, "state": status, "label": label, "message": message,
+                "canToggle": not active or busy_model,
+                "enabled": enabled, "weight": self.selected_model(game)}
 
     def update_analysis_shortcut(self):
         if not hasattr(self, "analysis_button") or not hasattr(self, "state"):
             return
         info = self.analysis_shortcut_status()
-        text = {"ready": "关闭分析", "loading": "加载中…", "error": "重试启动"}.get(info["state"], "启动分析")
-        self.analysis_button.configure(text=text)
+        self.analysis_button.configure(text="关闭 AI" if info["state"] in ("ready", "busy", "loading") else "启动 AI")
         self.analysis_button.state(["!disabled" if info["canToggle"] else "disabled"])
-        self.analysis_light.itemconfigure(self.analysis_dot, fill="#28e16d" if info["state"] == "ready" else "#f44336")
-        self.analysis_shortcut_text.set(info["message"])
+        colors = {"ready": "#28e16d", "busy": "#28e16d", "loading": "#f0af35"}
+        self.analysis_light.itemconfigure(self.analysis_dot, fill=colors.get(info["state"], "#f44336"))
+        self.analysis_shortcut_text.set(info["label"])
 
     def toggle_model_analysis(self):
         info = self.analysis_shortcut_status()
         if not info["canToggle"]:
-            raise ValueError("当前任务进行中，请稍后操作")
+            raise ValueError("当前有其他操作进行中，请稍后再试")
         game = info["game"]
         flags = dict(self.model_analysis_enabled)
-        flags[game] = info["state"] != "ready"
+        flags[game] = info["state"] not in ("ready", "busy", "loading")
         self.set_model_debug_settings(self.model_debug_settings, analysis=flags)
-        if not flags[game]:
-            self.analysis_start_error[game] = ""
-            if not self.active:
-                self.status.set("模型分析已关闭。")
-            self.update_analysis_shortcut()
+        if flags[game] and not self.active:
+            self.start_selected_model(game, retry=info["state"] == "error")
+
+    def start_selected_model(self, game, *, retry=False):
+        if self.active or not self.model_analysis_enabled[game]:
             return
-        if self.analysis_model_ready(game) and info["state"] != "error":
-            self.analysis_start_error[game] = ""
-            if not self.active:
-                self.status.set("模型分析已就绪。")
-            self.update_analysis_shortcut()
+        if self.ai_turn():
+            self.maybe_ai()
             return
-        if self.active:
-            raise ValueError("当前任务进行中，请稍后启动")
-        opponent, size = self.record["opponent"], self.state.size
-        self.analysis_start_error[game] = ""
+        if not retry and self.analysis_model_ready(game):
+            self.status.set("AI 已就绪。")
+            return
+        chosen = self.selected_model(game)
+        size = self.state.size
+        ticket = self.ticket + 1
+        cancelled = lambda: self.ticket != ticket
 
         def load():
-            try:
-                if game == "go":
-                    # KataGo needs at least two visits to return a candidate move.
-                    self.engines.go.analyze([], 2, size=size)
-                    if not self.engines.go.is_ready():
-                        raise RuntimeError("围棋引擎未返回有效的模型分析结果")
-                else:
-                    net = self.analysis_override(opponent)
-                    if net is None:
-                        net, _ = self.engines.gomoku("高级")
-                    from coach import eval_gomoku_policy
-                    eval_gomoku_policy(net, replay("gomoku", [], size)[-1])
-                return ""
-            except Exception as exc:
-                return (str(exc) or type(exc).__name__)[:180]
+            if game == "go":
+                options = {"model_path": self.engines.go_model(chosen)[0]} if chosen != "KataGo" else {}
+                self.engines.go.analyze([], 2, size=size, cancelled=cancelled, **options)
+                if not self.analysis_model_ready(game):
+                    raise RuntimeError("围棋引擎未返回有效的模型分析结果")
+            else:
+                net = self.analysis_override(chosen, effective=True)
+                from coach import eval_gomoku_policy
+                eval_gomoku_policy(net, replay("gomoku", [], size)[-1])
 
-        def done(error):
-            self.analysis_start_error[game] = error
-            self.status.set("模型启动失败：" + error if error else "模型分析已就绪。")
+        def done(_):
+            self.analysis_start_error[game] = ""
+            self.status.set("AI 已就绪。")
 
-        self.submit(load, done, "正在加载模型，首次加载可能较慢…", kind="analysis_start", analysis_game=game)
-        self.update_analysis_shortcut()
+        self.submit(load, done, "正在加载模型…", kind="analysis_start", analysis_game=game)
 
     def model_debug_summary(self):
         info = self.model_debug_last
@@ -599,7 +624,7 @@ class Desk:
         window.transient(self.root)
         frame = ttk.Frame(window, padding=16)
         frame.pack(fill="both", expand=True)
-        ttk.Label(frame, text="搜索参数用于后续 AI 应手；权重作为新对局默认对手。可分别关闭提示与复盘的模型分析，不影响 AI 对手下棋。",
+        ttk.Label(frame, text="对弈和分析共用该棋种的权重。关闭会停止当前 AI 任务；切换权重保留当前棋局。",
                   wraplength=500).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 10))
         fields = (
             ("go", "visits", "围棋访问次数（2–100000）"),
@@ -628,7 +653,7 @@ class Desk:
         analysis_frame = ttk.Frame(frame)
         analysis_frame.grid(row=9, column=0, columnspan=2, sticky="w", pady=(6, 0))
         self.model_debug_analysis_controls = {}
-        for game, title in (("go", "围棋启用模型分析"), ("gomoku", "五子棋启用模型分析")):
+        for game, title in (("go", "围棋启用 AI"), ("gomoku", "五子棋启用 AI")):
             control = ttk.Checkbutton(analysis_frame, text=title, variable=analysis_vars[game])
             control.pack(side="left", padx=(0, 8))
             self.model_debug_analysis_controls[game] = control
@@ -706,9 +731,8 @@ class Desk:
     def update_model_analysis_controls(self):
         if self.model_debug_dialog is None or not self.model_debug_dialog.winfo_exists():
             return
-        for game, control in self.model_debug_analysis_controls.items():
-            locked = self.active and self.active_kind in ("analysis", "analysis_start") and self.active_analysis_game == game
-            control.state(["disabled" if locked else "!disabled"])
+        for control in self.model_debug_analysis_controls.values():
+            control.state(["!disabled"])
 
     def poll(self):
         while not self.results.empty():
@@ -719,11 +743,11 @@ class Desk:
                 self.active_kind = self.active_analysis_game = None
                 if error:
                     self.status.set(error)
-                    if completed_kind in ("analysis", "analysis_start") and completed_game:
+                    if completed_kind in ("ai", "analysis", "analysis_start") and completed_game:
                         self.analysis_start_error[completed_game] = error[:180]
                 else:
                     done(value)
-                    if completed_kind == "analysis" and completed_game and self.analysis_model_ready(completed_game):
+                    if completed_kind in ("ai", "analysis") and completed_game and self.analysis_model_ready(completed_game):
                         self.analysis_start_error[completed_game] = ""
                 self.update_hint_button()
                 self.update_model_analysis_controls()
@@ -1430,7 +1454,8 @@ class Desk:
             return
         if self.ai_turn():
             if self.mode == "play" and not self.active:
-                self.status.set("当前轮到 AI。如权重尚未就绪，可选择本地双人。")
+                self.status.set("等待 AI 应手。" if self.model_analysis_enabled[s.game]
+                                else "AI 已关闭。开启 AI 后可从当前局面继续。")
             return
         self.append_move(point)
 
@@ -1467,14 +1492,7 @@ class Desk:
     def _gomoku_eval_net(self):
         if not self.model_analysis_enabled["gomoku"]:
             return None
-        opponent = self.record["opponent"]
-        if opponent == TRIAL:
-            return self.trial()
-        if (opponent in CHECKPOINTS or opponent in LEGACY_OPPONENTS or opponent == HUMAN
-                or opponent.startswith(GOMOKU_CUSTOM_PREFIX)):
-            net, _ = self.engines.gomoku(next(reversed(CHECKPOINTS)))
-            return net
-        return None
+        return self.analysis_override(self.record["opponent"])
 
     def _record_winrate(self, ply, winrate):
         if not self.model_analysis_enabled["go"]:
@@ -1555,7 +1573,11 @@ class Desk:
         record, s = self.record, self.state
         if not self.ai_turn() or self.active:
             return
-        if self.mode == "branch":
+        if not self.model_analysis_enabled[s.game]:
+            self.status.set("AI 已关闭。开启 AI 后可从当前局面继续。")
+            return
+        chosen = self.selected_model(s.game, record["opponent"])
+        if self.mode == "branch" and chosen == record["opponent"]:
             availability = self.record_availability(record, self.saved_model_version(record["game"], record["opponent"]))
             if availability != "ready":
                 self.status.set("原陪练引擎或权重不可用，或权重版本不匹配。")
@@ -1563,17 +1585,20 @@ class Desk:
         moves = self.history()
         mode, branch = self.mode, self.branch
         settings = dict(self.model_debug_settings[s.game])
+        ticket = self.ticket + 1
+        cancelled = lambda: self.ticket != ticket
+
         def think():
             started = time.monotonic()
             if s.game == "go":
-                options = {}
+                options = {"cancelled": cancelled}
                 if settings["maxTime"]:
                     options["max_time"] = settings["maxTime"]
                 if settings["policyTemperature"]:
                     options["policy_temperature"] = settings["policyTemperature"]
                 version = f"{VERSION}/{NETWORK}"
-                if record["opponent"] != "KataGo":
-                    options["model_path"], version = self.engines.go_model(record["opponent"])
+                if chosen != "KataGo":
+                    options["model_path"], version = self.engines.go_model(chosen)
                 r = self.engines.go.analyze(moves, settings["visits"], size=s.size, **options)
                 choice = min(r["moveInfos"], key=lambda m: m["order"])
                 before_wr = (r.get("rootInfo") or {}).get("winrate")
@@ -1583,12 +1608,12 @@ class Desk:
                 point, extra = go_point(choice["move"], s.size), (before_wr, after_wr, cands)
                 visits = (r.get("rootInfo") or {}).get("visits")
             else:
-                if record["opponent"] == TRIAL:
+                if chosen == TRIAL:
                     net, version = self.trial(), self.trial_path.name
                 else:
-                    net, meta = self.engines.gomoku(record["opponent"])
+                    net, meta = self.engines.gomoku(chosen)
                     version = meta["sha256"]
-                options = {}
+                options = {"cancelled": cancelled}
                 if settings["maxTime"]:
                     options["max_time"] = settings["maxTime"]
                 if settings["exploration"] != 1.5:
@@ -1597,20 +1622,23 @@ class Desk:
                 point, extra = best(root), None
                 count = getattr(root, "count", None)
                 visits = max(0, count - 1) if type(count) is int else None
-            info = {"game": s.game, "opponent": record["opponent"], "move": label(point, s.size),
+            info = {"game": s.game, "opponent": chosen, "move": label(point, s.size),
                     "visits": visits, "elapsed": round(time.monotonic() - started, 3), "settings": settings}
             return point, version, extra, info
         def done(pair):
             if (self.record is not record or self.mode != mode or self.branch != branch
-                    or self.history() != moves):
+                    or self.history() != moves or not self.model_analysis_enabled[s.game]):
                 return
             move, version = pair[:2]
             extra = pair[2] if len(pair) > 2 else None
-            if record["model"] and record["model"] != version:
+            if chosen == record["opponent"] and record["model"] and record["model"] != version:
                 self.status.set("原陪练权重版本不匹配。" if mode == "branch"
                                 else "当前模型版本与保存的对局不同，请新开一局。")
                 return
             if mode == "play":
+                if record["opponent"] != chosen:
+                    record["opponent"] = chosen
+                    self.opponent.set(chosen)
                 record["model"] = version
                 if s.game == "go" and extra is not None and self.model_analysis_enabled["go"]:
                     before_wr, after_wr, cands = extra
@@ -1625,7 +1653,7 @@ class Desk:
                 if self.model_debug_dialog is not None and self.model_debug_dialog.winfo_exists():
                     self.model_debug_summary_var.set(self.model_debug_summary())
             self.append_move(move)
-        self.submit(think, done, "AI 思考中…")
+        self.submit(think, done, "AI 思考中…", kind="ai", analysis_game=s.game)
 
     def ai_turn(self):
         return (self.mode in ("play", "branch") and not self.state.ended
@@ -1879,14 +1907,18 @@ class Desk:
                 return
         history, state, opponent = self.history(), self.state, self.record["opponent"]
         use_model = self.model_analysis_enabled[state.game]
+        selected = self.selected_model(state.game, opponent)
+        ticket = self.ticket + 1
+        cancelled = lambda: self.ticket != ticket
 
         def load_gomoku():
-            model = self.analysis_override(opponent)
-            return self.engines.gomoku("高级")[0] if model is None else model
+            return self.analysis_override(selected, effective=True)
 
         def analyze():
             try:
-                options = {} if use_model else {"use_model": False}
+                options = {"cancelled": cancelled} if use_model else {"use_model": False}
+                if use_model and state.game == "go" and selected != "KataGo":
+                    options["go_model_path"] = self.engines.go_model(selected)[0]
                 point = practice_reply(self.engines, history, state, load_gomoku, **options)
                 if point is not None:
                     state.play(point)
@@ -1959,13 +1991,9 @@ class Desk:
         self.update_hint_button()
         self.status.set(f"已保存为分支 {len(branches)}。")
 
-    def analysis_override(self, opponent):
-        if opponent == TRIAL:
-            return self.trial()
-        level = self.gomoku_analysis_level(opponent)
-        if level in CHECKPOINTS:
-            return self.engines.gomoku(level)[0]
-        return None
+    def analysis_override(self, opponent, *, effective=False):
+        level = opponent if effective else self.selected_model("gomoku", opponent)
+        return self.trial() if level == TRIAL else self.engines.gomoku(level)[0]
 
     def get_lessons(self, live, done):
         moves = self.history() if live else self.record["moves"][:]
@@ -1974,6 +2002,7 @@ class Desk:
             player = 0
         opponent = self.record["opponent"]
         use_model = self.model_analysis_enabled[game]
+        selected = self.selected_model(game, opponent) if use_model else None
         ticket = self.ticket + 1
         def analyze():
             cancelled = lambda: self.ticket != ticket
@@ -1984,13 +2013,14 @@ class Desk:
                                                  cancelled=cancelled, size=size, use_model=False)
                 return _coach.lessons(self.engines, game, moves, player, live, None, cancelled,
                                       size=size, use_model=False)
-            model = self.analysis_override(opponent)
+            model = self.analysis_override(selected, effective=True) if game == "gomoku" else None
+            options = {"go_model_path": self.engines.go_model(selected)[0]} if game == "go" and selected != "KataGo" else {}
             if not live:
                 import coach as _coach
                 if lessons is _coach.lessons:
                     return _coach.analyze_review(self.engines, game, moves, player,
-                                                 trial=model, cancelled=cancelled, size=size)
-            return lessons(self.engines, game, moves, player, live, model, cancelled, size=size)
+                                                 trial=model, cancelled=cancelled, size=size, **options)
+            return lessons(self.engines, game, moves, player, live, model, cancelled, size=size, **options)
         def finish(result):
             if not live and isinstance(result, tuple) and len(result) == 3:
                 cards, curve, candidates_by_ply = result

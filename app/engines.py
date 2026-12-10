@@ -53,11 +53,17 @@ class KataGo:
         self.model_key = None
         self.ready_model_key = None
 
-    def start(self, model_path=None):
+    def start(self, model_path=None, *, cancelled=None):
         with self.start_lock:
             if self.stopping:
                 raise RuntimeError("围棋引擎已关闭")
+            if cancelled and cancelled():
+                raise RuntimeError("模型任务已停止")
             self._start(model_path)
+            if cancelled and cancelled():
+                if self.process and self.process.poll() is None:
+                    self.process.terminate()
+                raise RuntimeError("模型任务已停止")
 
     def _start(self, model_path=None):
         exe, net = ASSETS / "katago.exe", Path(model_path or ASSETS / NETWORK).resolve()
@@ -79,11 +85,15 @@ class KataGo:
         self.model_key = model_key
 
     def analyze(self, history, visits, ownership=False, *, size=19, max_time=0, policy_temperature=0,
-                model_path=None):
-        if model_path is None:
+                model_path=None, cancelled=None):
+        if cancelled is not None:
+            self.start(model_path, cancelled=cancelled)
+        elif model_path is None:
             self.start()
         else:
             self.start(model_path)
+        if cancelled and cancelled():
+            raise RuntimeError("模型任务已停止")
         self.serial += 1
         turns = []
         for point in history:
@@ -99,6 +109,8 @@ class KataGo:
         process.stdin.write(json.dumps(query) + "\n")
         process.stdin.flush()
         for raw in process.stdout:
+            if cancelled and cancelled():
+                raise RuntimeError("模型任务已停止")
             reply = json.loads(raw)
             if "error" in reply or "warning" in reply:
                 raise RuntimeError(str(reply))
@@ -124,6 +136,20 @@ class KataGo:
             self.stopping = True
             if self.process and self.process.poll() is None:
                 self.process.terminate()
+
+    def interrupt(self):
+        """Stop the current search, allowing a later start with the same engine object."""
+        with self.start_lock:
+            # TerminateProcess may not have signalled exit yet. The next start
+            # must reap this process instead of treating it as a reusable model.
+            self.model_key = None
+            self.ready_model_key = None
+            process = self.process
+            if process and process.poll() is None:
+                try:
+                    process.terminate()
+                except OSError:
+                    pass
 
     def _close_process(self):
         if self.process:

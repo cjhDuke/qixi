@@ -1,4 +1,4 @@
-"""提示与复盘的模型分析开关，不影响对局 AI。"""
+"""AI 对弈、提示和复盘的统一开关。"""
 import gc
 import sys
 import tempfile
@@ -59,24 +59,20 @@ class ModelAnalysisToggleTests(unittest.TestCase):
         self.assertEqual(after["settings"], before["settings"])
         self.assertEqual(after["analysisEnabled"], before["analysisEnabled"])
 
-    def test_go_off_stops_hint_and_review_but_ai_still_plays(self):
+    def test_go_off_stops_hint_review_and_automatic_play(self):
         self.apply(go=False)
         self.web.dispatch("newGame", {"game": "go9", "side": "执黑", "opponent": "KataGo"})
-        reply = {"rootInfo": {"visits": 4, "winrate": 0.55},
-                 "moveInfos": [{"order": 0, "move": "D4", "visits": 4, "winrate": 0.5}]}
-        with patch.object(self.web.engines.go, "analyze", return_value=reply) as analyze:
+        with patch.object(self.web.engines.go, "analyze") as analyze:
             self.web.dispatch("hint", {})
             self.publish()
-            analyze.assert_not_called()
             self.assertIn("模型分析已关闭", self.web.snapshot()["notes"])
             self.web.dispatch("place", {"point": 0})
-            self.publish()
-            self.assertEqual(len(self.web.history()), 2)
-            analyze.assert_called_once()
+            self.assertFalse(self.web.active)
+            self.assertEqual(self.web.history(), [0])
             self.assertEqual(self.web.snapshot()["curve"], [])
             self.web.dispatch("analyze", {})
             self.publish()
-            analyze.assert_called_once()
+            analyze.assert_not_called()
             self.assertIn("模型分析已关闭", self.web.snapshot()["status"])
 
     def test_gomoku_off_retains_rule_hints_without_loading_model(self):
@@ -113,25 +109,45 @@ class ModelAnalysisToggleTests(unittest.TestCase):
         self.assertEqual((snapshot["lessons"], snapshot["curve"], snapshot["candidates"]), ([], [], []))
         self.assertIsNone(self.web.card)
 
-    def test_toggle_while_ai_thinks_keeps_reply_and_discards_analysis_display(self):
+    def test_queued_old_move_is_discarded_and_new_weight_resumes_same_game(self):
+        from pathlib import Path
         self.web.dispatch("newGame", {"game": "go9", "side": "执黑", "opponent": "KataGo"})
+        game_id = self.web.record["id"]
+        selected = desk.GO_CUSTOM_PREFIX + "fixture.bin"
+        model_path = Path("fixture.bin")
         reply = {"rootInfo": {"visits": 4, "winrate": 0.6},
                  "moveInfos": [{"order": 0, "move": "D4", "visits": 4, "winrate": 0.5}]}
-        with patch.object(self.web.engines.go, "analyze", return_value=reply):
+        with patch.object(self.web.engines.go, "analyze", return_value=reply) as analyze, \
+             patch.object(self.web.engines.go, "interrupt") as interrupt, \
+             patch.object(self.web.engines, "custom_models", side_effect=lambda game: [selected] if game == "go" else []), \
+             patch.object(self.web.engines, "go_model", return_value=(model_path, "new-version")):
             self.web.dispatch("place", {"point": 0})
             queued = self.web.results.get(timeout=8)
-            ticket = self.web.ticket
-            self.apply(go=False)
-            self.assertEqual(self.web.ticket, ticket)
-            self.assertTrue(self.web.active)
+            cancelled = analyze.call_args.kwargs["cancelled"]
+            self.web.dispatch("toggleModelAnalysis", {})
+            self.assertTrue(cancelled())
+            interrupt.assert_called_once()
+            self.assertFalse(self.web.active)
             self.web.results.put(queued)
             self.root.after_cancel(self.web.poll_id)
             self.web.poll()
-        self.assertEqual(len(self.web.history()), 2)
-        self.assertEqual(self.web.snapshot()["curve"], [])
-        self.assertEqual(self.web.review_candidates, {})
+            self.assertEqual(self.web.history(), [0])
+            weights = dict(self.web.model_debug_weights, go=selected)
+            self.web.dispatch("setModelDebug", {"settings": self.web.model_debug_settings, "weights": weights})
+            self.assertFalse(self.web.active)
+            self.assertEqual(self.web.record["id"], game_id)
+            self.web.dispatch("toggleModelAnalysis", {})
+            self.publish()
+            self.assertEqual(analyze.call_args.kwargs["model_path"], model_path)
+            self.assertEqual(self.web.record["id"], game_id)
+            self.assertEqual(self.web.history(), [0, desk.go_point("D4", 9)])
+            self.assertEqual((self.web.record["opponent"], self.web.record["model"]), (selected, "new-version"))
+            with patch.object(desk, "lessons", return_value=[]) as hint:
+                self.web.dispatch("hint", {})
+                self.publish()
+                self.assertEqual(hint.call_args.kwargs["go_model_path"], model_path)
 
-    def test_busy_analysis_locks_only_its_own_switch(self):
+    def test_can_stop_analysis_while_worker_is_busy(self):
         self.web.dispatch("newGame", {"game": "go9", "side": "执黑", "opponent": "本地双人"})
         started, release = threading.Event(), threading.Event()
         self.addCleanup(release.set)
@@ -140,17 +156,17 @@ class ModelAnalysisToggleTests(unittest.TestCase):
             started.set()
             if not release.wait(5):
                 raise RuntimeError("测试任务未释放")
+            self.assertTrue(args[6]())  # Captured ticket has been invalidated.
             return []
 
         with patch.object(desk, "lessons", side_effect=wait_for_release):
             self.web.dispatch("hint", {})
             self.assertTrue(started.wait(5))
-            self.assertEqual(self.web.snapshot()["modelDebug"]["analysisBusyGame"], "go")
-            with self.assertRaises(ValueError):
-                self.apply(go=False)
             self.apply(gomoku=False)
-            self.assertTrue(self.web.model_analysis_enabled["go"])
-            self.assertFalse(self.web.model_analysis_enabled["gomoku"])
+            self.assertTrue(self.web.active)
+            self.apply(go=False)
+            self.assertFalse(self.web.active)
+            self.assertFalse(self.web.model_analysis_enabled["go"])
             release.set()
             self.publish()
         self.assertIsNone(self.web.snapshot()["modelDebug"]["analysisBusyGame"])
@@ -183,7 +199,7 @@ class TkModelAnalysisControlsTests(unittest.TestCase):
                 widgets = list(children(app.model_debug_dialog))
                 toggles = [widget for widget in widgets if isinstance(widget, desk.ttk.Checkbutton)]
                 self.assertEqual({widget.cget("text") for widget in toggles},
-                                 {"围棋启用模型分析", "五子棋启用模型分析"})
+                                 {"围棋启用 AI", "五子棋启用 AI"})
                 for toggle in toggles:
                     toggle.invoke()
                 apply_button = next(widget for widget in widgets if isinstance(widget, desk.ttk.Button)

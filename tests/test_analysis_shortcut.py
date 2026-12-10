@@ -66,12 +66,10 @@ class AnalysisShortcutTests(unittest.TestCase):
             self.web.dispatch("toggleModelAnalysis", {})
             self.assertTrue(started.wait(5))
             status = self.web.snapshot()["analysisShortcut"]
-            self.assertEqual(status["state"], "loading")
+            self.assertEqual((status["state"], status["label"]), ("loading", "启动中"))
             self.assertIn("首次加载可能较慢", status["message"])
-            self.assertFalse(status["canToggle"])
+            self.assertTrue(status["canToggle"])
             self.assertEqual(self.web.snapshot()["modelDebug"]["analysisBusyGame"], "go")
-            with self.assertRaises(ValueError):
-                self.web.dispatch("toggleModelAnalysis", {})
             release.set()
             self.publish()
             self.assertEqual(self.web.snapshot()["analysisShortcut"]["state"], "ready")
@@ -91,7 +89,7 @@ class AnalysisShortcutTests(unittest.TestCase):
             self.web.dispatch("toggleModelAnalysis", {})
             self.publish()
         status = self.web.snapshot()["analysisShortcut"]
-        self.assertEqual(status["state"], "error")
+        self.assertEqual((status["state"], status["label"]), ("error", "断开"))
         self.assertIn("模型文件缺失", status["message"])
         self.assertTrue(status["canToggle"])
 
@@ -206,7 +204,7 @@ class KataGoReadyTests(unittest.TestCase):
 
 
 class TkShortcutTests(unittest.TestCase):
-    def test_native_indicator_uses_red_for_loading_and_green_only_for_ready(self):
+    def test_native_indicator_stays_green_while_computing_with_loaded_model(self):
         gc.collect()
         with tempfile.TemporaryDirectory(dir=PROJECT / "tests") as folder, \
              patch.object(desk, "SAVES", Path(folder) / "games"):
@@ -218,14 +216,20 @@ class TkShortcutTests(unittest.TestCase):
                 with patch.object(app, "analysis_model_ready", return_value=True):
                     app.update_analysis_shortcut()
                     self.assertEqual(app.analysis_light.itemcget(app.analysis_dot, "fill"), "#28e16d")
-                    app.active, app.active_kind, app.active_analysis_game = True, "analysis_start", "go"
+                    self.assertEqual(app.analysis_shortcut_text.get(), "已连接")
+                    app.active, app.active_kind, app.active_analysis_game = True, "ai", "go"
                     app.update_analysis_shortcut()
-                    self.assertEqual(app.analysis_light.itemcget(app.analysis_dot, "fill"), "#f44336")
-                    self.assertIn("首次加载可能较慢", app.analysis_shortcut_text.get())
+                    self.assertEqual(app.analysis_light.itemcget(app.analysis_dot, "fill"), "#28e16d")
+                    self.assertEqual(app.analysis_shortcut_text.get(), "AI 思考中")
+                    app.active_kind = "analysis_start"
+                    app.update_analysis_shortcut()
+                    self.assertEqual(app.analysis_light.itemcget(app.analysis_dot, "fill"), "#f0af35")
+                    self.assertEqual(app.analysis_shortcut_text.get(), "启动中")
                     app.active, app.active_kind, app.active_analysis_game = False, None, None
                     app.model_analysis_enabled["go"] = False
                     app.update_analysis_shortcut()
                     self.assertEqual(app.analysis_light.itemcget(app.analysis_dot, "fill"), "#f44336")
+                    self.assertEqual(app.analysis_shortcut_text.get(), "断开")
                 root.update_idletasks()
             finally:
                 app.close()

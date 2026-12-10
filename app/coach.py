@@ -18,7 +18,8 @@ class Lesson:
     candidates: tuple = ()
 
 
-def practice_reply(engines, history, state, load_gomoku, *, use_model=True) -> int | None:
+def practice_reply(engines, history, state, load_gomoku, *, use_model=True, go_model_path=None,
+                   cancelled=None) -> int | None:
     """为练习首手生成一手合法应手；确定性五子棋战术优先于搜索。"""
     if state.ended:
         return None
@@ -34,7 +35,8 @@ def practice_reply(engines, history, state, load_gomoku, *, use_model=True) -> i
         net = load_gomoku()
         if net is None:
             return None
-        root = searches(net, [state], 128)[0]
+        options = {"cancelled": cancelled} if cancelled else {}
+        root = searches(net, [state], 128, **options)[0]
         point = best(root)
         try:
             state.play(point)
@@ -44,7 +46,10 @@ def practice_reply(engines, history, state, load_gomoku, *, use_model=True) -> i
 
     if not use_model:
         return None
-    analysis = engines.go.analyze(history, 120, size=state.size)
+    options = {"model_path": go_model_path} if go_model_path is not None else {}
+    if cancelled:
+        options["cancelled"] = cancelled
+    analysis = engines.go.analyze(history, 120, size=state.size, **options)
     candidates = analysis.get("moveInfos") or []
     try:
         ordered = sorted(candidates, key=lambda item: item["order"])
@@ -106,7 +111,7 @@ def practice_commentary(start, first_move, reply, detail="", *, reference_move=N
     return "".join(fragments)
 
 
-def gomoku_lesson(net, state, ply, actual):
+def gomoku_lesson(net, state, ply, actual, *, cancelled=None):
     attack = wins(state, state.turn)
     threats = wins(state, -state.turn)
     if attack and actual not in attack:
@@ -121,7 +126,8 @@ def gomoku_lesson(net, state, ply, actual):
                       marks, [p], "对手只有一个立即制胜点，封住它即可挡住这一手。", ({"point": p, "weight": 1.0},))
     if net is None:
         return None
-    root = searches(net, [state], 128)[0]
+    options = {"cancelled": cancelled} if cancelled else {}
+    root = searches(net, [state], 128, **options)[0]
     total_visits = sum(c.count for c in root.children.values())
     sorted_children = sorted(root.children.items(), key=lambda item: (item[1].count, item[1].prior), reverse=True)
     cands = tuple(
@@ -137,7 +143,7 @@ def gomoku_lesson(net, state, ply, actual):
     if after.ended:
         actual_value = state.turn * after.result
     else:
-        actual_value = -searches(net, [after], 128)[0].value
+        actual_value = -searches(net, [after], 128, **options)[0].value
     loss = -root.children[best(root)].value - actual_value
     if loss < 0.15:
         return None
@@ -145,10 +151,13 @@ def gomoku_lesson(net, state, ply, actual):
                   f"模型价值估计相差 {loss:.2f}（范围 −1 到 1）。", cands)
 
 
-def go_lesson(engine, states, moves, ply, actual, cache):
+def go_lesson(engine, states, moves, ply, actual, cache, *, model_path=None, cancelled=None):
     def analysis(n):
         if n not in cache:
-            cache[n] = engine.analyze(moves[:n], 120, size=states[n].size)
+            options = {"model_path": model_path} if model_path is not None else {}
+            if cancelled:
+                options["cancelled"] = cancelled
+            cache[n] = engine.analyze(moves[:n], 120, size=states[n].size, **options)
         return cache[n]
 
     state = states[ply]
@@ -175,8 +184,8 @@ def go_lesson(engine, states, moves, ply, actual, cache):
     return Lesson(ply, loss, "先判断哪一片区域值得先走，再比较对手的应对。", marks, pv, detail, tuple(cands))
 
 
-def lessons(engines, game, moves, player, live=False, trial=None, cancelled=lambda: False, *, size=None,
-            use_model=True):
+def lessons(engines, game, moves, player, live=False, trial=None, cancelled=None, *, size=None,
+            use_model=True, go_model_path=None):
     states = replay(game, moves, size)
     if game == "go" and not use_model:
         return []
@@ -193,16 +202,17 @@ def lessons(engines, game, moves, player, live=False, trial=None, cancelled=lamb
     result, cache = [], {}
     indices = [len(moves)] if live else range(len(moves))
     for ply in indices:
-        if cancelled():
+        if cancelled and cancelled():
             return []
         state = states[ply]
         actual = moves[ply] if ply < len(moves) else None
         if state.ended or actual == RESUME or (not live and player and state.turn != player):
             continue
         if game == "go":
-            lesson = go_lesson(engines.go, states, moves, ply, actual, cache)
+            lesson = go_lesson(engines.go, states, moves, ply, actual, cache,
+                               model_path=go_model_path, cancelled=cancelled)
         else:
-            lesson = gomoku_lesson(net, state, ply, actual)
+            lesson = gomoku_lesson(net, state, ply, actual, cancelled=cancelled)
         if lesson:
             result.append(lesson)
     return sorted(result, key=lambda lesson: -lesson.priority)[:3]
@@ -224,8 +234,8 @@ def _extract_go_candidates(analysis_dict, size, top_k=6):
     return cands
 
 
-def _batch_gomoku_winrates(net, states):
-    """用单次批量神经网络前向推理计算多个五子棋盘面的黑方胜率（0.0 ~ 1.0）。"""
+def _batch_gomoku_winrates(net, states, *, cancelled=None):
+    """用可取消的分批推理计算多个五子棋盘面的黑方胜率（0.0 ~ 1.0）。"""
     import numpy as np
     import torch
     from az import predict_15
@@ -243,17 +253,21 @@ def _batch_gomoku_winrates(net, states):
     device = next(net.parameters()).device
     size = pending[0][1].size
     cells = size * size
-    boards = np.asarray([st.board for _, st in pending], dtype=np.int8)
-    turns = np.asarray([st.turn for _, st in pending], dtype=np.int8)[:, None]
-    inputs = np.empty((len(pending), 3, cells), dtype=np.float32)
-    inputs[:, 0] = boards == turns
-    inputs[:, 1] = boards == -turns
-    inputs[:, 2] = turns == 1
-    planes = torch.from_numpy(inputs.reshape(-1, 3, size, size)).to(device)
-    with torch.inference_mode():
-        _, values = predict_15(net, planes) if size == 15 else net(planes)
-    for (idx, st), val in zip(pending, values.cpu().tolist()):
-        results[idx] = max(0.0, min(1.0, (st.turn * float(val) + 1.0) / 2.0))
+    for offset in range(0, len(pending), 16):
+        if cancelled and cancelled():
+            raise RuntimeError("模型任务已停止")
+        batch = pending[offset:offset + 16]
+        boards = np.asarray([st.board for _, st in batch], dtype=np.int8)
+        turns = np.asarray([st.turn for _, st in batch], dtype=np.int8)[:, None]
+        inputs = np.empty((len(batch), 3, cells), dtype=np.float32)
+        inputs[:, 0] = boards == turns
+        inputs[:, 1] = boards == -turns
+        inputs[:, 2] = turns == 1
+        planes = torch.from_numpy(inputs.reshape(-1, 3, size, size)).to(device)
+        with torch.inference_mode():
+            _, values = predict_15(net, planes) if size == 15 else net(planes)
+        for (idx, st), val in zip(batch, values.cpu().tolist()):
+            results[idx] = max(0.0, min(1.0, (st.turn * float(val) + 1.0) / 2.0))
     return results
 
 
@@ -331,8 +345,8 @@ def gomoku_curve(net, moves, size):
     return [{"ply": num, "winrate": round(wr, 3)} for num, wr in zip(ply_nums, winrates)]
 
 
-def analyze_review(engines, game, moves, player, *, trial=None, cancelled=lambda: False, size=None,
-                   use_model=True):
+def analyze_review(engines, game, moves, player, *, trial=None, cancelled=None, size=None,
+                   use_model=True, go_model_path=None):
     states = replay(game, moves, size)
     if game == "go" and not use_model:
         return [], [], {}
@@ -349,21 +363,22 @@ def analyze_review(engines, game, moves, player, *, trial=None, cancelled=lambda
 
     cards, cache = [], {}
     for ply in range(len(moves)):
-        if cancelled():
-            return [], []
+        if cancelled and cancelled():
+            return [], [], {}
         state = states[ply]
         actual = moves[ply]
         if state.ended or actual == RESUME or (player and state.turn != player):
             continue
         if game == "go":
-            lesson = go_lesson(engines.go, states, moves, ply, actual, cache)
+            lesson = go_lesson(engines.go, states, moves, ply, actual, cache,
+                               model_path=go_model_path, cancelled=cancelled)
         else:
-            lesson = gomoku_lesson(net, state, ply, actual)
+            lesson = gomoku_lesson(net, state, ply, actual, cancelled=cancelled)
         if lesson:
             cards.append(lesson)
     cards = sorted(cards, key=lambda lesson: -lesson.priority)[:3]
 
-    if cancelled():
+    if cancelled and cancelled():
         return [], [], {}
     curve = []
     candidates_by_ply = {}
@@ -377,7 +392,7 @@ def analyze_review(engines, game, moves, player, *, trial=None, cancelled=lambda
             ply_nums.append(move_num)
             ply_states.append(st)
             move_num += 1
-        winrates = _batch_gomoku_winrates(net, ply_states)
+        winrates = _batch_gomoku_winrates(net, ply_states, cancelled=cancelled)
         for num, wr in zip(ply_nums, winrates):
             curve.append({"ply": num, "winrate": round(wr, 3)})
     elif game == "go":
