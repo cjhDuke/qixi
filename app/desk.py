@@ -40,6 +40,7 @@ HUMAN = "本地双人"
 COLORS = {1: "黑", -1: "白", 0: "和"}
 SAVES = ROOT / "games"
 RECENT_LIMIT = 6
+VARIATION_LIMIT = 6
 RECORD_GAMES = {"go": "围棋", "gomoku": "五子棋"}
 RECORD_STATES = {"playing": "进行中", "scoring": "待数子", "finished": "已结束"}
 SWITCH_SAVE_ERROR = "当前对局无法保存。请检查棋谱目录后重试。"
@@ -68,6 +69,16 @@ def new_record_id():
 
 
 class Desk:
+    # 供只构造部分状态的测试对象和早期调用读取的默认值。
+    variation_key = None
+    variation_options = ()
+    variation_selected = None
+    variation_pending = None
+    variation_count = VARIATION_LIMIT
+    variation_hover = None
+    _variation_preview_key = None
+    _variation_preview_cache = None
+
     def __init__(self, root, game="围棋"):
         self.root = root
         root.title("棋习 · 对局室")
@@ -111,6 +122,14 @@ class Desk:
         self.review_curve = []
         self.review_candidates = {}
         self._policy_cache = (None, [])
+        self.variation_key = None
+        self.variation_options = []
+        self.variation_selected = None
+        self.variation_pending = None
+        self.variation_count = VARIATION_LIMIT
+        self.variation_hover = None
+        self._variation_preview_key = None
+        self._variation_preview_cache = {}
         self.layout()
         self.new_game()
         self.refresh_recent_records()
@@ -182,11 +201,11 @@ class Desk:
             header, text="继续上局", command=lambda: self.open_recent_record(self.continue_record_id),
             style="Header.TButton")
 
-        table = tk.Frame(root, bg=paper, padx=16, pady=14)
+        table = self.table = tk.Frame(root, bg=paper, padx=16, pady=14)
         table.pack(fill="both", expand=True)
         table.columnconfigure(0, weight=1)
         table.rowconfigure(0, weight=1)
-        board = tk.Frame(table, bg=white, padx=12, pady=10, highlightthickness=1, highlightbackground="#ced5ca")
+        board = self.board_frame = tk.Frame(table, bg=white, padx=12, pady=10, highlightthickness=1, highlightbackground="#ced5ca")
         board.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
         caption = tk.Frame(board, bg=white)
         caption.pack(fill="x", pady=(0, 8))
@@ -194,6 +213,9 @@ class Desk:
                  font=("Microsoft YaHei UI", -21, "bold")).pack(side="left")
         self.summary = tk.Label(caption, bg=white, fg=muted, font=small_font)
         self.summary.pack(side="right")
+        self.immersive = False
+        self.immersive_button = ttk.Button(caption, text="沉浸模式", command=self.toggle_immersive)
+        self.immersive_button.pack(side="right", padx=(0, 8))
         # 先为状态文字保留底部空间，让棋盘使用剩余高度。
         footer = tk.Frame(board, bg="#e9f0e7", padx=10, pady=6)
         footer.pack(side="bottom", fill="x", pady=(8, 0))
@@ -212,15 +234,15 @@ class Desk:
         self.canvas.bind("<Configure>", lambda _: self.draw())
         self.canvas.bind("<Button-1>", self.click)
         self.canvas.bind("<Motion>", self.hover)
-        self.canvas.bind("<Leave>", lambda _: self.set_target(None))
-        self.canvas.bind("<FocusOut>", lambda _: self.set_target(None))
+        self.canvas.bind("<Leave>", self.leave_board)
+        self.canvas.bind("<FocusOut>", self.leave_board)
         for key, direction in {"Left": (-1, 0), "Right": (1, 0), "Up": (0, -1), "Down": (0, 1)}.items():
             self.canvas.bind("<"+key+">", lambda e, d=direction: self.move_target(*d))
         for key in ("space", "Return"):
             self.canvas.bind("<"+key+">", self.play_target)
 
-        panel = tk.Frame(table, bg=white, width=310, padx=14, pady=12,
-                         highlightthickness=1, highlightbackground="#ced5ca")
+        panel = self.side_panel = tk.Frame(table, bg=white, width=310, padx=14, pady=12,
+                                           highlightthickness=1, highlightbackground="#ced5ca")
         panel.grid(row=0, column=1, sticky="nsew")
         panel.grid_propagate(False)
         panel.columnconfigure(0, weight=1)
@@ -292,6 +314,25 @@ class Desk:
             button.grid(row=i//2, column=i%2, sticky="ew", padx=1, pady=1)
             self.practice_buttons[key] = button
 
+        self.variation_button = ttk.Button(self.review_tab, text="分析当前局面", command=self.analyze_variations)
+        self.variation_button.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(6, 3))
+        self.variation_count_var = tk.StringVar(value=str(self.variation_count))
+        count_row = ttk.Frame(self.review_tab)
+        count_row.grid(row=8, column=0, columnspan=2, sticky="ew", pady=(0, 3))
+        ttk.Label(count_row, text="显示推荐点数", font=small_font).pack(side="left")
+        count_box = ttk.Combobox(count_row, textvariable=self.variation_count_var,
+                                 values=tuple(str(n) for n in range(1, VARIATION_LIMIT + 1)),
+                                 width=3, state="readonly", font=small_font)
+        count_box.pack(side="right")
+        count_box.bind("<<ComboboxSelected>>", lambda _: self.set_variation_count(int(self.variation_count_var.get())))
+        self.variation_list = tk.Listbox(self.review_tab, height=3, exportselection=False, font=small_font,
+                                         bg="#f5f6f0", fg=ink, selectbackground=green,
+                                         selectforeground="white", relief="flat")
+        self.variation_list.grid(row=9, column=0, columnspan=2, sticky="ew")
+        self.variation_list.bind("<<ListboxSelect>>", self.pick_variation)
+        ttk.Button(self.review_tab, text="返回当前局面", command=lambda: self.select_variation(None)).grid(
+            row=10, column=0, columnspan=2, sticky="ew", pady=(3, 0))
+
         coach_head = tk.Frame(panel, bg=white)
         coach_head.grid(row=1, column=0, sticky="ew", pady=(10, 6))
         tk.Label(coach_head, text="教练提示", bg=white, fg=ink,
@@ -340,6 +381,7 @@ class Desk:
         done = step == 3 or (step == 0 and hasattr(self, "state") and self.state.ended)
         practice = self.practice_controls()
         self.hint_btn.state(["disabled" if done or self.active or practice else "!disabled"])
+        self.present_variations()
         if not practice:
             self.practice_panel.grid_remove()
             for button in self.review_buttons:
@@ -438,6 +480,8 @@ class Desk:
             self.review_curve = []
             self.review_candidates = {}
             self._policy_cache = (None, [])
+            self.variation_key, self.variation_options, self.variation_selected = None, [], None
+            self.variation_hover = None
             if self.mode != "practice":
                 self.cards, self.card, self.stage, self.lesson_index = [], None, 0, None
             else:
@@ -768,6 +812,9 @@ class Desk:
         self.ticket += 1
         self.active = False
         self.active_kind = self.active_analysis_game = None
+        self.variation_pending = None
+        self.variation_selected = None
+        self.variation_hover = None
         self.update_model_analysis_controls()
         self.update_analysis_shortcut()
 
@@ -1153,6 +1200,7 @@ class Desk:
         self.review_curve = []
         self.review_candidates = {}
         self._policy_cache = (None, [])
+        self.variation_key, self.variation_options, self.variation_selected, self.variation_pending = None, [], None, None
         self.clear_lessons()
         self.notes.set("")
         if reviewing:
@@ -1304,6 +1352,13 @@ class Desk:
     def update_board(self):
         moves = self.history()
         self.state = replay(self.record["game"], moves, self.record["size"])[-1]
+        self.variation_hover = None
+        if self.mode != "play" and self.immersive:
+            self.set_immersive(False)
+        if self.mode == "play":
+            self.immersive_button.pack(side="right", padx=(0, 8))
+        else:
+            self.immersive_button.pack_forget()
         s = self.state
         self.title.set(f"{self.game_var.get()}  /  {sum(p != RESUME for p in moves)} 手")
         desc = (f"{s.size} 路 · 面积计分 · 白贴 7.5 点" if s.game == "go"
@@ -1345,6 +1400,46 @@ class Desk:
         self.draw()
         self.update_analysis_shortcut()
 
+    def set_immersive(self, enabled):
+        immersive = bool(enabled and self.mode == "play")
+        if immersive == self.immersive and self.side_panel.winfo_manager():
+            if not immersive:
+                self.immersive_button.configure(text="沉浸模式")
+                return
+        changed = immersive != self.immersive
+        self.immersive = immersive
+        if immersive:
+            self.side_panel.grid_remove()
+            if changed:
+                self.board_frame.grid_configure(padx=0)
+                self.board_frame.configure(padx=28, pady=24)
+                self.table.configure(padx=12, pady=12)
+                self._immersive_window = (self.root.state(), self.root.geometry())
+                if self._immersive_window[0] != "withdrawn":
+                    try:
+                        self.root.state("zoomed")
+                    except tk.TclError:
+                        pass
+        else:
+            self.side_panel.grid()
+            if changed:
+                self.board_frame.grid_configure(padx=(0, 12))
+                self.board_frame.configure(padx=12, pady=10)
+                self.table.configure(padx=16, pady=14)
+                window = getattr(self, "_immersive_window", None)
+                if window and window[0] != "withdrawn":
+                    try:
+                        self.root.state(window[0] if window[0] == "zoomed" else "normal")
+                        if window[0] != "zoomed":
+                            self.root.geometry(window[1])
+                    except tk.TclError:
+                        pass
+                self._immersive_window = None
+        self.immersive_button.configure(text="退出沉浸" if immersive else "沉浸模式")
+
+    def toggle_immersive(self):
+        self.set_immersive(not self.immersive)
+
     def draw(self):
         if not hasattr(self, "state"):
             return
@@ -1380,13 +1475,24 @@ class Desk:
             x, y = x0+col*step, y0+row*step
             r = max(2, step*.052)
             c.create_oval(x-r, y-r, x+r, y+r, fill="#634831", outline="")
-        marked = set(self.state.winning)
+        variations = self.variation_snapshot()
+        preview = variations["preview"]
+        if self.variation_hover is not None and 0 <= self.variation_hover < len(variations["options"]):
+            preview = variations["options"][self.variation_hover]["preview"]
+        shown_board = preview["board"] if preview else self.state.board
+        numbers = {point: i + 1 for i, point in enumerate(preview["movePoints"]) if point is not None} if preview else {}
+        marked = set() if preview else set(self.state.winning)
         if self.card and self.stage >= 2:
-            marked.update(self.card.region)
+            if not preview:
+                marked.update(point for point in self.card.region
+                              if self.mode not in ("play", "branch") or self.state.board[point] != 0
+                              or point in self.card.pv[:1])
+        if self.card and self.stage >= 3 and self.mode in ("play", "branch") and self.card.pv:
+            marked.update(point for point in self.card.pv[:1] if point != PASS)
         dead = self.record["dead"] if self.mode == "play" and self.state.passes == 2 else ()
         moves = self.history()
         last = moves[-1] if moves else None
-        for p, color in enumerate(self.state.board):
+        for p, color in enumerate(shown_board):
             x, y = x0+p%self.state.size*step, y0+p//self.state.size*step
             if color:
                 r = step*.425
@@ -1398,11 +1504,29 @@ class Desk:
             if p in marked:
                 r = step*.25
                 c.create_rectangle(x-r, y-r, x+r, y+r, outline="#bf5824", width=3)
-            if p == last and color:
+            if preview and p in numbers and color:
+                c.create_text(x, y, text=str(numbers[p]), fill="#fff8ef" if color == 1 else "#7c3420",
+                              font=("Segoe UI", -max(10, int(step*.38)), "bold"))
+            if not preview and p == last and color:
                 r = max(3, step*.105)
                 c.create_oval(x-r, y-r, x+r, y+r, outline="#fff0ab" if color == 1 else "#885024", width=2)
             if p in dead:
                 c.create_text(x, y, text="×", fill="#c53e25", font=("Segoe UI", -20, "bold"))
+        # 悬停预览时只保留这一条变化，其他胜率点暂时从棋盘隐藏。
+        if self.variation_hover is None:
+            for option in variations["options"]:
+                p, winrate = option["point"], option["blackWinrate"]
+                if p < 0 or p >= len(shown_board):
+                    continue
+                x, y = x0 + p % self.state.size * step, y0 + p // self.state.size * step
+                occupied = bool(shown_board[p])
+                r = step * (.20 if occupied else .40)
+                if occupied:
+                    x, y = x + step*.30, y - step*.30
+                c.create_oval(x-r, y-r, x+r, y+r, fill="#d5a080", outline="#a94729", tags="variation-candidate")
+                c.create_text(x, y, text="—" if winrate is None else f"{winrate * 100:.0f}%",
+                              fill="#662c1b", tags="variation-candidate",
+                              font=("Segoe UI", -max(6, int(step*(.16 if occupied else .30))), "bold"))
         self.draw_target()
 
     def draw_target(self):
@@ -1429,7 +1553,24 @@ class Desk:
         return y*self.state.size+x if 0 <= x < self.state.size and 0 <= y < self.state.size else None
 
     def hover(self, event):
-        self.set_target(self.point_at(event))
+        point = self.point_at(event)
+        self.set_target(point)
+        data = self.variation_snapshot()
+        hovered = next((i for i, option in enumerate(data["options"]) if option["point"] == point), None)
+        if hovered is not None:
+            x = self.x0 + (point % self.state.size) * self.step
+            y = self.y0 + (point // self.state.size) * self.step
+            if (event.x - x) ** 2 + (event.y - y) ** 2 > (self.step * .45) ** 2:
+                hovered = None
+        if hovered != self.variation_hover:
+            self.variation_hover = hovered
+            self.draw()
+
+    def leave_board(self, event=None):
+        self.set_target(None)
+        if self.variation_hover is not None:
+            self.variation_hover = None
+            self.draw()
 
     def move_target(self, dx, dy):
         p = self.target if self.target is not None else (self.state.size*self.state.size)//2
@@ -1454,6 +1595,14 @@ class Desk:
             self.practice_place(point)
             return
         if self.mode == "review":
+            options = self.variation_snapshot()["options"]
+            selected = next((i for i, option in enumerate(options) if option["point"] == point), None)
+            if selected is not None:
+                try:
+                    self.select_variation(selected)
+                except ValueError:
+                    pass
+                return
             self.status.set("点击「从此处重下」可以尝试自己的走法。")
             return
         if self.mode == "play" and s.passes == 2 and point >= 0 and s.board[point] and not self.record["scored"]:
@@ -2081,6 +2230,113 @@ class Desk:
         self.notes.set(self.card.hint)
         self.update_board()
 
+    def current_variation_key(self):
+        if (not getattr(self, "record", None) or getattr(self, "mode", None) != "review"
+                or not hasattr(self, "state") or self.state.ended
+                or not self.model_analysis_enabled[self.state.game]):
+            return None
+        return (self.record["id"], self.state.game, self.state.size, tuple(self.history()),
+                self.selected_model(self.state.game, self.record["opponent"]))
+
+    def variation_snapshot(self):
+        key = self.current_variation_key()
+        options = self.variation_options[:self.variation_count] if key is not None and key == self.variation_key else []
+        if key != getattr(self, "_variation_preview_key", None) or self._variation_preview_cache is None:
+            self._variation_preview_key, self._variation_preview_cache = key, {}
+        from coach import variation_preview
+        entries = []
+        black = self.state.turn == 1
+        for item in options:
+            moves = tuple(item["pv"])
+            if moves not in self._variation_preview_cache:
+                self._variation_preview_cache[moves] = variation_preview(self.state, moves)
+            rate = item["winrate"]
+            black_rate = None if rate is None else (rate if black else round(1 - rate, 3))
+            entries.append({"point": item["point"], "label": label(item["point"], self.state.size),
+                            "winrate": rate, "blackWinrate": black_rate,
+                            "preview": self._variation_preview_cache[moves]})
+        selected = self.variation_selected if self.variation_selected is not None and 0 <= self.variation_selected < len(entries) else None
+        preview = entries[selected]["preview"] if selected is not None else None
+        return {
+            "canAnalyze": key is not None and not self.active,
+            "busy": bool(self.active and self.variation_pending == key and key is not None),
+            "color": self.state.turn if hasattr(self, "state") else 1,
+            "count": self.variation_count, "options": entries,
+            "selected": selected, "preview": preview,
+        }
+
+    def set_variation_count(self, count):
+        if type(count) is not int or not 1 <= count <= VARIATION_LIMIT:
+            raise ValueError("推荐点数必须在 1 到 6 之间")
+        self.variation_count = count
+        if self.variation_selected is not None and self.variation_selected >= count:
+            self.variation_selected = None
+        if self.variation_hover is not None and self.variation_hover >= count:
+            self.variation_hover = None
+        if hasattr(self, "variation_count_var"):
+            self.variation_count_var.set(str(count))
+        self.present_variations()
+        self.draw()
+
+    def present_variations(self):
+        if not hasattr(self, "variation_list") or not hasattr(self, "state"):
+            return
+        data = self.variation_snapshot()
+        self.variation_button.state(["!disabled" if data["canAnalyze"] else "disabled"])
+        self.variation_list.delete(0, "end")
+        for item in data["options"]:
+            value = "暂无" if item["blackWinrate"] is None else f"{item['blackWinrate'] * 100:.1f}%"
+            self.variation_list.insert("end", f"{item['label']}   黑胜率 {value}")
+        if data["selected"] is not None:
+            self.variation_list.selection_set(data["selected"])
+
+    def analyze_variations(self):
+        key = self.current_variation_key()
+        if key is None or self.active:
+            raise ValueError("当前局面不能分析推荐变化")
+        state, history = self.state, list(self.history())
+        game, selected = state.game, key[-1]
+        ticket = self.ticket + 1
+        self.variation_key, self.variation_options, self.variation_selected = None, [], None
+        self.variation_hover = None
+
+        def analyze():
+            from coach import position_variations
+            cancelled = lambda: self.ticket != ticket
+            net = self.analysis_override(selected, effective=True) if game == "gomoku" else None
+            model_path = self.engines.go_model(selected)[0] if game == "go" and selected != "KataGo" else None
+            return position_variations(self.engines, state, history, net=net,
+                                       go_model_path=model_path, cancelled=cancelled)
+
+        def finish(options):
+            self.variation_pending = None
+            if self.current_variation_key() != key:
+                return
+            self.variation_key, self.variation_options, self.variation_selected = key, options, None
+            self.variation_hover = None
+            self._variation_preview_key, self._variation_preview_cache = None, {}
+            self.status.set("选择一个推荐点查看变化。" if options else "当前局面没有可显示的推荐变化。")
+            self.present_variations()
+            self.draw()
+
+        self.submit(analyze, finish, "正在分析当前局面的推荐变化…", kind="analysis", analysis_game=game)
+        self.variation_pending = key
+
+    def select_variation(self, index):
+        data = self.variation_snapshot()
+        if self.active or (index is not None and (type(index) is not int or not 0 <= index < len(data["options"]))):
+            raise ValueError("推荐变化索引无效")
+        if index is not None and self.current_variation_key() != self.variation_key:
+            raise ValueError("当前局面的推荐变化已失效")
+        self.variation_selected = index
+        self.present_variations()
+        self.draw()
+
+    def pick_variation(self, event=None):
+        selection = self.variation_list.curselection()
+        if selection:
+            self.select_variation(selection[0])
+
     def hint(self):
         if self.mode == "practice":
             return
@@ -2090,7 +2346,10 @@ class Desk:
             if self.stage == 2:
                 text += "\n观察棋盘上标出的区域。"
             if self.stage == 3:
-                text += "\n" + self.card.detail + "\n参考变化：" + " → ".join(label(p, self.state.size) for p in self.card.pv)
+                playing = self.mode in ("play", "branch")
+                pv = self.card.pv[:1] if playing else self.card.pv
+                title = "推荐落点：" if playing else "参考变化："
+                text += "\n" + self.card.detail + "\n" + title + " → ".join(label(p, self.state.size) for p in pv)
             self.notes.set(text)
             self.draw()
         elif not self.state.ended and not self.active:

@@ -1,0 +1,300 @@
+"use strict";
+
+// 在 Node 中执行正式棋盘脚本和复盘控制器，避免启动应用或后台进程。
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const test = require("node:test");
+const vm = require("node:vm");
+
+class Element {
+  constructor(tag = "div", texts = []) {
+    this.tag = tag;
+    this.children = [];
+    this.listeners = {};
+    this.attributes = {};
+    this.dataset = {};
+    this.style = {};
+    this.hidden = false;
+    this.disabled = false;
+    this.textContent = "";
+    this.value = "";
+    this.width = 1184;
+    this.height = 1184;
+    this.tabIndex = 0;
+    this.texts = texts;
+    this.classes = new Set();
+    this.classList = { toggle: (name, force) => {
+      if (force === undefined) force = !this.classes.has(name);
+      if (force) this.classes.add(name); else this.classes.delete(name);
+      return force;
+    }};
+  }
+  append(...children) { this.children.push(...children); }
+  replaceChildren(...children) { this.children = children; }
+  setAttribute(name, value) { this.attributes[name] = String(value); }
+  addEventListener(name, listener) { (this.listeners[name] ||= []).push(listener); }
+  dispatch(name, event = {}) {
+    return Promise.all((this.listeners[name] || []).map(listener => listener({
+      currentTarget: this, preventDefault() {}, ...event,
+    })));
+  }
+  matches(selector) { return selector === ":focus-visible" && Boolean(this.focusVisible); }
+  focus() { this.dispatch("focus"); }
+  getBoundingClientRect() { return { left: 0, top: 0, width: this.width, height: this.height }; }
+  getContext() {
+    const texts = this.texts;
+    const gradient = { addColorStop() {} };
+    const methods = {
+      createLinearGradient: () => gradient,
+      createRadialGradient: () => gradient,
+      fillText: text => texts.push(String(text)),
+    };
+    return new Proxy(methods, {
+      get: (target, key) => key in target ? target[key] : () => {},
+      set: (target, key, value) => { target[key] = value; return true; },
+    });
+  }
+}
+
+function source(name) {
+  return fs.readFileSync(path.join(__dirname, "../app/ui", name), "utf8");
+}
+
+function boardFixture() {
+  const texts = [];
+  const board = new Element("canvas", texts);
+  const document = { createElement: tag => new Element(tag, texts) };
+  const window = {};
+  const context = vm.createContext({ window, document, getComputedStyle: () => ({ getPropertyValue: () => "" }) });
+  vm.runInContext(source("board.js"), context);
+  const moves = [];
+  const hovers = [];
+  const view = window.createQixiBoard(board, point => moves.push(point), point => hovers.push(point));
+  return { board, view, moves, hovers, texts };
+}
+
+function boardState() {
+  return {
+    size: 9, board: Array(81).fill(0), mode: "review", turn: 1, marks: [], dead: [], pv: [],
+    movePoints: [], candidates: [], reviewCandidates: [],
+  };
+}
+
+function coordinates(point) {
+  const step = (1184 - 99 * 2) / 8;
+  return { clientX: 99 + point % 9 * step, clientY: 99 + Math.floor(point / 9) * step };
+}
+
+function reviewFixture() {
+  const elements = new Map();
+  const byId = id => {
+    if (!elements.has(id)) elements.set(id, new Element());
+    return elements.get(id);
+  };
+  const texts = [];
+  const document = { createElement: tag => new Element(tag, texts) };
+  const renders = [];
+  let resets = 0;
+  const boardView = { render: value => renders.push(value), resetHover: () => { resets += 1; } };
+  const calls = [];
+  const runAction = async (action, args) => { calls.push({ action, args }); return true; };
+  const context = vm.createContext({ byId, document, boardView, runAction });
+  const controller = source("desk.js");
+  const begin = controller.indexOf('const variationList = byId("variation-list")');
+  const end = controller.indexOf("\nfunction renderLessons()", begin);
+  const contextBegin = controller.indexOf("function variationContext(");
+  const contextEnd = controller.indexOf("\nasync function api(", contextBegin);
+  assert.ok(begin >= 0 && end > begin && contextBegin >= 0 && contextEnd > contextBegin);
+  vm.runInContext(`let state, stateText, draft, variationHover = null, mainView = "play", immersive = false, pending = false;
+    let connectionLost = false, showMoveNumbers = false, showHeatmap = false;
+    function render() { if (state) { renderImmersive(); renderVariations(); renderVariationDisplay(); } }
+    function currentOpponents() { return []; }
+    ${controller.slice(contextBegin, contextEnd)}
+    ${controller.slice(begin, end)}`, context);
+  function apply(next) { context.next = next; vm.runInContext("applyState(next)", context); }
+  function hover(point) { context.point = point; vm.runInContext('setVariationHover("board", point)', context); }
+  return {
+    byId, apply, hover, calls, renders, last: () => renders.at(-1), resets: () => resets,
+    setView(view) { context.view = view; vm.runInContext("mainView = view; renderImmersive();", context); },
+  };
+}
+
+function reviewState() {
+  const board = Array(81).fill(0);
+  board[40] = 1;
+  const preview = (points, colors) => {
+    const position = board.slice();
+    points.forEach((point, index) => { if (point != null) position[point] = colors[index]; });
+    return { board: position, movePoints: points, sequence: points.map(p => p == null ? "停着" : `P${p}`) };
+  };
+  const options = [
+    { point: 0, label: "A9", winrate: 0.6, blackWinrate: 0.4, preview: preview([0, 1], [-1, 1]) },
+    { point: 2, label: "C9", winrate: 0, blackWinrate: 1, preview: preview([2, null, 3], [-1, 1, -1]) },
+    { point: 4, label: "E9", winrate: null, blackWinrate: null, preview: preview([4, 0], [-1, 1]) },
+    { point: -1, label: "停着", winrate: 0.3, blackWinrate: 0.7, preview: preview([null, 5], [-1, 1]) },
+  ];
+  return {
+    game: "go9", size: 9, moves: 1, turn: -1, board, mode: "review", busy: false,
+    pv: [], marks: [], candidates: [],
+    variationReview: { count: 6, busy: false, canAnalyze: true, color: -1, options, selected: null, preview: null },
+  };
+}
+
+test("棋盘的鼠标悬停仅在交叉点变更时通知，离开和触屏可清除", async () => {
+  const { board, view, hovers, moves } = boardFixture();
+  view.render(boardState());
+  await board.dispatch("pointermove", { ...coordinates(0), pointerType: "mouse" });
+  await board.dispatch("pointermove", { ...coordinates(0), pointerType: "mouse" });
+  await board.dispatch("pointermove", { ...coordinates(2), pointerType: "mouse" });
+  await board.dispatch("pointerleave");
+  assert.deepEqual(hovers, [0, 2, null]);
+  await board.dispatch("pointermove", { ...coordinates(4), pointerType: "touch" });
+  await board.dispatch("click", coordinates(4));
+  assert.deepEqual(hovers, [0, 2, null]);
+  assert.deepEqual(moves, [4]);
+  await board.dispatch("keydown", { key: "ArrowLeft" });
+  await board.dispatch("keydown", { key: "Enter" });
+  assert.deepEqual(moves, [4, 3]);
+  await board.dispatch("pointermove", { ...coordinates(0), pointerType: "mouse" });
+  view.resetHover();
+  await board.dispatch("pointermove", { ...coordinates(0), pointerType: "mouse" });
+  assert.deepEqual(hovers.slice(-2), [0, 0]);
+  await board.dispatch("pointercancel");
+  assert.equal(hovers.at(-1), null);
+});
+
+test("棋盘候选绘制支持 0% 与缺失值，悬停隐藏由复盘控制器负责", () => {
+  const { view, texts } = boardFixture();
+  const state = boardState();
+  state.reviewCandidates = [{ point: 0, winrate: 0 }, { point: 1, winrate: null }];
+  view.render(state);
+  assert.ok(texts.includes("0%"));
+  assert.ok(texts.includes("—"));
+  texts.length = 0;
+  state.variationPreview = true;
+  state.board[1] = 1;
+  view.render(state);
+  assert.ok(texts.includes("—"));
+});
+
+test("悬停进入、切换、离开恢复原局，且悬停不发送动作", () => {
+  const ui = reviewFixture();
+  const state = reviewState();
+  ui.apply(state);
+  assert.equal(ui.last().board, state.board);
+  assert.equal(ui.last().reviewCandidates.length, 3); // 停着没有棋盘坐标
+  assert.equal(ui.last().reviewCandidates[0].winrate, 0.4); // 棋盘数字使用黑方胜率
+  assert.equal(ui.last().reviewCandidates[1].winrate, 1);
+  ui.hover(0);
+  assert.equal(ui.last().board, state.variationReview.options[0].preview.board);
+  assert.equal(ui.last().reviewCandidates.length, 0);
+  assert.equal(ui.byId("variation-reset").hidden, true);
+  ui.hover(2);
+  assert.equal(ui.last().board, state.variationReview.options[1].preview.board);
+  assert.equal(ui.last().reviewCandidates.length, 0);
+  assert.equal(ui.byId("variation-sequence").textContent, "变化手数：1. P2  2. 停着  3. P3");
+  ui.hover(null);
+  assert.equal(ui.last().board, state.board);
+  assert.equal(ui.last().reviewCandidates.length, 3);
+  assert.equal(ui.byId("variation-sequence").hidden, true);
+  assert.equal(ui.calls.length, 0);
+});
+
+test("固定变化不被悬停修改，离开后恢复；列表支持停着与键盘", async () => {
+  const ui = reviewFixture();
+  const state = reviewState();
+  state.variationReview.selected = 0;
+  state.variationReview.preview = state.variationReview.options[0].preview;
+  ui.apply(state);
+  ui.hover(2);
+  assert.equal(ui.last().board, state.variationReview.options[1].preview.board);
+  assert.equal(ui.last().reviewCandidates.length, 0);
+  ui.hover(null);
+  assert.equal(ui.last().board, state.variationReview.preview.board);
+  assert.equal(ui.last().reviewCandidates.length, 3);
+  assert.equal(ui.byId("variation-reset").hidden, false);
+  const list = ui.byId("variation-list");
+  assert.equal(list.children[0].children[1].textContent, "黑胜率 40.0%");
+  assert.equal(list.children[1].children[1].textContent, "黑胜率 100.0%");
+  assert.equal(list.children[2].children[1].textContent, "胜率暂无");
+  const pass = list.children[3];
+  pass.focusVisible = true;
+  await pass.dispatch("focus");
+  assert.equal(ui.last().board, state.variationReview.options[3].preview.board);
+  assert.equal(ui.last().reviewCandidates.length, 0);
+  await pass.dispatch("blur");
+  assert.equal(ui.last().board, state.variationReview.preview.board);
+  assert.equal(ui.last().reviewCandidates.length, 3);
+  await pass.dispatch("click");
+  assert.deepEqual(JSON.parse(JSON.stringify(ui.calls)), [{ action: "selectVariation", args: { index: 3 } }]);
+});
+
+test("数量选择提交动作，减少结果时同步棋盘和列表并清除过期悬停", async () => {
+  const ui = reviewFixture();
+  const state = reviewState();
+  ui.apply(state);
+  ui.hover(2);
+  const select = ui.byId("variation-count");
+  select.value = "1";
+  await select.dispatch("change");
+  assert.deepEqual(JSON.parse(JSON.stringify(ui.calls)), [{ action: "setVariationCount", args: { count: 1 } }]);
+  assert.equal(select.value, "6"); // 当前后端仍为旧快照时恢复真实值
+  const next = structuredClone(state);
+  next.variationReview.count = 1;
+  next.variationReview.options = next.variationReview.options.slice(0, 1);
+  ui.apply(next);
+  assert.equal(select.value, "1");
+  assert.equal(ui.byId("variation-list").children.length, 1);
+  assert.equal(ui.last().reviewCandidates.length, 1);
+  assert.equal(ui.last().board, next.board);
+});
+
+test("同手轮询不会丢失悬停，手数、候选或模型状态改变时清除", () => {
+  const ui = reviewFixture();
+  const state = reviewState();
+  ui.apply(state);
+  ui.hover(0);
+  const polling = structuredClone(state);
+  polling.status = "轮询状态更新";
+  ui.apply(polling);
+  assert.equal(ui.last().board, polling.variationReview.options[0].preview.board);
+  const next = structuredClone(polling);
+  next.moves = 2;
+  next.board[41] = -1;
+  next.variationReview.options = [];
+  ui.apply(next);
+  assert.equal(ui.last().board, next.board);
+  assert.ok(ui.resets() >= 2);
+  ui.apply(state);
+  ui.hover(0);
+  const disabled = structuredClone(state);
+  disabled.variationReview.canAnalyze = false;
+  disabled.variationReview.options = [];
+  ui.apply(disabled);
+  assert.equal(ui.last().board, disabled.board);
+});
+
+test("沉浸按钮仅对局可用，切换页面或复盘时自动退出并恢复侧栏", async () => {
+  const ui = reviewFixture();
+  const play = { ...reviewState(), mode: "play" };
+  ui.apply(play);
+  const button = ui.byId("immersive-toggle");
+  assert.equal(button.hidden, false);
+  assert.equal(button.attributes["aria-pressed"], "false");
+  await button.dispatch("click");
+  assert.equal(button.textContent, "退出沉浸");
+  assert.equal(button.attributes["aria-pressed"], "true");
+  assert.equal(ui.byId("side-rail").hidden, true);
+  assert.ok(ui.byId("desk").classes.has("immersive"));
+  ui.setView("training");
+  assert.equal(ui.byId("side-rail").hidden, false);
+  assert.equal(button.hidden, true);
+  ui.setView("play");
+  assert.equal(button.attributes["aria-pressed"], "false");
+  await button.dispatch("click");
+  ui.apply(reviewState());
+  assert.equal(button.hidden, true);
+  assert.equal(ui.byId("side-rail").hidden, false);
+  assert.equal(ui.byId("desk").classes.has("immersive"), false);
+});

@@ -79,21 +79,28 @@ test("对局时只显示刚落子一方的胜率、曲线和当前位置", () =>
   assert.equal(chart.circles[0].attributes.fill, "#fffdfa");
 });
 
-test("复盘时关键手标记跟随所显示的曲线，点击仍能跳转", () => {
+test("复盘时固定显示黑方胜率，偶手也一样，关键手标记跟随曲线且点击仍能跳转", () => {
   const { container, jumps, render } = chartFixture("review", [{ ply: 1 }]);
   render(curve, 2, true);
   const chart = visibleChart(container);
+  assert.equal(chart.legend.children.length, 1);
+  assert.equal(chart.legend.children[0].children[1].textContent, "黑 80%");
+  assert.equal(chart.lines.length, 1);
+  assert.equal(chart.lines[0].attributes.stroke, "#2e2b27");
   const keyMove = chart.circles.find(item => item.attributes.fill === "#c53e25");
   assert.ok(keyMove);
   const firstPointY = Number(chart.lines[0].attributes.d.split(" ")[2]);
+  assert.ok(Math.abs(firstPointY - 45.6) < 1e-9);
   assert.equal(Number(keyMove.attributes.cy), firstPointY);
+  const marker = chart.circles.find(item => item.attributes.fill === "#2e2b27");
+  assert.ok(marker, "当前位置圆点应为黑方样式");
   chart.svg.listeners.click({ clientX: 140 });
   assert.deepEqual(jumps, [1]);
 });
 
 test("当前手没有分析数据时不借用其他手的胜率", () => {
   const { container, render } = chartFixture("review");
-  render(curve, 3, true);
+  render([{ ply: 1, winrate: 0.2 }], 2, true);
   const chart = visibleChart(container);
   assert.equal(chart.legend.children[0].children[1].textContent, "黑 —");
   assert.equal(chart.circles.length, 0);
