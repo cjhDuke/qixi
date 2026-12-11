@@ -18,7 +18,7 @@ class Lesson:
     candidates: tuple = ()
 
 
-def practice_reply(engines, history, state, load_gomoku) -> int | None:
+def practice_reply(engines, history, state, load_gomoku, *, initial_stones=None, initial_player=None) -> int | None:
     """为练习首手生成一手合法应手；确定性五子棋战术优先于搜索。"""
     if state.ended:
         return None
@@ -40,7 +40,10 @@ def practice_reply(engines, history, state, load_gomoku) -> int | None:
             return None
         return point
 
-    analysis = engines.go.analyze(history, 120, size=state.size)
+    if initial_stones is not None or initial_player is not None:
+        analysis = engines.go.analyze(history, 120, size=state.size, initial_stones=initial_stones, initial_player=initial_player)
+    else:
+        analysis = engines.go.analyze(history, 120, size=state.size)
     candidates = analysis.get("moveInfos") or []
     try:
         ordered = sorted(candidates, key=lambda item: item["order"])

@@ -33,6 +33,22 @@ let recordLibraryInstance = 0;
 let branchDeleteError = "";
 let branchDeleteTarget = null;
 let lastTrackedGameId = null;
+let mistakeBookOpen = false;
+let mistakeBookInstance = 0;
+let mistakeBookTrigger = null;
+let mistakeBookBusy = false;
+let mistakeBookError = "";
+let mistakes = [];
+let mistakeFilters = { game: "all", status: "all" };
+let mistakeFeedback = "";
+let puzzleBankOpen = false;
+let puzzleBankInstance = 0;
+let puzzleBankTrigger = null;
+let puzzleBankBusy = false;
+let puzzleBankError = "";
+let puzzleBankFeedback = "";
+let puzzles = [];
+let puzzleFilters = { game: "all", difficulty: "all", status: "all" };
 const BOARD_STYLE_ORDER = [
   { key: "kaya", label: "本榧金纹" },
   { key: "rosewood", label: "古韵红木" },
@@ -209,6 +225,224 @@ async function runLibraryAction(action, args = {}) {
   }
 }
 
+async function runMistakeAction(action, args = {}) {
+  mistakeBookBusy = true;
+  mistakeBookError = "";
+  render();
+  try {
+    const { mistakes: list, mistakeMessage, ...snapshot } = await api("/api/action", { action, args });
+    if (list) mistakes = list;
+    if (mistakeMessage) mistakeFeedback = mistakeMessage;
+    applyState(snapshot);
+    return true;
+  } catch {
+    mistakeBookError = "错题操作未完成，请重试。";
+    return false;
+  } finally {
+    mistakeBookBusy = false;
+    render();
+  }
+}
+
+async function refreshMistakes() {
+  await runMistakeAction("listMistakes", {});
+}
+
+function openMistakeBook(trigger) {
+  mistakeBookTrigger = trigger || null;
+  mistakeBookInstance += 1;
+  mistakeBookOpen = true;
+  mistakeBookError = "";
+  render();
+  refreshMistakes();
+}
+
+function closeMistakeBook(open) {
+  if (open === false || arguments.length === 0) {
+    mistakeBookOpen = false;
+    render();
+  }
+}
+
+function changeMistakeFilter(field, value) {
+  mistakeFilters = { ...mistakeFilters, [field]: value };
+  render();
+}
+
+async function setAutoCollectMistakes(enabled) {
+  await runMistakeAction("setAutoCollectMistakes", { enabled: Boolean(enabled) });
+}
+
+async function startMistake(id) {
+  if (await runAction("startMistake", { id })) {
+    if (state?.mode === "practice") {
+      mistakeBookOpen = false;
+      reportVisible = false;
+      render();
+      window.scrollTo(0, 0);
+      byId("board")?.focus?.({ preventScroll: true });
+    } else {
+      mistakeBookError = state?.status || "无法开始该错题练习。";
+      render();
+    }
+  }
+}
+
+async function resetMistake(id) {
+  await runMistakeAction("resetMistake", { id });
+}
+
+async function deleteMistake(id) {
+  await runMistakeAction("deleteMistake", { id });
+}
+
+async function addLessonMistake(index) {
+  mistakeFeedback = "";
+  await runMistakeAction("addLessonMistake", { index });
+}
+
+async function addCurrentMistake() {
+  mistakeFeedback = "";
+  await runMistakeAction("addCurrentMistake", {});
+}
+
+async function addPuzzleMistake() {
+  if (!state || pending || !session) return false;
+  pending = true;
+  requestVersion += 1;
+  try {
+    const { mistakeAdded: _added, mistakeMessage: _msg, ...snapshot } = await api("/api/action", { action: "addPuzzleMistake", args: {} });
+    applyState(snapshot);
+    return true;
+  } catch (error) {
+    notice = { title: "操作未完成", text: error.message };
+    render();
+    return false;
+  } finally {
+    pending = false;
+    render();
+  }
+}
+
+async function runPuzzleAction(action, args = {}) {
+  puzzleBankBusy = true;
+  puzzleBankError = "";
+  render();
+  try {
+    const { puzzles: list, ...snapshot } = await api("/api/action", { action, args });
+    if (list) puzzles = list;
+    applyState(snapshot);
+    return true;
+  } catch {
+    puzzleBankError = "残局题库操作未完成，请重试。";
+    return false;
+  } finally {
+    puzzleBankBusy = false;
+    render();
+  }
+}
+
+async function refreshPuzzles() {
+  puzzleBankFeedback = "";
+  await runPuzzleAction("listPuzzles", {});
+}
+
+async function importPuzzles() {
+  if (puzzleBankBusy || pending || !session) return false;
+  puzzleBankBusy = true;
+  pending = true;
+  requestVersion += 1;
+  puzzleBankError = "";
+  puzzleBankFeedback = "";
+  render();
+  try {
+    const { puzzles: list, cancelled, imported, skipped, ...snapshot } = await api("/api/action", { action: "importPuzzles", args: {} });
+    if (list) puzzles = list;
+    applyState(snapshot);
+    if (!cancelled) {
+      const importedCount = Number(imported || 0);
+      const skippedCount = Number(skipped || 0);
+      puzzleBankFeedback = skippedCount > 0
+        ? `已导入 ${importedCount} 道题，跳过 ${skippedCount} 道`
+        : `已导入 ${importedCount} 道题`;
+    }
+    return true;
+  } catch {
+    puzzleBankError = "导入题包失败，请检查文件格式或内容。";
+    return false;
+  } finally {
+    pending = false;
+    puzzleBankBusy = false;
+    render();
+  }
+}
+
+async function exportPuzzles() {
+  if (puzzleBankBusy || pending || !session) return false;
+  puzzleBankBusy = true;
+  pending = true;
+  requestVersion += 1;
+  puzzleBankError = "";
+  puzzleBankFeedback = "";
+  render();
+  try {
+    const { cancelled, count, path: _exportPath, ...snapshot } = await api("/api/action", { action: "exportPuzzles", args: {} });
+    applyState(snapshot);
+    if (!cancelled) {
+      puzzleBankFeedback = `已导出 ${Number(count || 0)} 道题`;
+    }
+    return true;
+  } catch {
+    puzzleBankError = "导出题包未完成，请重试。";
+    return false;
+  } finally {
+    pending = false;
+    puzzleBankBusy = false;
+    render();
+  }
+}
+
+async function deleteCustomPuzzle(id) {
+  puzzleBankFeedback = "";
+  await runPuzzleAction("deleteCustomPuzzle", { id });
+}
+
+function openPuzzleBank(trigger) {
+  puzzleBankTrigger = trigger || null;
+  puzzleBankInstance += 1;
+  puzzleBankOpen = true;
+  puzzleBankError = "";
+  puzzleBankFeedback = "";
+  render();
+  refreshPuzzles();
+}
+
+function closePuzzleBank(open) {
+  if (open === false || arguments.length === 0) {
+    puzzleBankOpen = false;
+    render();
+  }
+}
+
+function changePuzzleFilter(field, value) {
+  puzzleFilters = { ...puzzleFilters, [field]: value };
+  render();
+}
+
+async function startPuzzle(id) {
+  if (await runAction("startPuzzle", { id })) {
+    puzzleBankOpen = false;
+    reportVisible = false;
+    render();
+    window.scrollTo(0, 0);
+    byId("board")?.focus?.({ preventScroll: true });
+  }
+}
+
+const puzzleHint = () => runAction("puzzleHint");
+const puzzleSolution = () => runAction("puzzleSolution");
+const puzzleNext = () => runAction("puzzleNext");
+
 function openRecordLibrary(trigger) {
   if (!state || pending) return;
   recordLibraryTrigger = trigger;
@@ -318,6 +552,27 @@ const actions = {
   practiceLine: line => runAction("practiceLine", { line }),
   openRecordLibrary,
   openRecentRecord,
+  openMistakeBook,
+  closeMistakeBook,
+  refreshMistakes,
+  changeMistakeFilter,
+  setAutoCollectMistakes,
+  startMistake,
+  resetMistake,
+  deleteMistake,
+  addCurrentMistake,
+  addPuzzleMistake,
+  openPuzzleBank,
+  closePuzzleBank,
+  refreshPuzzles,
+  importPuzzles,
+  exportPuzzles,
+  deleteCustomPuzzle,
+  changePuzzleFilter,
+  startPuzzle,
+  puzzleHint,
+  puzzleSolution,
+  puzzleNext,
   manageRecord: (kind, record, title) => runLibraryAction(kind === "rename" ? "renameRecord" : "deleteRecord",
     kind === "rename" ? { id: record.id, revision: record.revision, title } : { id: record.id, revision: record.revision }),
   confirmDeleteBranch(index) {
@@ -418,7 +673,11 @@ function renderLessons() {
   const signature = JSON.stringify(state.lessons);
   if (signature !== lessonSignature) {
     lessonSignature = signature;
+    const collected = new Set(state.collectedLessonPlies || []);
     lessonList.replaceChildren(...state.lessons.map(({ index, ply }) => {
+      const wrap = document.createElement("div");
+      wrap.className = "lesson-row-wrap";
+      wrap.dataset.index = index;
       const row = document.createElement("button");
       row.type = "button";
       row.className = "lesson glass-control";
@@ -435,11 +694,40 @@ function renderLessons() {
         }
       });
       row.addEventListener("animationend", () => row.classList.remove("lesson-rebound"));
-      return row;
+      const collectBtn = document.createElement("button");
+      collectBtn.type = "button";
+      collectBtn.className = "lesson-collect-btn glass-control";
+      const isCollected = collected.has(ply);
+      collectBtn.textContent = isCollected ? "已收录" : "收录";
+      collectBtn.setAttribute("aria-pressed", String(isCollected));
+      collectBtn.addEventListener("click", () => {
+        addLessonMistake(index);
+      });
+      wrap.append(row, collectBtn);
+      return wrap;
     }));
   }
-  for (const row of lessonList.children) {
-    row.setAttribute("aria-pressed", String(Number(row.dataset.index) === state.selectedLesson));
+  const collected = new Set(state.collectedLessonPlies || []);
+  for (const wrap of lessonList.children) {
+    const row = wrap.querySelector(".lesson");
+    if (row) {
+      row.setAttribute("aria-pressed", String(Number(row.dataset.index) === state.selectedLesson));
+    }
+    const btn = wrap.querySelector(".lesson-collect-btn");
+    if (btn) {
+      const match = state.lessons.find(item => Number(item.index) === Number(wrap.dataset.index));
+      if (match) {
+        const isCollected = collected.has(match.ply);
+        btn.textContent = isCollected ? "已收录" : "收录";
+        btn.setAttribute("aria-pressed", String(isCollected));
+      }
+    }
+  }
+  const noticeEl = byId("mistake-notice");
+  if (noticeEl) {
+    const text = mistakeFeedback || state.mistakeNotice || "";
+    noticeEl.textContent = text;
+    noticeEl.hidden = !text;
   }
 }
 
@@ -464,12 +752,17 @@ function render(origin) {
     if (coachContent.parentElement !== coachHost) coachHost.append(coachContent);
     byId("coach").hidden = reviewing;
     byId("review").hidden = !reviewing;
-    byId("review-empty").hidden = haveOriginalMoves();
-    byId("review-content").hidden = !haveOriginalMoves() && state.branches.length === 0;
-    updateText(byId("screen-title"), mode === "practice" ? "关键手练习" : mode === "branch" ? "重下分支" : reviewing ? "棋谱复盘" : gameNames[state.game] + "对局");
+    const hasPractice = Boolean(practice);
+    byId("review-empty").hidden = hasPractice || haveOriginalMoves();
+    byId("review-content").hidden = !hasPractice && !haveOriginalMoves() && state.branches.length === 0;
+    const isMistakePractice = Boolean(practice && practice.kind === "mistake");
+    const isPuzzlePractice = Boolean(practice && practice.kind === "puzzle");
+    const practiceHeading = isPuzzlePractice ? (practice.puzzleTitle || "残局练习") : isMistakePractice ? "错题重做" : "关键手练习";
+    const modeText = isPuzzlePractice ? "残局练习" : practiceHeading;
+    updateText(byId("screen-title"), mode === "practice" ? practiceHeading : mode === "branch" ? "重下分支" : reviewing ? "棋谱复盘" : gameNames[state.game] + "对局");
     const modeLabel = byId("mode-label");
     modeLabel.hidden = mode === "play";
-    updateText(modeLabel, mode === "practice" ? "关键手练习" : mode === "branch" ? "重下分支" : "原局回放");
+    updateText(modeLabel, mode === "practice" ? modeText : mode === "branch" ? "重下分支" : "原局回放");
     updateText(byId("turn-label"), state.status);
     byId("turn-stone").hidden = reviewing || state.ended;
     byId("turn-stone").classList.toggle("light", state.turn === -1);
@@ -481,12 +774,58 @@ function render(origin) {
     updateText(byId("review-step"), state.moves + " / " + state.total);
     byId("review-nav").hidden = mode === "practice";
     byId("practice-panel").hidden = !practice;
+    byId("key-moves").hidden = isMistakePractice || isPuzzlePractice;
     byId("review-coach").hidden = Boolean(practice);
     byId("review-extras").hidden = Boolean(practice);
     const lineNames = { trial: "我的走法", actual: "实战", reference: "参考变化" };
     if (practice) {
-      updateText(byId("practice-line"), "当前线路 · " + lineNames[practice.line]);
-      updateText(byId("practice-instruction"), state.busy ? "正在分析应手…" : state.notes);
+      updateText(byId("practice-line"), isPuzzlePractice ? (practice.puzzleGoal || "") : ("当前线路 · " + lineNames[practice.line]));
+      const instructionEl = byId("practice-instruction");
+      const instructionText = state.busy ? "正在分析应手…" : (state.notes || "");
+      updateText(instructionEl, instructionText);
+      instructionEl.hidden = !instructionText;
+    }
+    const practiceTitleEl = byId("practice-title");
+    if (practiceTitleEl) {
+      practiceTitleEl.textContent = practiceHeading;
+    }
+    const practiceBadgeEl = byId("practice-badge");
+    if (practiceBadgeEl) {
+      if (isPuzzlePractice) {
+        if (practice.puzzleStatus === "solved") {
+          practiceBadgeEl.textContent = "已通过";
+          practiceBadgeEl.dataset.result = "pass";
+          practiceBadgeEl.hidden = false;
+        } else if (practice.puzzleStatus === "failed") {
+          practiceBadgeEl.textContent = "再想想";
+          practiceBadgeEl.dataset.result = "fail";
+          practiceBadgeEl.hidden = false;
+        } else {
+          delete practiceBadgeEl.dataset.result;
+          practiceBadgeEl.hidden = true;
+        }
+      } else if (isMistakePractice) {
+        if (practice.mistakePassed === true) {
+          practiceBadgeEl.textContent = `答对 · 连对 ${practice.mistakeStreak || 0}/2`;
+          practiceBadgeEl.dataset.result = "pass";
+          practiceBadgeEl.hidden = false;
+        } else if (practice.mistakePassed === false) {
+          practiceBadgeEl.textContent = "偏离参考解";
+          practiceBadgeEl.dataset.result = "fail";
+          practiceBadgeEl.hidden = false;
+        } else {
+          delete practiceBadgeEl.dataset.result;
+          practiceBadgeEl.hidden = true;
+        }
+      } else {
+        delete practiceBadgeEl.dataset.result;
+        practiceBadgeEl.hidden = true;
+      }
+    }
+    const saveBtn = byId("practice-save-btn");
+    if (saveBtn) {
+      saveBtn.hidden = state && state.canSave === false;
+      saveBtn.disabled = state && state.canSave === false;
     }
     updateText(byId("coach-message"), state.notes || "落子前可向教练获取提示。");
     const forbiddenTag = state.forbidden === "both" ? " · 双方禁手"
@@ -534,6 +873,36 @@ function render(origin) {
     boardStyle,
     boardStyleLabel: currentBoardStyleLabel(),
     boardStyles: BOARD_STYLE_ORDER,
+    mistakeBookOpen,
+    mistakeBookInstance,
+    mistakeBookTrigger,
+    mistakeBookBusy,
+    mistakeBookError,
+    mistakes,
+    mistakeFilters,
+    canCollectCurrent: Boolean(state && !state.busy && state.mode === "review" && state.total > 0),
+    mistakeSummary: state?.mistakeSummary || { total: 0, unmastered: 0, reviewing: 0, mastered: 0, autoCollect: true, puzzleCount: 0, masteryRate: 0 },
+    puzzleBankOpen,
+    puzzleBankInstance,
+    puzzleBankTrigger,
+    puzzleBankBusy,
+    puzzleBankError,
+    puzzleBankFeedback,
+    puzzles,
+    puzzleFilters,
+    puzzleSummary: state?.puzzleSummary || {
+      total: 0,
+      solved: 0,
+      attempted: 0,
+      customCount: 0,
+      solveRate: 0,
+      byGame: {
+        gomoku_9: { total: 0, solved: 0 },
+        gomoku_15: { total: 0, solved: 0 },
+        go_9: { total: 0, solved: 0 },
+        go_19: { total: 0, solved: 0 },
+      },
+    },
   }, actions);
   if (origin && reveal) {
     window.qixiAnimateReveal(reveal, origin, { kind: revealingPage ? "page" : "inline" });
@@ -737,7 +1106,7 @@ window.addEventListener("keydown", event => {
   window.QixiSound?.unlock?.();
   const tag = event.target?.tagName;
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || event.target?.isContentEditable) return;
-  if (draft || recordLibraryOpen || notice || branchDeleteTarget || reportVisible) return;
+  if (draft || recordLibraryOpen || mistakeBookOpen || puzzleBankOpen || notice || branchDeleteTarget || reportVisible) return;
   if (document.activeElement === byId("board") && (event.key === "ArrowLeft" || event.key === "ArrowRight")) return;
   if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && (event.key === "z" || event.key === "Z")) {
     if (state?.canUndo) {

@@ -293,6 +293,54 @@ class Position:
         return self.empty
 
 
+def from_stones(game, size, black_stones, white_stones, *, turn=1, forbidden=False) -> Position:
+    if game not in ("go", "gomoku"):
+        raise ValueError("未知棋种")
+    if turn not in (1, -1):
+        raise ValueError("当前执子方必须为 1 或 -1")
+    if not isinstance(size, int) or size <= 0:
+        raise ValueError("棋盘尺寸必须为正整数")
+    total_cells = size * size
+    board = [0] * total_cells
+    seen = set()
+    for p in black_stones:
+        if not isinstance(p, int) or not (0 <= p < total_cells):
+            raise ValueError("棋子点位越界")
+        if p in seen:
+            raise ValueError("点位重复")
+        seen.add(p)
+        board[p] = 1
+    for p in white_stones:
+        if not isinstance(p, int) or not (0 <= p < total_cells):
+            raise ValueError("棋子点位越界")
+        if p in seen:
+            raise ValueError("点位重复")
+        seen.add(p)
+        board[p] = -1
+    board_tuple = tuple(board)
+    forbidden_val = normalize_forbidden(forbidden) if game == "gomoku" else "off"
+    return Position(
+        game=game,
+        board=board_tuple,
+        turn=turn,
+        passes=0,
+        result=None,
+        winning=(),
+        history=frozenset({board_tuple}),
+        forbidden=forbidden_val
+    )
+
+
+def replay_from(start: Position, moves) -> list[Position]:
+    states = [start]
+    for m in moves:
+        if m == RESUME:
+            states.append(states[-1])
+        else:
+            states.append(states[-1].play(m))
+    return states
+
+
 def replay(game, moves, size=None, forbidden=False):
     if game not in RULES:
         raise ValueError("未知棋种")

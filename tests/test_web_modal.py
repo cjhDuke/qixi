@@ -86,6 +86,17 @@ class WebModalTests(unittest.TestCase):
         self.assertEqual(web_desk._GAME_NAMES["gomoku"], "五子棋（9路）")
         self.assertEqual(web_desk._GAME_NAMES["gomoku15"], "五子棋")
 
+        # 处于残局练习且缺少 mistake_book / puzzle_bank 时 snapshot() 不报错
+        self.web.mode = "practice"
+        self.web.practice = desk.Practice(
+            start=SimpleNamespace(game="gomoku", size=9, board=[0] * 81, turn=1, ended=False, passes=0, winning=[]),
+            reference=(40,),
+            puzzle_id="gomoku_9_1",
+        )
+        puzzle_snap = self.web.snapshot()
+        self.assertFalse(puzzle_snap["practice"]["puzzleInMistakes"])
+        self.assertTrue(puzzle_snap["practice"]["canCollectPuzzle"])
+
 
 if __name__ == "__main__":
     unittest.main()

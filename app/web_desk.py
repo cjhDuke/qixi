@@ -3,8 +3,10 @@ import threading
 import tkinter as tk
 
 from desk import Desk, GAMES, PASS, RESUME, label, replay
-from rules import forbidden_mode, normalize_forbidden
+from rules import forbidden_mode, normalize_forbidden, replay_from
 from game_library import is_record_id, is_record_revision
+from mistakes import is_mistake_id
+from puzzles import is_puzzle_id, puzzle_threat_marks
 
 
 _GAME_NAMES = {"go19": "围棋", "go9": "围棋（9路）",
@@ -51,6 +53,12 @@ class WebDesk(Desk):
     def select_sgf_save_file(self):
         return self._with_temp_owner(lambda owner: super(WebDesk, self).select_sgf_save_file(parent=owner))
 
+    def select_puzzles_open_file(self):
+        return self._with_temp_owner(lambda owner: super(WebDesk, self).select_puzzles_open_file(parent=owner))
+
+    def select_puzzles_save_file(self):
+        return self._with_temp_owner(lambda owner: super(WebDesk, self).select_puzzles_save_file(parent=owner))
+
     def select_models_folder(self):
         return self._with_temp_owner(lambda owner: super(WebDesk, self).select_models_folder(parent=owner))
 
@@ -62,6 +70,8 @@ class WebDesk(Desk):
 
     def show_review(self):
         self.view = "review"
+        if getattr(self, "mode", None) == "practice":
+            self.view = "practice"
 
     def clear_lessons(self):
         self.review_curve = []
@@ -93,6 +103,19 @@ class WebDesk(Desk):
         self.status.set(message)
 
     def update_board(self):
+        if self.mode == "practice" and getattr(self, "practice", None) and getattr(self.practice, "puzzle_id", None):
+            seq = (list(self.practice.reference[:self.practice.reference_steps])
+                   if self.practice.puzzle_solution_mode else list(self.practice.puzzle_moves))
+            self.state = replay_from(self.practice.start, seq)[-1]
+            if self.practice.puzzle_status == "solved":
+                self.status.set("本题通过")
+            elif self.practice.puzzle_solution_mode:
+                self.status.set(f"正解演示 · {self.practice.reference_steps} / {len(self.practice.reference)} 手")
+            elif self.practice.puzzle_status == "failed":
+                self.status.set("偏离正解")
+            else:
+                self.status.set("轮到" + ("黑" if self.state.turn == 1 else "白") + "方落子")
+            return
         moves = self.history()
         forbidden = forbidden_mode(self.record.get("rules", ""))
         self.state = replay(self.record["game"], moves, self.record["size"], forbidden=forbidden)[-1]
@@ -199,6 +222,117 @@ class WebDesk(Desk):
         elif action == "undo":
             self._args(args)
             self.undo_move()
+        elif action == "listMistakes":
+            self._args(args)
+            return {"mistakes": self.list_mistakes(), "mistakeSummary": self.mistake_summary()}
+        elif action == "setAutoCollectMistakes":
+            self._args(args, ("enabled",))
+            enabled = args["enabled"]
+            if type(enabled) is not bool:
+                raise ValueError("enabled 必须是布尔值")
+            self.set_auto_collect_mistakes(enabled)
+            return {"mistakeSummary": self.mistake_summary()}
+        elif action == "addLessonMistake":
+            self._args(args, ("index",))
+            index = args["index"]
+            cards = getattr(self, "cards", [])
+            idx = self._index(index, len(cards), "lesson")
+            created, message = self.collect_lesson_mistake(idx)
+            return {"mistakeAdded": created, "mistakeMessage": message}
+        elif action == "addCurrentMistake":
+            self._args(args)
+            created, message = self.collect_current_mistake()
+            return {"mistakeAdded": created, "mistakeMessage": message}
+        elif action == "addPuzzleMistake":
+            self._args(args)
+            if not (self.mode == "practice" and self.practice and getattr(self.practice, "puzzle_id", None)):
+                raise ValueError("当前未进入残局练习")
+            created, message = self.collect_puzzle_mistake()
+            return {"mistakeAdded": created, "mistakeMessage": message, "mistakeSummary": self.mistake_summary()}
+        elif action == "startMistake":
+            self._args(args, ("id",))
+            m_id = args["id"]
+            if not is_mistake_id(m_id):
+                raise ValueError("错题编号无效")
+            self.start_mistake(m_id)
+        elif action == "deleteMistake":
+            self._args(args, ("id",))
+            m_id = args["id"]
+            if not is_mistake_id(m_id):
+                raise ValueError("错题编号无效")
+            if not self.delete_mistake(m_id):
+                raise ValueError("错题不存在")
+            return {"mistakes": self.list_mistakes(), "mistakeSummary": self.mistake_summary()}
+        elif action == "resetMistake":
+            self._args(args, ("id",))
+            m_id = args["id"]
+            if not is_mistake_id(m_id):
+                raise ValueError("错题编号无效")
+            if self.reset_mistake(m_id) is None:
+                raise ValueError("错题不存在")
+            return {"mistakes": self.list_mistakes(), "mistakeSummary": self.mistake_summary()}
+        elif action == "listPuzzles":
+            self._args(args)
+            return {"puzzles": self.list_puzzles(), "puzzleSummary": self.puzzle_summary()}
+        elif action == "importPuzzles":
+            self._args(args, (), ("path",))
+            if "path" in args:
+                path = args["path"]
+                if type(path) is not str or not path.strip():
+                    raise ValueError("导入路径无效")
+                res = self.import_puzzles_from_path(path)
+            else:
+                res = self.import_puzzles_dialog()
+                if res is None:
+                    return {"cancelled": True}
+            return {
+                "cancelled": False,
+                "imported": res["imported"],
+                "skipped": res["skipped"],
+                "puzzles": self.list_puzzles(),
+                "puzzleSummary": self.puzzle_summary(),
+            }
+        elif action == "exportPuzzles":
+            self._args(args, (), ("customOnly", "path"))
+            custom_only = args.get("customOnly", False)
+            if type(custom_only) is not bool:
+                raise ValueError("customOnly 必须是布尔值")
+            if "path" in args:
+                path = args["path"]
+                if type(path) is not str or not path.strip():
+                    raise ValueError("导出路径无效")
+                count = self.export_puzzles_to_path(path, custom_only=custom_only)
+                return {"cancelled": False, "count": count, "path": str(path)}
+            res = self.export_puzzles_dialog(custom_only=custom_only)
+            if res is None:
+                return {"cancelled": True}
+            return {"cancelled": False, "count": res["count"], "path": res["path"]}
+        elif action == "deleteCustomPuzzle":
+            self._args(args, ("id",))
+            p_id = args["id"]
+            if not is_puzzle_id(p_id):
+                raise ValueError("残局编号无效")
+            if not self.delete_custom_puzzle(p_id):
+                raise ValueError("内置题不可删除或题目不存在")
+            return {"puzzles": self.list_puzzles(), "puzzleSummary": self.puzzle_summary()}
+        elif action == "startPuzzle":
+            self._args(args, ("id",))
+            p_id = args["id"]
+            if not is_puzzle_id(p_id):
+                raise ValueError("残局编号无效")
+            self.start_puzzle(p_id)
+        elif action in ("puzzleHint", "puzzleSolution", "puzzleNext"):
+            self._args(args)
+            if not (self.mode == "practice" and self.practice and getattr(self.practice, "puzzle_id", None)):
+                raise ValueError("当前未进入残局练习")
+            if action == "puzzleHint":
+                self.puzzle_hint()
+            elif action == "puzzleSolution":
+                self.puzzle_solution()
+            else:
+                if not getattr(self.practice, "puzzle_next_id", None):
+                    raise ValueError("当前没有下一题")
+                self.puzzle_next()
         elif action == "place":
             self._args(args, ("point",))
             p = args["point"]
@@ -303,6 +437,18 @@ class WebDesk(Desk):
         marks = set(s.winning)
         if self.card and self.stage >= 2:
             marks.update(self.card.region)
+        if self.mode == "practice" and getattr(self, "practice", None) and getattr(self.practice, "puzzle_id", None):
+            seq = (list(self.practice.reference[:self.practice.reference_steps])
+                   if self.practice.puzzle_solution_mode else list(self.practice.puzzle_moves))
+            last = seq[-1] if seq else None
+            if (self.practice.puzzle_hint_shown and not self.practice.puzzle_solution_mode
+                    and len(self.practice.puzzle_moves) < len(self.practice.reference)):
+                marks.add(self.practice.reference[len(self.practice.puzzle_moves)])
+            done_play = not self.practice.puzzle_solution_mode and self.practice.puzzle_status == "solved"
+            done_demo = (self.practice.puzzle_solution_mode
+                         and self.practice.reference_steps >= len(self.practice.reference))
+            if (done_play or done_demo) and s.game == "gomoku" and not s.winning:
+                marks.update(puzzle_threat_marks(s, self.practice.puzzle_turn))
         cursor = self.record["branches"][self.branch]["ply"] if self.mode == "branch" else self.cursor
         pv = [p for p in self.card.pv if p != PASS] if self.card and self.stage >= 3 else []
         move_points = [None if p == PASS else p for p in counted]
@@ -350,6 +496,10 @@ class WebDesk(Desk):
             "movePoints": move_points,
             "curve": curve,
             "candidates": candidates,
+            "mistakeSummary": self.mistake_summary(),
+            "collectedLessonPlies": self.collected_lesson_plies(),
+            "mistakeNotice": getattr(self, "last_mistake_notice", ""),
+            "puzzleSummary": self.puzzle_summary(),
         }
 
     web_snapshot = snapshot

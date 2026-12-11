@@ -56,15 +56,34 @@ class KataGo:
             stdout=subprocess.PIPE, stderr=self.log, text=True, encoding="utf-8",
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
-    def analyze(self, history, visits, ownership=False, *, size=19):
+    def analyze(self, history, visits, ownership=False, *, size=19, initial_stones=None, initial_player=None):
         self.start()
         self.serial += 1
         turns = []
-        for point in history:
+        if initial_player is not None:
+            if initial_player in (1, -1):
+                p_color = "B" if initial_player == 1 else "W"
+            else:
+                p_color = str(initial_player).upper()
+            start_turn_idx = 0 if p_color == "B" else 1
+        else:
+            start_turn_idx = 0
+
+        for idx, point in enumerate(history):
             if point != RESUME:
-                turns.append(["BW"[len(turns) % 2], "pass" if point == PASS else label(point, size)])
+                color = "BW"[(start_turn_idx + idx) % 2]
+                turns.append([color, "pass" if point == PASS else label(point, size)])
+
         query = dict(id=str(self.serial), boardXSize=size, boardYSize=size, rules=RULES["go"],
                      komi=KOMI, moves=turns, maxVisits=visits, includeOwnership=ownership)
+        if initial_stones is not None:
+            query["initialStones"] = [["B" if c == 1 else "W", "pass" if p == PASS else label(p, size)] for c, p in initial_stones]
+        if initial_player is not None:
+            if initial_player in (1, -1):
+                query["initialPlayer"] = "B" if initial_player == 1 else "W"
+            else:
+                query["initialPlayer"] = str(initial_player).upper()
+
         process = self.process
         process.stdin.write(json.dumps(query) + "\n")
         process.stdin.flush()

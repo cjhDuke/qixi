@@ -19,6 +19,7 @@ class WebReviewTests(unittest.TestCase):
     def setUp(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory(dir=PROJECT / "tests")))
         self.enterContext(patch.object(desk, "SAVES", folder / "games"))
+        self.enterContext(patch.object(desk, "TRAINING", folder / "training"))
         self.root = desk.tk.Tk()
         self.published = []
         self.web = WebDesk(self.root, lambda: self.published.append(self.web.snapshot()))

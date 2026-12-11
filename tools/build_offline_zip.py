@@ -21,6 +21,8 @@ APP_FILES = (
     "engines.py",
     "evaluation.py",
     "game_library.py",
+    "mistakes.py",
+    "puzzles.py",
     "recycle_bin.py",
     "rules.py",
     "setup_katago.py",
@@ -42,6 +44,7 @@ UI_FILES = (
     "component-template.html",
     "THIRD-PARTY-NOTICES.txt",
 )
+PUZZLE_FILES = ("gomoku_9.json", "gomoku_15.json", "go_9.json", "go_19.json")
 LEGACY_REPORT_FILES = (
     "training-summary.html",
     "metrics.csv",
@@ -87,6 +90,7 @@ def _required_files() -> list[Path]:
     paths = [ROOT / name for name in LAUNCHER_FILES]
     paths += [ROOT / "app" / name for name in APP_FILES]
     paths += [ROOT / "app" / "ui" / name for name in UI_FILES]
+    paths += [ROOT / "app" / "puzzles" / name for name in PUZZLE_FILES]
     paths += [ROOT / "app" / "models" / "gomoku-checkpoints" / name for name in GOMOKU_WEIGHTS]
     paths += [ROOT / "app" / "models" / "gomoku-checkpoints" / "manifest.json"]
     paths += [ROOT / "app" / "models" / "katago" / name for name in KATAGO_FILES]
@@ -138,6 +142,7 @@ def _source_files() -> list[Path]:
     fixed = [ROOT / name for name in LAUNCHER_FILES]
     fixed += [ROOT / "app" / name for name in APP_FILES]
     fixed += [ROOT / "app/ui" / name for name in UI_FILES]
+    fixed += [ROOT / "app/puzzles" / name for name in PUZZLE_FILES]
     fixed += [ROOT / "app/models/gomoku-checkpoints" / name for name in (*GOMOKU_WEIGHTS, "manifest.json")]
     fixed += [ROOT / "app/models/katago" / name for name in KATAGO_FILES]
     fixed += [ROOT / "app/runs/local-4060" / name for name in LEGACY_REPORT_FILES]

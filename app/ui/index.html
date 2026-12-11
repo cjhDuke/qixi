@@ -75,13 +75,22 @@
             </div>
             <section class="review-group practice-panel" id="practice-panel" hidden aria-labelledby="practice-title">
               <div class="glass-layer-host" aria-hidden="true"></div>
-              <header class="review-head"><h2 id="practice-title">关键手练习</h2><span class="glass-chip" id="practice-line" aria-live="polite"></span></header>
-              <p class="note" id="practice-instruction" aria-live="polite">请在棋盘上落下一手。</p>
+              <header class="practice-head">
+                <div class="practice-head-top">
+                  <h2 id="practice-title">关键手练习</h2>
+                  <span id="practice-badge" class="glass-chip" hidden></span>
+                </div>
+                <div class="practice-head-sub">
+                  <span class="glass-chip" id="practice-line" aria-live="polite"></span>
+                </div>
+              </header>
+              <p class="note" id="practice-instruction" aria-live="polite" hidden></p>
               <div class="practice-actions" id="glass-practice-actions"></div>
             </section>
             <section class="review-group" id="key-moves">
               <div class="glass-layer-host" id="glass-key-moves-surface" aria-hidden="true"></div>
-              <header class="review-head"><h2>关键手</h2><div id="glass-analyze"></div></header>
+              <header class="review-head"><h2>关键手</h2><div class="key-moves-head-actions"><div id="glass-collect-current"></div><div id="glass-analyze"></div></div></header>
+              <div id="mistake-notice" class="mistake-notice" role="status" hidden></div>
               <div id="winrate-chart-review" class="winrate-chart" hidden></div>
               <div class="lessons" aria-label="关键手" id="lessons"></div>
             </section>
