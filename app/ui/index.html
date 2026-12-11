@@ -60,8 +60,18 @@
       <div id="compute-setup-python" class="compute-setup-row" hidden>
         <span>Python 3.12</span><button id="compute-install-python" class="glass-control" type="button">下载并安装</button>
       </div>
-      <div id="compute-setup-analysis" class="compute-setup-row" hidden>
-        <span>围棋分析引擎（OpenCL）</span><button id="compute-install-analysis" class="glass-control" type="button">下载并安装</button>
+      <div id="compute-setup-analysis" class="compute-setup-item" hidden>
+        <label>围棋分析引擎（可选）
+          <select name="analysis-backend">
+            <option value="auto">自动匹配（推荐，无法确认时停止）</option>
+            <option value="cuda128">CUDA 12.8 / cuDNN 9.8</option>
+            <option value="cuda125">CUDA 12.5 / cuDNN 8.9</option>
+            <option value="cuda121">CUDA 12.1 / cuDNN 8.9</option>
+            <option value="opencl">OpenCL（仅确认需要时选择）</option>
+          </select>
+        </label>
+        <button id="compute-install-analysis" class="glass-control" type="button">下载并安装</button>
+        <span class="compute-hint">仅远程下围棋或复盘分析需要；只做官方贡献无需安装。自动匹配不会回退到 OpenCL。</span>
       </div>
       <div id="compute-setup-model" class="compute-setup-row" hidden>
         <span>默认围棋模型</span><button id="compute-install-model" class="glass-control" type="button">准备并上传</button>

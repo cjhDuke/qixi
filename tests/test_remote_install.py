@@ -314,6 +314,69 @@ class RemoteInstallTests(unittest.TestCase):
                 status = json.loads(output.getvalue())
                 self.assertEqual(status["requirements"]["memfd"], available)
 
+    def test_check_recommends_matching_cuda_analysis_backend(self):
+        spec = importlib.util.spec_from_file_location("test_backend_check_worker", ROOT / "tools" / "remote_worker.py")
+        worker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(worker)
+        fake_az = SimpleNamespace(Network=lambda: None)
+        for cuda, cudnn, expected in (("12.8", 90800, "cuda128"),
+                                      ("12.5", 80907, "cuda125"),
+                                      ("12.1", 80907, "cuda121"),
+                                      ("12.4", 90100, "")):
+            with self.subTest(cuda=cuda, cudnn=cudnn):
+                fake_torch = SimpleNamespace(
+                    cuda=SimpleNamespace(is_available=lambda: True),
+                    version=SimpleNamespace(cuda=cuda),
+                    backends=SimpleNamespace(cudnn=SimpleNamespace(version=lambda value=cudnn: value)),
+                )
+                output = io.StringIO()
+                with patch.dict(sys.modules, {"torch": fake_torch, "az": fake_az}), \
+                     patch.object(worker, "APP", ROOT / "missing-test-app"), \
+                     patch.object(worker, "katago", side_effect=FileNotFoundError), \
+                     patch.object(worker, "memfd_available", return_value=False), \
+                     contextlib.redirect_stdout(output):
+                    worker.check()
+                status = json.loads(output.getvalue())
+                self.assertEqual(status["requirements"]["analysisBackend"], expected)
+                self.assertEqual(status["cudaVersion"], cuda)
+                self.assertEqual(status["cudnnVersion"], worker._cudnn_text(cudnn))
+
+    def test_analysis_assets_include_supported_cuda_builds(self):
+        expected = {
+            "opencl": "analysis",
+            "cuda121": "analysis-cuda121",
+            "cuda125": "analysis-cuda125",
+            "cuda128": "analysis-cuda128",
+        }
+        self.assertEqual(setup.ANALYSIS_ASSETS, expected)
+        for key in expected.values():
+            self.assertIn(key, setup.ASSETS)
+            self.assertIn("v1.16.3", setup.ASSETS[key][0])
+            self.assertRegex(setup.ASSETS[key][1], r"^[a-f0-9]{64}$")
+
+    def test_cuda_analysis_install_uses_the_selected_official_asset(self):
+        server = LiveSSHFixture()
+        self.addCleanup(server.close)
+        address = ssh.SSHAddress("127.0.0.1", server.port, "tester")
+        client = ssh._connect(address, "test-only-password", ssh._fingerprint(server.key))
+        self.addCleanup(client.close)
+        root = "/home/test/.qixi/workers/" + "a" * 20
+        server.fs.dirs.update(("/home/test/.qixi", "/home/test/.qixi/workers", root))
+        target = SimpleNamespace(root=root, python="python3")
+        commands = []
+
+        def run(_, command, __, ___=120, ____=None):
+            commands.append(command)
+            return 0, ""
+
+        with patch.object(setup, "_run", side_effect=run), \
+             patch.object(setup, "_run_required", return_value=""), \
+             patch.object(paramiko.SFTPClient, "chmod"):
+            setup._install_katago(client, target, "analysis", "cuda128", lambda _: None, threading.Event())
+        self.assertTrue(any("katago-v1.16.3-cuda12.8-cudnn9.8.0-linux-x64.zip" in command
+                            for command in commands))
+        self.assertTrue(any("/managed/katago-analysis-cuda128-" in name for name in server.fs.files))
+
     def test_appimage_is_unpacked_without_fuse_and_reused(self):
         spec = importlib.util.spec_from_file_location("test_appimage_worker", ROOT / "tools" / "remote_worker.py")
         worker = importlib.util.module_from_spec(spec)

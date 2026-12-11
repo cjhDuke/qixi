@@ -225,6 +225,12 @@ const trainingView = window.createQixiTraining(api);
 const computeDialog = byId("compute-dialog");
 const computeForm = byId("compute-form");
 const computeKeys = ["play", "training", "contribution"];
+const analysisBackendNames = {
+  cuda128: "CUDA 12.8 / cuDNN 9.8",
+  cuda125: "CUDA 12.5 / cuDNN 8.9",
+  cuda121: "CUDA 12.1 / cuDNN 8.9",
+  opencl: "OpenCL",
+};
 const computeAliases = () => Object.fromEntries(computeKeys.map(role => [role, computeForm.elements.namedItem(role).value.trim()]));
 let computeRevision = 0;
 let computeAliasRevision = 0;
@@ -257,6 +263,8 @@ function invalidateAliasCheck(disabled = false) {
 function showDirectCompute(result) {
   const status = result.capabilities;
   const requirements = status.requirements;
+  const analysisBackend = computeForm.elements.namedItem("analysis-backend");
+  if (analysisBackend && !analysisBackend.value) analysisBackend.value = "auto";
   const play = computeForm.elements.namedItem("role-play").checked;
   const training = computeForm.elements.namedItem("role-training").checked;
   const contribution = computeForm.elements.namedItem("role-contribution").checked;
@@ -271,7 +279,10 @@ function showDirectCompute(result) {
   byId("compute-apply-direct").disabled = computeInstalling || requirements?.python === false;
   const preview = byId("compute-check-result");
   preview.hidden = false;
-  const gpu = play || training ? [`PyTorch GPU：${status.cuda ? "可用" : "未检测到（五子棋将使用 CPU）"}`] : [];
+  const gpuVersion = status.cuda && (status.cudaVersion || status.cudnnVersion)
+    ? `（CUDA ${status.cudaVersion || "未知"}${status.cudnnVersion ? ` / cuDNN ${status.cudnnVersion}` : ""}）`
+    : "";
+  const gpu = play || training ? [`PyTorch GPU：${status.cuda ? "可用" : "未检测到（五子棋将使用 CPU）"}${gpuVersion}`] : [];
   updateText(preview, [`已连接 ${result.host}（Python ${status.python || "未检测到"}）`, ...lines, ...gpu,
     "选择需要的任务后点击“使用这台主机”。"].join("\n"));
   byId("compute-setup").hidden = !requirements;
@@ -288,6 +299,15 @@ function showDirectCompute(result) {
   if (pythonMissing) notes.push("未在棋习环境、PATH 或常见 Conda 路径找到 Python 3.10+；"
     + "可点击安装独立 Python，之后继续安装其他组件。服务器需要 Linux x86_64 和 tar。 ");
   if (play && requirements.goModel === false) notes.push("首次围棋分析会从本机同步默认模型；若本机缺失，请先点击“准备并上传”。官方贡献不需要它。 ");
+  if (play && requirements.analysisEngine === false) {
+    if (requirements.analysisBackend) {
+      notes.push(`检测到可匹配的 ${analysisBackendNames[requirements.analysisBackend] || requirements.analysisBackend} 分析包；仅远程下围棋/复盘时需要。 `);
+    } else if (status.cuda) {
+      notes.push("检测到 CUDA，但无法确认它与 KataGo v1.16.3 分析包完全匹配；自动选择不会退回 OpenCL，请明确选择后端。 ");
+    } else {
+      notes.push("围棋分析引擎不会自动安装；只做官方贡献时请取消“对局与分析”。 ");
+    }
+  }
   if (contribution && requirements.memfd === false) notes.push("服务器缺少 Linux memfd 支持，暂不能运行官方贡献。 ");
   if (contribution && requirements.contributionEngine === false) notes.push(requirements.contributionInstalled
     ? "引擎已下载，请先处理上面的运行库提示；需要切换后端时可下载其他版本。 "
@@ -307,6 +327,8 @@ function resetDirectCompute() {
   byId("compute-install-status").hidden = true;
   byId("compute-apply-direct").disabled = true;
   byId("compute-connect").textContent = "连接并检查";
+  const analysisBackend = computeForm.elements.namedItem("analysis-backend");
+  if (analysisBackend) analysisBackend.value = "auto";
 }
 
 function openCompute() {
@@ -427,11 +449,23 @@ for (const [id, component, variantField] of [
 ]) {
   byId(id).addEventListener("click", async () => {
     if (!preparedCompute || computeInstalling) return;
-    const variant = variantField ? computeForm.elements.namedItem(variantField).value : component === "analysis" ? "opencl" : "";
-    const version = ++computeRevision;
-    invalidateAliasCheck(true);
     const progress = byId("compute-install-status");
     const errorBox = byId("compute-error");
+    let variant = "";
+    if (component === "analysis") {
+      const selected = computeForm.elements.namedItem("analysis-backend")?.value || "auto";
+      const recommended = lastDirectCompute?.capabilities?.requirements?.analysisBackend || "";
+      variant = selected === "auto" ? recommended : selected;
+      if (!variant) {
+        updateText(errorBox, "没有检测到完全匹配的围棋分析后端。请选择与服务器 CUDA/cuDNN 匹配的版本；只做官方贡献不需要安装分析引擎。");
+        errorBox.hidden = false;
+        return;
+      }
+    } else if (variantField) {
+      variant = computeForm.elements.namedItem(variantField).value;
+    }
+    const version = ++computeRevision;
+    invalidateAliasCheck(true);
     errorBox.hidden = true;
     progress.hidden = false;
     setupBusy(true);

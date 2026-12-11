@@ -32,7 +32,8 @@ function fixture(api) {
     "compute-install-status", "compute-recheck", "submit"];
   const nodes = Object.fromEntries(names.map(name => [name, new Element(name)]));
   const fields = Object.fromEntries(["command", "password", "play", "training", "contribution",
-    "role-play", "role-training", "role-contribution", "katago-backend", "torch-backend"].map(name => [name, new Element(name)]));
+    "role-play", "role-training", "role-contribution", "analysis-backend", "katago-backend", "torch-backend"].map(name => [name, new Element(name)]));
+  fields["analysis-backend"].value = "auto";
   fields["katago-backend"].value = "opencl";
   fields["torch-backend"].value = "cpu";
   for (const name of ["role-play", "role-training", "role-contribution"]) fields[name].checked = true;
@@ -301,11 +302,101 @@ test("只选择官方贡献时不提示准备对局模型", async () => {
   f.fields.password.value = "test-password";
   await f.nodes["compute-connect"].fire("click");
   assert.equal(f.nodes["compute-setup-contribution"].hidden, false);
+  assert.equal(f.nodes["compute-setup-analysis"].hidden, true);
   assert.equal(f.nodes["compute-setup-model"].hidden, true);
   assert.equal(f.nodes["compute-setup-gomoku"].hidden, true);
   f.fields["role-play"].checked = true;
   await f.nodes["compute-form"].fire("input", { target: f.fields["role-play"] });
   assert.equal(f.nodes["compute-setup-model"].hidden, false);
+});
+
+test("匹配 CUDA 时自动选择对应的围棋分析包，而不是 OpenCL", async () => {
+  const requests = [];
+  const capabilities = {
+    python: "3.12", analysis: false, gomoku: true, training: true, contribution: true,
+    cuda: true, cudaVersion: "12.8", cudnnVersion: "9.8.0",
+    requirements: { python: true, analysisEngine: false, goModel: true,
+      contributionEngine: true, torch: true, memfd: true, analysisBackend: "cuda128" },
+  };
+  const f = fixture(async (endpoint, body) => {
+    requests.push({ endpoint, body: JSON.parse(JSON.stringify(body)) });
+    if (endpoint === "/api/compute-connect") return { sessionId: "prepared", host: "u@host:22", capabilities };
+    if (endpoint === "/api/compute-install") return { jobId: "job" };
+    if (endpoint === "/api/compute-install-status") return {
+      state: "finished", message: "完成",
+      result: { sessionId: "done", host: "u@host:22", capabilities: {
+        ...capabilities, analysis: true,
+        requirements: { ...capabilities.requirements, analysisEngine: true },
+      } },
+    };
+    throw new Error("unexpected endpoint");
+  });
+  f.context.openCompute();
+  f.fields.command.value = "ssh u@host";
+  f.fields.password.value = "test-only-password";
+  await f.nodes["compute-connect"].fire("click");
+  assert.equal(f.nodes["compute-setup-analysis"].hidden, false);
+  assert.equal(f.fields["analysis-backend"].value, "auto");
+  await f.nodes["compute-install-analysis"].fire("click");
+  const install = requests.find(item => item.endpoint === "/api/compute-install");
+  assert.equal(install.body.component, "analysis");
+  assert.equal(install.body.variant, "cuda128");
+  assert.equal(f.nodes["compute-setup-analysis"].hidden, true);
+});
+
+test("无法确认 CUDA 分析包时自动选择不会误下载 OpenCL", async () => {
+  const requests = [];
+  const capabilities = {
+    python: "3.12", analysis: false, gomoku: true, training: true, contribution: true,
+    cuda: true, cudaVersion: "12.4", cudnnVersion: "9.1.0",
+    requirements: { python: true, analysisEngine: false, goModel: true,
+      contributionEngine: true, torch: true, memfd: true, analysisBackend: "" },
+  };
+  const f = fixture(async (endpoint, body) => {
+    requests.push({ endpoint, body: JSON.parse(JSON.stringify(body)) });
+    if (endpoint === "/api/compute-connect") return { sessionId: "prepared", host: "u@host:22", capabilities };
+    throw new Error("unexpected endpoint");
+  });
+  f.context.openCompute();
+  f.fields.command.value = "ssh u@host";
+  f.fields.password.value = "test-only-password";
+  await f.nodes["compute-connect"].fire("click");
+  assert.equal(f.nodes["compute-setup-analysis"].hidden, false);
+  assert.match(f.nodes["compute-setup-note"].textContent, /不会退回 OpenCL/);
+  await f.nodes["compute-install-analysis"].fire("click");
+  assert.equal(requests.filter(item => item.endpoint === "/api/compute-install").length, 0);
+  assert.match(f.nodes["compute-error"].textContent, /没有检测到完全匹配/);
+});
+
+test("其他显卡仍可在明确选择 OpenCL 后安装分析引擎", async () => {
+  const requests = [];
+  const capabilities = {
+    python: "3.12", analysis: false, gomoku: true, training: true, contribution: true,
+    cuda: false, requirements: { python: true, analysisEngine: false, goModel: true,
+      contributionEngine: true, torch: true, memfd: true, analysisBackend: "" },
+  };
+  const f = fixture(async (endpoint, body) => {
+    requests.push({ endpoint, body: JSON.parse(JSON.stringify(body)) });
+    if (endpoint === "/api/compute-connect") return { sessionId: "prepared", host: "u@host:22", capabilities };
+    if (endpoint === "/api/compute-install") return { jobId: "job" };
+    if (endpoint === "/api/compute-install-status") return {
+      state: "finished", message: "完成",
+      result: { sessionId: "done", host: "u@host:22", capabilities: {
+        ...capabilities, analysis: true,
+        requirements: { ...capabilities.requirements, analysisEngine: true },
+      } },
+    };
+    throw new Error("unexpected endpoint");
+  });
+  f.context.openCompute();
+  f.fields.command.value = "ssh u@host";
+  f.fields.password.value = "test-only-password";
+  await f.nodes["compute-connect"].fire("click");
+  f.fields["analysis-backend"].value = "opencl";
+  await f.nodes["compute-install-analysis"].fire("click");
+  const install = requests.find(item => item.endpoint === "/api/compute-install");
+  assert.equal(install.body.component, "analysis");
+  assert.equal(install.body.variant, "opencl");
 });
 
 test("只检查环境，点击缺失组件后才安装并更新结果", async () => {

@@ -427,6 +427,31 @@ def gomoku():
             raise ValueError("未知五子棋请求")
 
 
+def _version_pair(value):
+    match = re.match(r"\s*(\d+)(?:\.(\d+))?", str(value or ""))
+    if not match:
+        return ()
+    return tuple(int(part) for part in match.groups() if part is not None)
+
+
+def _cudnn_text(value):
+    if isinstance(value, int) and value >= 10000:
+        return f"{value // 10000}.{value // 100 % 100}.{value % 100}"
+    return str(value or "")
+
+
+def _analysis_backend(cuda_version, cudnn_version):
+    cuda = _version_pair(cuda_version)[:2]
+    cudnn = _version_pair(cudnn_version)[:2]
+    if cuda == (12, 8) and cudnn == (9, 8):
+        return "cuda128"
+    if cuda == (12, 5) and cudnn == (8, 9):
+        return "cuda125"
+    if cuda == (12, 1) and cudnn == (8, 9):
+        return "cuda121"
+    return ""
+
+
 def check():
     if sys.version_info < (3, 10):
         detail = "Python 版本过旧，请下载安装 Python 3.12。"
@@ -441,11 +466,22 @@ def check():
         torch_ok = callable(Network)
     except (ImportError, OSError, RuntimeError, AttributeError, TypeError, ValueError):
         torch_ok = cuda = False
+        cuda_version = cudnn_version = ""
     else:
         try:
             cuda = bool(torch.cuda.is_available())
         except (OSError, RuntimeError, AttributeError):
             cuda = False
+        cuda_version = cudnn_version = ""
+        if cuda:
+            try:
+                cuda_version = str(getattr(torch.version, "cuda", "") or "")
+            except (AttributeError, TypeError, ValueError):
+                pass
+            try:
+                cudnn_version = _cudnn_text(torch.backends.cudnn.version())
+            except (AttributeError, TypeError, ValueError, RuntimeError):
+                pass
     def version(mode):
         try:
             exe = katago(mode)
@@ -487,15 +523,17 @@ def check():
                                and "support contributing" in contribution_version.lower())
     memfd_ok = memfd_available()
     contribution_ok = contribution_engine and memfd_ok
+    analysis_backend = _analysis_backend(cuda_version, cudnn_version)
     gomoku_ok = torch_ok and (APP / "models" / "gomoku-checkpoints" / "manifest.json").is_file()
     training_ok = torch_ok and (APP / "training.py").is_file()
     emit({"protocol": 1, "analysis": analysis_ok, "contribution": contribution_ok,
           "gomoku": gomoku_ok, "training": training_ok, "cuda": cuda,
+          "cudaVersion": cuda_version, "cudnnVersion": cudnn_version,
           "python": ".".join(map(str, sys.version_info[:3])),
           "requirements": {"python": True, "analysisEngine": analysis_engine,
               "analysisInstalled": analysis_present, "goModel": model_ok,
               "contributionEngine": contribution_engine, "contributionInstalled": contribution_present,
-              "torch": torch_ok, "memfd": memfd_ok},
+              "torch": torch_ok, "memfd": memfd_ok, "analysisBackend": analysis_backend},
           "details": {
               "analysis": "可用" if analysis_ok else ("缺少或无法校验默认围棋权重。" if analysis_engine and not model_ok
                   else engine_problem(analysis_version, analysis_present, f"需要 KataGo {VERSION} 围棋分析引擎。")),

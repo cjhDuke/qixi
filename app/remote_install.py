@@ -29,6 +29,15 @@ ASSETS = {
     ),
     "analysis": ("lightvector/KataGo/releases/download/v1.16.3/katago-v1.16.3-opencl-linux-x64.zip",
                  "bd11a2378de71754c3152c0112e39be4c7c99cbb152657fec197de5fa4af0fef", 35725705, ()),
+    "analysis-cuda121": (
+        "lightvector/KataGo/releases/download/v1.16.3/katago-v1.16.3-cuda12.1-cudnn8.9.7-linux-x64.zip",
+        "f09b952ebca7a72d243a211d9d16a58d65d57515091ec95692f7ebe74e252ec4", 35054719, ()),
+    "analysis-cuda125": (
+        "lightvector/KataGo/releases/download/v1.16.3/katago-v1.16.3-cuda12.5-cudnn8.9.7-linux-x64.zip",
+        "a1bc721eca4dccd75dd2b41b5d2dcb1d267dec71999d5793dfb4f1f1913bbc57", 35150821, ()),
+    "analysis-cuda128": (
+        "lightvector/KataGo/releases/download/v1.16.3/katago-v1.16.3-cuda12.8-cudnn9.8.0-linux-x64.zip",
+        "b2d28f3d80a6dbfa7ff01c9e6dc9326a32abcf32afe2b5ef085c52a36e32a10d", 35229357, ()),
     "model": ("lightvector/KataGo/releases/download/v1.4.5/g170e-b20c256x2-s5303129600-d1228401921.bin.gz",
               "7c8a84ed9ee737e9c7e741a08bf242d63db37b648e7f64942f3a8b1b5101e7c2", 87358203, ()),
     "opencl": ("lightvector/KataGo/releases/download/v1.18.1/katago-v1.18.1-opencl-linux-x64.zip",
@@ -43,6 +52,12 @@ TORCH_INDEX = {
     "cpu": "https://download.pytorch.org/whl/cpu",
     "cuda": "https://download.pytorch.org/whl/cu124",
     "rocm": "https://download.pytorch.org/whl/rocm6.2",
+}
+ANALYSIS_ASSETS = {
+    "opencl": "analysis",
+    "cuda121": "analysis-cuda121",
+    "cuda125": "analysis-cuda125",
+    "cuda128": "analysis-cuda128",
 }
 
 # A transfer slower than 64 KiB/s for a full 20-second window would take
@@ -319,7 +334,7 @@ def _install_python(client, root, report, cancel):
 
 
 def _install_katago(client, target, component, variant, report, cancel):
-    key = "analysis" if component == "analysis" else variant
+    key = ANALYSIS_ASSETS[variant] if component == "analysis" else variant
     with client.open_sftp() as sftp:
         sftp.get_channel().settimeout(45)
         folder = _new_directory(sftp, target.root, "katago-" + component + "-" + variant)
@@ -407,7 +422,7 @@ def _install_gomoku(client, target, variant, report, cancel):
 
 def install(target, component, variant, report, cancel):
     """Install only the component explicitly selected by the user."""
-    choices = {"python": {""}, "model": {""}, "analysis": {"opencl"},
+    choices = {"python": {""}, "model": {""}, "analysis": set(ANALYSIS_ASSETS),
                "contribution": {"opencl", "cuda", "rocm"}, "gomoku": set(TORCH_INDEX)}
     if component not in choices or variant not in choices[component]:
         raise ValueError("安装项目或显卡后端无效。")
@@ -454,7 +469,7 @@ class InstallJobs:
         self.closed = False
 
     def start(self, target, component, variant):
-        choices = {"python": {""}, "model": {""}, "analysis": {"opencl"},
+        choices = {"python": {""}, "model": {""}, "analysis": set(ANALYSIS_ASSETS),
                    "contribution": {"opencl", "cuda", "rocm"}, "gomoku": set(TORCH_INDEX)}
         if (not isinstance(component, str) or not isinstance(variant, str)
                 or component not in choices or variant not in choices[component]):

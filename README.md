@@ -119,6 +119,15 @@ py -3.12 -m venv .venv
 > - 首次启用围棋 KataGo AI 或排查 OpenCL/CPU 引擎问题，请参阅 [开发指南](docs/development.md)。
 > - 如需调试传统 Tkinter 界面，可参考 [.env.example](.env.example) 设置 `QIXI_LEGACY_UI=1`。
 
+### 使用 SSH 远程算力
+
+1. 在棋习顶栏打开「远程算力」，粘贴服务商提供的 SSH 命令并输入登录密码。首次连接时，先核对界面显示的主机 SHA-256 指纹，再继续连接。
+2. 只参与 KataGo 官方贡献时，保留「官方贡献」，取消「对局与分析」。已经能通过 CUDA 正常贡献的主机不需要另外安装 OpenCL；官方贡献和围棋分析使用两套独立的 KataGo。
+3. 远程下围棋或复盘时，保留「对局与分析」。分析引擎的自动模式仅在 CUDA 12.8/cuDNN 9.8、CUDA 12.5/cuDNN 8.9 或 CUDA 12.1/cuDNN 8.9 完全匹配时选择对应官方包；无法确认时会停止并提示，不会自动回退到 OpenCL。Intel、AMD 或明确需要通用后端的机器可手动选择 OpenCL。
+4. 需要五子棋训练时，可选择 CPU、NVIDIA CUDA 12.4 或 AMD ROCm 6.2 环境；Intel XPU 训练尚未接入。各安装项均需用户点击后才开始下载，驱动和 SSH 服务仍需服务器预先提供。
+
+完整的远端准备条件、数据位置和故障排查见 [远程算力说明](docs/remote-compute.md)。
+
 ---
 
 ## 🛠 开发与测试
