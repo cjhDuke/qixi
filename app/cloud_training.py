@@ -37,6 +37,42 @@ PERFORMANCE = re.compile(
 )
 
 
+MAX_SESSIONS = 20
+MAX_SESSION_FILE_BYTES = 32768
+SESSION_FILE = "contribution-history.json"
+START_MODEL = re.compile(
+    r"\bStarting game [0-9]+ \((training|rating)\) \(([A-Za-z0-9][A-Za-z0-9._-]{0,95}"
+    r"(?: vs [A-Za-z0-9][A-Za-z0-9._-]{0,95})?)\)$"
+)
+SESSION_FIELDS = ("startedAt", "endedAt", "duration", "started", "completed", "trainingUploads", "ratingUploads", "trainingRows")
+
+
+def _session_history(path):
+    try:
+        with path.open("rb") as source:
+            raw = source.read(MAX_SESSION_FILE_BYTES + 1)
+        if len(raw) > MAX_SESSION_FILE_BYTES:
+            return ()
+        values = json.loads(raw)
+    except (OSError, ValueError, RecursionError):
+        return ()
+    if not isinstance(values, list):
+        return ()
+    result = []
+    for value in values[:MAX_SESSIONS]:
+        if not isinstance(value, dict):
+            continue
+        session_id = value.get("id")
+        if (not isinstance(session_id, str) or not re.fullmatch(r"[a-f0-9]{32}", session_id)
+                or value.get("phase") not in ("stopped", "error")
+                or value.get("execution") not in ("local", "remote")
+                or any(type(value.get(key)) is not int or not 0 <= value[key] <= 10**12 for key in SESSION_FIELDS)
+                or value["startedAt"] > value["endedAt"]):
+            continue
+        result.append({key: value[key] for key in ("id", "phase", "execution", *SESSION_FIELDS)})
+    return tuple(result)
+
+
 def data_root():
     # Keep downloads and generated games inside this checkout/distribution.
     return Path(__file__).resolve().parent / "models" / "katago-contribute"
@@ -216,10 +252,17 @@ class CloudTraining:
         self.message = "尚未开始训练。"
         self.lines = []
         self.uploaded = 0
+        self.training_uploads = self.rating_uploads = self.training_rows = 0
         self.started = self.completed = 0
         self.performance = None
+        self.model_name = None
         self.download = None
         self.execution = ""
+        self.session_start = None
+        self._reader = None
+        self.history_file = self.root / SESSION_FILE
+        self.history = _session_history(self.history_file)
+        self.history_save_failed = False
         self.boards = ContributionBoards()
         self.engine = installed_engine(self.root)
 
@@ -228,7 +271,39 @@ class CloudTraining:
             return {"phase": self.phase, "message": self.message, "engine": str(self.engine or ""),
                     "logs": list(self.lines[-14:]), "uploaded": self.uploaded, "boards": self.boards.snapshot(),
                     "started": self.started, "completed": self.completed,
-                    "performance": self.performance, "download": self.download, "execution": self.execution}
+                    "trainingUploads": self.training_uploads, "ratingUploads": self.rating_uploads,
+                    "trainingRows": self.training_rows,
+                    "performance": self.performance, "download": self.download, "execution": self.execution,
+                    "modelName": self.model_name,
+                    "history": self.history, "historySaveFailed": self.history_save_failed}
+
+    def _save_session(self):
+        if self.session_start is None:
+            return
+        session_id, start_epoch, start_clock = self.session_start
+        self.session_start = None
+        summary = {"id": session_id, "phase": self.phase, "execution": self.execution,
+                   "startedAt": start_epoch, "endedAt": max(start_epoch, int(time.time())),
+                   "duration": max(0, int(time.monotonic() - start_clock)),
+                   "started": self.started, "completed": self.completed, "trainingUploads": self.training_uploads,
+                   "ratingUploads": self.rating_uploads, "trainingRows": self.training_rows}
+        # Merge persisted entries from other completed windows when available.
+        unique = {summary["id"]: summary}
+        for entry in (*self.history, *_session_history(self.history_file)):
+            unique.setdefault(entry["id"], entry)
+        self.history = tuple(sorted(unique.values(), key=lambda entry: entry["endedAt"], reverse=True)[:MAX_SESSIONS])
+        temporary = self.root / f".contribution-history-{session_id}.tmp"
+        try:
+            self.root.mkdir(parents=True, exist_ok=True)
+            temporary.write_text(json.dumps(self.history, ensure_ascii=True), encoding="utf-8")
+            temporary.replace(self.history_file)
+            self.history_save_failed = False
+        except OSError:
+            self.history_save_failed = True
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     def select_engine(self, path):
         with self.lock:
@@ -290,14 +365,17 @@ class CloudTraining:
                     raise
             self.process = process
             self.execution = "remote" if remote is not None else "local"
+            self.session_start = (uuid.uuid4().hex, int(time.time()), time.monotonic())
             self.phase, self.message = "starting", "正在连接官方服务器，首次运行可能需要下载模型及调校显卡。"
             self.lines, self.uploaded = [], 0
+            self.training_uploads = self.rating_uploads = self.training_rows = 0
             self.started = self.completed = 0
-            self.performance = self.download = None
+            self.performance = self.download = self.model_name = None
             self.boards = ContributionBoards()
-        if pipe is not None:
-            threading.Thread(target=self._feed, args=(pipe, content, process), daemon=True).start()
-        threading.Thread(target=self._read, args=(process, username.strip(), password), daemon=True).start()
+            if pipe is not None:
+                threading.Thread(target=self._feed, args=(pipe, content, process), daemon=True).start()
+            self._reader = threading.Thread(target=self._read, args=(process, username.strip(), password), daemon=True)
+            self._reader.start()
 
     def _feed(self, pipe, content, process):
         try:
@@ -324,8 +402,12 @@ class CloudTraining:
                         self.boards.accept(line)
                     continue  # Raw analysis JSON is not a user-visible log line.
                 connected = "Connected to " in line
-                uploaded = bool(re.search(r"\bFinished game \d+ \((training|rating)\), uploaded sgf ", line))
-                finished = uploaded or "skipping uploading sgf " in line
+                completion = re.search(r"\bFinished game \d+ \((training|rating)\), (uploaded|skipping uploading) sgf ", line)
+                uploaded = completion is not None and completion[2] == "uploaded"
+                finished = completion is not None
+                kind = completion[1] if finished else None
+                row_count = re.search(r" \(([0-9]{1,10}) rows\)$", line) if uploaded and kind == "training" else None
+                rows = int(row_count[1]) if row_count else None
                 sgf_line = line if finished else ""
                 started = bool(re.search(r"\bStarting game \d+ \((training|rating)\)", line))
                 tuning = "Performing autotuning" in line or "Beginning GPU tuning" in line
@@ -337,6 +419,9 @@ class CloudTraining:
                 for secret in (password, _quoted(password)[1:-1], username, _quoted(username)[1:-1]):
                     if secret:
                         line = line.replace(secret, "***")
+                # Official contribute.cpp prints the engine's model name(s) on this exact start log.
+                # Use the already-redacted line; a matched secret becomes '*' and cannot enter modelName.
+                model = START_MODEL.search(line) if started else None
                 with self.lock:
                     if self.process is not process:
                         break
@@ -365,15 +450,22 @@ class CloudTraining:
                             self.message = "模型已通过自检，正在准备开局。"
                     if started:
                         self.started += 1
+                        self.model_name = model[2] if model else None
                         if self.phase != "stopping":
                             self.phase, self.message = "running", "正在生成自我对弈数据，完成后由官方客户端上传。"
                     if finished:
                         self.completed += 1
-                        self.boards.finish_from_log(sgf_line, uploaded)
+                        self.boards.finish_from_log(sgf_line, uploaded, kind, rows)
                     if uploaded:
                         self.uploaded += 1
+                        if kind == "training":
+                            self.training_uploads += 1
+                            self.training_rows += rows or 0
+                        else:
+                            self.rating_uploads += 1
                         if self.phase != "stopping":
-                            self.message = "训练数据已上传；可在官方贡献页面查看账号记录。"
+                            label = "训练数据" if kind == "training" else "评级对局"
+                            self.message = f"{label}已上传；可在官方贡献页面查看账号记录。"
             code = process.wait()
         except (OSError, ValueError):
             pass
@@ -391,6 +483,7 @@ class CloudTraining:
                     self.phase, self.message = "stopped", "训练已停止。"
                 else:
                     self.phase, self.message = "error", f"训练进程已退出（代码 {code}），请查看下方日志。"
+                self._save_session()
 
     def stop(self, force=False):
         with self.lock:
@@ -423,10 +516,12 @@ class CloudTraining:
     def close(self):
         self.stop(force=True)
         with self.lock:
-            process = self.process
+            process, reader = self.process, self._reader
         if process and process.poll() is None:
             try:
                 process.wait(timeout=9)
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=3)
+        if reader is not None and reader is not threading.current_thread():
+            reader.join(timeout=1)

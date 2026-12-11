@@ -47,4 +47,4 @@ Edge 首页和 Tk 共用 `Desk.refresh_recent_records` / `open_recent_record`。
 模型控制集中在 `Desk.selected_model`、`Desk.set_model_debug_settings` 和任务票号。分析、对弈和启动共用权重；关停会取消 AI 任务，KataGo 可重新启动，五子棋搜索在下一搜索批次响应取消。当前棋局不会重置。
 远程贡献的逐手局面由 `app/contribution_boards.py` 从 KataGo 官方 JSON 更新棋盘（含初始摆子、提子和停着），再通过 `cloudTraining.boards` 交给 Edge 的独立贡献页绘制。
 
-Edge 自对弈训练由 `app/training.py` 执行，`app/ui/training.js` 只在训练页可见时轮询可视化数据；切到其他页面不暂停训练。生成的权重独立存放，且不自动激活。三个工作负载可以分别配置 SSH 远程算力；参见[远程算力](../remote-compute.md)。
+Edge 自对弈训练由 `app/training.py` 执行，`app/ui/training.js` 只在训练页可见时轮询可视化数据；切到其他页面不暂停训练。生成的权重独立存放，且不自动激活。两条强化学习观测路径与验收步骤见[强化学习可视化](../rl-visualization.md)。三个工作负载可以分别配置 SSH 远程算力；参见[远程算力](../remote-compute.md)。

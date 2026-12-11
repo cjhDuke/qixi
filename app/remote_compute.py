@@ -117,6 +117,104 @@ class RemoteCompute:
         raise RuntimeError("远程 worker 版本不兼容")
 
 
+def _clean_learning(data, rounds, board, last):
+    """Accept only bounded numeric diagnostic data, or omit optional telemetry."""
+    def integer(value, lo, hi):
+        return type(value) is int and lo <= value <= hi
+
+    def real(value, lo, hi):
+        return type(value) in (int, float) and lo <= value <= hi
+
+    if not isinstance(data, dict):
+        return None
+    try:
+        stage, index = data["stage"], data["round"]
+        if (stage not in ("prepare", "selfplay", "samples", "update", "save", "complete")
+                or not integer(index, 1, rounds)):
+            return None
+        cleaned = {"stage": stage, "round": index}
+        if stage == "prepare":
+            return cleaned
+        fields = {"games": 4, "gameTotal": 4, "positions": 324, "batch": 6, "batches": 6}
+        for key, hi in fields.items():
+            if not integer(data[key], 0, hi):
+                return None
+            cleaned[key] = data[key]
+        if not (0 <= cleaned["games"] <= cleaned["gameTotal"] and
+                0 <= cleaned["batch"] <= cleaned["batches"]):
+            return None
+        targets = data.get("targets")
+        if targets is not None:
+            if (not isinstance(targets, list) or len(targets) != 3
+                    or not all(integer(x, 0, 324) for x in targets)
+                    or sum(targets) != cleaned["positions"]):
+                return None
+            cleaned["targets"] = targets
+        trace = data.get("example")
+        if trace is None:
+            return cleaned
+        selected, ply, turn, value, target, visits, candidates = (
+            trace[key] for key in ("move", "ply", "turn", "value", "target", "visits", "candidates"))
+        if (not integer(selected, 0, 80) or selected != last or not integer(ply, 1, 81)
+                or ply != sum(point != 0 for point in board)
+                or not integer(turn, -1, 1) or not turn or board[selected] != turn
+                or not real(value, -1, 1) or (target is not None and not integer(target, -1, 1))
+                or not integer(visits, 1, 8) or not isinstance(candidates, list) or not 1 <= len(candidates) <= 5):
+            return None
+        seen, entries = set(), []
+        for candidate in candidates:
+            move, prior, count = candidate["move"], candidate["prior"], candidate["visits"]
+            if (not integer(move, 0, 80) or move in seen or (move != selected and board[move])
+                    or not real(prior, 0, 1) or not integer(count, 0, visits)):
+                return None
+            seen.add(move)
+            entries.append({"move": move, "prior": prior, "visits": count})
+        if (not any(row["move"] == selected and row["visits"] > 0 for row in entries)
+                or sum(row["visits"] for row in entries) > visits):
+            return None
+        cleaned["example"] = {"move": selected, "ply": ply, "turn": turn, "value": value,
+                              "target": target, "visits": visits, "candidates": entries}
+        return cleaned
+    except (TypeError, KeyError):
+        return None
+
+
+def _clean_learner(data, rounds, saved_rounds, samples):
+    """Old workers can omit optional learner telemetry without failing the run."""
+    def integer(value, lo, hi):
+        return type(value) is int and lo <= value <= hi
+
+    def real(value, lo, hi):
+        return type(value) in (int, float) and lo <= value <= hi
+
+    if not isinstance(data, dict):
+        return None
+    try:
+        architecture = data["architecture"]
+        width, blocks, device = architecture["width"], architecture["blocks"], data["device"]
+        lr, checkpoint_round, updates = data["learningRate"], data["checkpointRound"], data["updates"]
+        generated, seconds, rate = data["generatedPositions"], data["selfPlaySeconds"], data["positionsPerSecond"]
+        latest = data["latestBatch"]
+        if (not integer(width, 1, 512) or not integer(blocks, 0, 32) or device not in ("cpu", "cuda", "mps")
+                or not real(lr, 0, 1) or not integer(checkpoint_round, saved_rounds, saved_rounds)
+                or not integer(updates, saved_rounds, rounds * 6)
+                or not integer(generated, samples, rounds * 4 * 81) or not real(seconds, 0, 7 * 86400)
+                or (rate is not None and not (generated and seconds and real(rate, 0, 1e9)))):
+            return None
+        batch = None
+        if latest is not None:
+            index, step, policy, value = (latest[k] for k in ("round", "batch", "policy", "value"))
+            if (not updates or not integer(index, max(1, saved_rounds), min(rounds, saved_rounds + 1))
+                    or not integer(step, 1, 6) or not all(real(n, 0, 1e9) for n in (policy, value))):
+                return None
+            batch = {"round": index, "batch": step, "policy": policy, "value": value}
+        return {"architecture": {"width": width, "blocks": blocks}, "device": device, "learningRate": lr,
+                "checkpointRound": checkpoint_round, "updates": updates, "generatedPositions": generated,
+                "selfPlaySeconds": seconds, "positionsPerSecond": rate, "latestBatch": batch}
+    except (KeyError, TypeError):
+        return None
+
+
 def clean_training_snapshot(raw, rounds):
     """Validate worker output before publishing onto the local UI bridge."""
     def integer(value, limit):
@@ -153,7 +251,9 @@ def clean_training_snapshot(raw, rounds):
         if name and not CHECKPOINT.fullmatch(name):
             raise ValueError()
         return {"phase": phase, "rounds": rounds, "games": games, "samples": samples, "elapsed": elapsed,
-                "board": board, "last": last, "metrics": cleaned, "checkpoint":
+                "board": board, "last": last, "metrics": cleaned,
+                "learning": _clean_learning(state.get("learning"), rounds, board, last),
+                "learner": _clean_learner(state.get("learner"), rounds, len(cleaned), samples), "checkpoint":
                 ("远程：app/runs/local-training/" + name) if name else ""}
     except (ValueError, TypeError, KeyError, RecursionError, OverflowError):
         raise ValueError("远程训练返回了无效的进度数据") from None

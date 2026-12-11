@@ -22,6 +22,7 @@ let modelDebugOpen = false;
 let modelDebugTrigger;
 let notice;
 let mainView = "play";
+let trainingMode = "gomoku";
 let pending = false;
 let requestVersion = 0;
 let connectionLost = false;
@@ -183,6 +184,29 @@ function openSetup(trigger) {
   render();
 }
 
+async function prepareTrainingPlay(runId, trigger) {
+  if (!state || pending || !session) throw new Error("正在处理其他操作，请稍候。");
+  const from = mainView;
+  pending = true;
+  requestVersion += 1;
+  render();
+  try {
+    const { trainingWeight, trainingWeightError, ...snapshot } = await api("/api/action", {
+      action: "importTrainingWeight", args: { runId },
+    });
+    applyState(snapshot);
+    if (!trainingWeight) throw new Error(trainingWeightError || "未能导入该训练权重。");
+    if (mainView === from && !trigger.closest("[hidden]")) {
+      draft = { type: "gomoku", side: snapshot.side === "执白" ? "执白" : "执黑",
+        opponent: trainingWeight, trainingOpponent: trainingWeight };
+      setupTrigger = trigger;
+    }
+  } finally {
+    pending = false;
+    render();
+  }
+}
+
 function preferredOpponent(type, current, options = currentOpponents(type)) {
   const game = type === "go19" || type === "go9" ? "go" : "gomoku";
   const preferred = state?.modelDebug?.weights?.[game];
@@ -209,15 +233,29 @@ function changeSetting(patch) {
 
 async function startGame() {
   if (!draft) return;
-  const { type, side, opponent } = draft;
-  if (await runAction("newGame", { game: type, side, opponent })) {
+  const { type, side, opponent, trainingOpponent } = draft;
+  const args = { game: type, side, opponent };
+  if (opponent === trainingOpponent && (type === "gomoku" || type === "gomoku15")) args.followChosen = true;
+  if (await runAction("newGame", args)) {
     draft = undefined;
     mainView = "play";
     render();
   }
 }
 
-const trainingView = window.createQixiTraining(api);
+const trainingRoom = window.QixiTrainingRoom.create(document, api);
+const evaluationView = window.createQixiTrainingEvaluation(api, {
+  preparePlay: prepareTrainingPlay,
+  openReport(id, trigger) {
+    trainingView.selectSavedRun(id);
+    actions.report(trigger);
+    byId("report-open-training").focus({ preventScroll: true });
+  },
+});
+const trainingView = window.createQixiTraining(api, snapshot => {
+  trainingRoom.gomoku(snapshot);
+  if (mainView === "training") trainingRoom.render("gomoku", roomSelection.gomoku);
+}, (runs, id) => evaluationView.update(runs, id));
 const computeDialog = byId("compute-dialog");
 const computeForm = byId("compute-form");
 const computeKeys = ["play", "training", "contribution"];
@@ -233,6 +271,7 @@ function openCompute() {
 }
 
 byId("compute-open").addEventListener("click", openCompute);
+byId("training-room-compute").addEventListener("click", openCompute);
 byId("compute-cancel").addEventListener("click", () => computeDialog.close());
 computeForm.addEventListener("input", () => {
   computeRevision += 1;
@@ -299,11 +338,7 @@ const actions = {
     }
   },
   training(trigger) {
-    mainView = "training";
-    render(trigger?.getBoundingClientRect());
-  },
-  contribute(trigger) {
-    mainView = "contribute";
+    mainView = trainingMode === "go" ? "contribute" : "training";
     render(trigger?.getBoundingClientRect());
   },
   report(trigger) {
@@ -451,20 +486,149 @@ function renderLessons() {
   }
 }
 
+const roomModeButtons = [...document.querySelectorAll("[data-room-mode]")];
+const roomTabs = byId("training-room-tabs");
+const roomPanes = window.QixiTrainingRoom.tabs;
+const roomSelection = { go: "overview", gomoku: "overview" };
+let renderedRoomMode;
+
+function selectRoomPane(key, focus = false) {
+  roomSelection[trainingMode] = key;
+  render();
+  if (focus) byId("room-" + trainingMode + "-tab-" + key)?.focus({ preventScroll: true });
+}
+
+function renderRoomTabs() {
+  const mode = trainingMode;
+  const panes = roomPanes[mode];
+  if (renderedRoomMode !== mode) {
+    renderedRoomMode = mode;
+    const previous = document.activeElement;
+    const keepFocus = roomTabs.contains(previous);
+    updateText(byId("training-sidebar-title"), mode === "go" ? "围棋 / 贡献阶段" : "五子棋 / 训练阶段");
+    roomTabs.replaceChildren(...panes.map(([key, title, target], index) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.id = "room-" + mode + "-tab-" + key;
+      button.setAttribute("role", "tab");
+      button.setAttribute("aria-controls", target);
+      const numeral = document.createElement("span");
+      numeral.className = "training-tab-number";
+      numeral.textContent = String(index + 1).padStart(2, "0");
+      numeral.setAttribute("aria-hidden", "true");
+      const body = document.createElement("span");
+      const label = document.createElement("strong");
+      label.textContent = title;
+      button.setAttribute("aria-label", title);
+      body.append(label);
+      button.append(numeral, body);
+      button.addEventListener("click", () => selectRoomPane(key));
+      button.addEventListener("keydown", event => {
+        let next;
+        switch (event.key) {
+          case "ArrowUp": case "ArrowLeft": next = (index + panes.length - 1) % panes.length; break;
+          case "ArrowDown": case "ArrowRight": next = (index + 1) % panes.length; break;
+          case "Home": next = 0; break;
+          case "End": next = panes.length - 1; break;
+          default: return;
+        }
+        event.preventDefault();
+        selectRoomPane(panes[next][0], true);
+      });
+      return button;
+    }));
+    if (keepFocus) byId("room-" + mode + "-tab-" + roomSelection[mode])?.focus({ preventScroll: true });
+  }
+  for (const [key] of panes) {
+    const button = byId("room-" + mode + "-tab-" + key);
+    const selected = roomSelection[mode] === key;
+    button.setAttribute("aria-selected", String(selected));
+    button.tabIndex = selected ? 0 : -1;
+  }
+  const selected = roomSelection[mode];
+  for (const [key, target] of [["overview", "room-live-overview"], ["compute", "room-compute-pane"]]) {
+    const panel = byId(target);
+    panel.hidden = selected !== key;
+    panel.setAttribute("aria-labelledby", "room-" + mode + "-tab-" + key);
+  }
+  byId("training-overview").hidden = roomSelection.gomoku !== "overview";
+  for (const [key, , target] of roomPanes.gomoku) {
+    if (key !== "overview" && key !== "compute") byId(target).hidden = mode !== "gomoku" || roomSelection.gomoku !== key;
+  }
+}
+for (const button of roomModeButtons) button.addEventListener("click", () => {
+  if (trainingMode === button.dataset.roomMode) return;
+  trainingMode = button.dataset.roomMode;
+  actions.training();
+});
+
+byId("training-room-control").addEventListener("click", () => {
+  selectRoomPane("overview");
+  const control = byId("training-control-title");
+  control.scrollIntoView({ block: "center" });
+  control.focus({ preventScroll: true });
+});
+byId("room-open-evaluation").addEventListener("click", event => {
+  trainingView.showEvaluation();
+  actions.report(event.currentTarget);
+  byId("report-open-training").focus({ preventScroll: true });
+});
+byId("room-history-list").addEventListener("click", event => {
+  const choice = event.target.closest("[data-room-run]");
+  if (!choice) return;
+  trainingView.selectSavedRun(choice.dataset.roomRun);
+  actions.report(choice);
+  byId("report-open-training").focus({ preventScroll: true });
+});
+byId("training-open-report").addEventListener("click", event => {
+  trainingView.openCurrentReport();
+  actions.report(event.currentTarget);
+  byId("report-open-training").focus({ preventScroll: true });
+});
+byId("report-open-training").addEventListener("click", event => {
+  actions.training(event.currentTarget);
+  byId("training-open-report").focus({ preventScroll: true });
+});
+
 function render(origin) {
   const mode = state?.mode || "play";
   const reviewing = mode !== "play";
   const practice = state?.practice || null;
   const route = mainView === "play" && reviewing ? "review" : mainView;
-  const pages = { play: byId("desk"), training: byId("training-view"), contribute: byId("contribution-view"), report: byId("report-view") };
-  const page = pages[mainView];
+  const inRoom = mainView === "training" || mainView === "contribute";
+  const pageName = inRoom ? "room" : mainView;
+  const pages = { play: byId("desk"), room: byId("training-room"), report: byId("report-view") };
+  const page = pages[pageName];
   const pane = byId(reviewing ? "review" : "coach");
   const revealingPage = page.hidden;
   const reveal = revealingPage ? page : mainView === "play" && pane.hidden ? pane : null;
-  for (const [name, element] of Object.entries(pages)) element.hidden = name !== mainView;
+  for (const [name, element] of Object.entries(pages)) element.hidden = name !== pageName;
+  byId("training-room-control").hidden = trainingMode !== "gomoku";
+  byId("training-view").hidden = trainingMode !== "gomoku";
+  byId("contribution-view").hidden = trainingMode !== "go";
+  for (const button of roomModeButtons) {
+    button.setAttribute("aria-pressed", String(button.dataset.roomMode === trainingMode));
+  }
+  renderRoomTabs();
+  const cloudPhase = state?.cloudTraining?.phase;
+  const cloudLabels = { idle: "待启动", installing: "安装中", starting: "准备中", running: "贡献中", stopping: "正在停止", stopped: "已停止", failed: "未完成", error: "未完成" };
+  updateText(byId("room-go-state"), cloudLabels[cloudPhase] || (cloudPhase ? "待启动" : "等待数据"));
   byId("glass-main-actions").hidden = mainView !== "play";
   byId("glass-analysis-shortcut").hidden = mainView !== "play";
-  if (session) trainingView.show(mainView === "training");
+  const roomTab = inRoom && trainingMode === "gomoku" ? roomSelection.gomoku : null;
+  if (session) {
+    evaluationView.show(mainView === "report" ? "report" : roomTab === "evaluation" ? "room" : null);
+    trainingView.show(inRoom
+      ? ["history", "evaluation"].includes(roomTab) ? roomTab : "room"
+      : mainView === "report" ? "report" : null);
+    trainingRoom.monitor(inRoom && roomSelection[trainingMode] === "compute");
+  }
+  if (inRoom) {
+    trainingRoom.go(state?.cloudTraining);
+    trainingRoom.configured("go", state?.remoteCompute?.contribution);
+    trainingRoom.configured("gomoku", state?.remoteCompute?.training);
+    trainingRoom.render(trainingMode, roomSelection[trainingMode]);
+  }
   const trainHost = state?.remoteCompute?.training;
   updateText(byId("training-compute"), trainHost ? `下次训练：远程 · ${trainHost}` : "下次训练：本机 CPU");
   const playHost = state?.remoteCompute?.play;
@@ -518,6 +682,7 @@ function render(origin) {
     modelDebug: state?.modelDebug, modelDebugBusy: Boolean(state?.busy),
     analysisShortcut: state?.analysisShortcut,
     cloudTraining: state?.cloudTraining, remoteCompute: state?.remoteCompute,
+    trainingRoomPane: roomSelection.go,
     recordLibraryOpen, recordLibraryInstance, recordLibraryTrigger, recordLibrary, recordLibraryFilters,
     recordLibraryError, recordLibraryBusy, branchDeleteTarget, branchDeleteError, pending,
     canPrevious: Boolean(state?.canPrevious),

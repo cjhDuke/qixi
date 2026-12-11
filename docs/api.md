@@ -88,8 +88,21 @@ HTTP 处理线程把动作排进队列。Tk 每 40 ms 在主线程处理队列�
 
 `cloudTraining.boards` 是当前贡献会话内有限数量的局面快照，按最后收到棋步的新旧排序。每条仅含 `id`、`width`、`height`、棋盘颜色数组 `board`、`moveNumber`、`last`（停着为 `null`）、`lastColor`、`blackWinrate`（落子前黑方估计胜率，可能为 `null`）及 `status`（`live`、`uploaded`、`finished` 或 `ended`）。不传输引擎原始 JSON、账号或任务里的文本字段。
 
+贡献进度另含客户端已确认的 `trainingUploads`、`ratingUploads` 和 `trainingRows`（仅累计日志明确给出行数的训练上传）。每局可含 `taskKind` 和已知的 `trainingRows`；`replay` 保留最近 16 个连续的已观察棋步，包含提子还原信息，以及落子前的胜率、目差、根访问数和最多 5 个有效候选。候选为 `[点位或 null（停着）, 策略先验, 访问次数]`，缺少日志时不补造。官方模型更新不进入状态快照。modelName 仅来自官方开局日志。history 是最近 20 条终态会话的本机汇总，不保存账号、棋谱、主机或原始日志。
+
 ### 训练与算力
 
 `GET /api/training` 返回自对弈训练状态（轮次、局数、样本、棋盘、逐轮损失、检查点与计算位置）。`POST /api/training` 接受 `{"action":"start","rounds":1}`（轮数 1–20）或 `{"action":"stop"}`。两者沿用环回服务的会话认证。任务切换页面时继续运行，退出棋习时停止。
 
+可选 `learning` 表示当前轮次的学习细节：`stage`（`prepare`、`selfplay`、`samples`、`update`、`save` 或 `complete`）、`round`、局数、样本数、批次数、价值目标分布（负/和/胜）及近期第 1 局棋步的 `example`。搜索先验含探索噪声，候选访问次数由实际 MCTS 提供；终局前价值目标可为空。旧版 SSH 工作程序未返回 `learning` 时仍显示基础进度。可选 `learner` 提供真实网络结构、学习率、设备、检查点轮次、优化批次损失和实测自对弈吞吐，不包含估算 GPU 利用率。
+
+同一训练任务由实时快照的 `runId` 与报告的 `id` 关联。`GET /api/training-reports` 沿用环回会话鉴权，返回 `{"runs":[...]}`，仅列出最近 30 份通过校验的终态记录。条目含起止时间、状态、计划与完成轮次、局数、样本、损失、耗时、计算位置、相对权重路径及本机结果清单路径；不接受路径参数、也不直接提供文件下载。
+
 `setRemoteCompute` 接受 `play`、`training`、`contribution` 三个 SSH Host 别名字符串，空串表示本机。当前会话的配置在 `remoteCompute` 快照字段中发布；`POST /api/compute-check` 仅在用户点击测试时对 `{"alias":"qixi-gpu"}` 发起 SSH 能力检查。配置本身不包含凭据、不主动连接，也不迁移已经启动的训练任务。对局 AI 正忙时禁止切换其算力，避免已有计算结果混入新配置。
+
+
+### 本机训练评估与算力
+
+- GET /api/host-metrics 在本机会话鉴权后返回 CPU、GPU 百分比及各自采样时间。GPU 来源明确为 Windows 最忙 GPU 引擎或 NVIDIA 最忙设备，缺失为 null。
+- GET /api/training-evaluation?runId=… 查询训练任务的当前或持久结果；POST /api/training-evaluation 只接受 action（start 或 stop）与 runId。评估和五子棋训练不可并行启动；仅接受有效本机训练任务的已完成轮次权重。
+- Web 动作 importTrainingWeight 只接受 runId，返回训练模型标识 trainingWeight 或可读的 trainingWeightError，不接受浏览器传入路径，不改变当前棋局。newGame 的可选布尔字段 followChosen 仅用于显式选择本机自选五子棋模型，确认新局时才清除五子棋的调试覆盖。

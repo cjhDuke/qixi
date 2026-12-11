@@ -3,8 +3,9 @@ import threading
 import tkinter as tk
 from copy import deepcopy
 
-from desk import (Desk, GAMES, MODEL_ANALYSIS_DEFAULTS, MODEL_DEBUG_DEFAULTS,
+from desk import (Desk, FOLLOW_OPPONENT, GAMES, MODEL_ANALYSIS_DEFAULTS, MODEL_DEBUG_DEFAULTS,
                   MODEL_WEIGHT_DEFAULTS, PASS, RESUME, label, replay)
+from engines import GOMOKU_CUSTOM_PREFIX
 from game_library import is_record_id, is_record_revision
 
 
@@ -134,26 +135,73 @@ class WebDesk(Desk):
             raise ValueError(f"{field} 索引无效")
         return value
 
+    def _import_training_weight(self, run_id):
+        from training_evaluation import trained_checkpoint
+
+        def failure(message):
+            return {"trainingWeight": None, "trainingWeightError": message}
+
+        if self.training is None:
+            return failure("训练报告未就绪，请重新打开棋习。")
+        if self.active:
+            return failure("请等当前对局或分析结束后再导入。")
+        if self.engines.remote is not None:
+            return failure("请先在「远程算力」中将对局改为本机，再导入本机训练权重。")
+        try:
+            _, checkpoint = trained_checkpoint(self.training, run_id)
+        except ValueError as error:
+            return failure(str(error))
+        except OSError:
+            return failure("找不到该训练结果的本机权重文件。")
+        try:
+            opponent = self.engines.import_weight("gomoku", checkpoint)
+        except Exception:
+            # Torch and the filesystem can attach internal paths to errors. Do
+            # not publish those paths (or any untrusted content) to the UI.
+            return failure("训练权重无法加载或复制，请检查文件是否完好、输出目录能否写入。")
+        return {"trainingWeight": opponent}
+
     def dispatch(self, action, args):
         if threading.get_ident() != self.main_thread:
             raise RuntimeError("dispatch 必须在 Tk 主线程调用")
         if type(action) is not str:
             raise ValueError("action 必须是字符串")
         if action == "newGame":
-            self._args(args, ("game", "side", "opponent"))
+            self._args(args, ("game", "side", "opponent"), ("followChosen",))
             game, side, opponent = args["game"], args["side"], args["opponent"]
+            follow = args.get("followChosen", False)
             if (type(game) is not str or game not in _GAME_NAMES
                     or type(side) is not str or side not in ("执黑", "执白")
-                    or type(opponent) is not str):
+                    or type(opponent) is not str or type(follow) is not bool):
                 raise ValueError("棋种或执子字段无效")
             canonical = GAMES[_GAME_NAMES[game]][0]
             available = self.opponent_choices(canonical)
             if opponent not in available:
                 raise ValueError("陪练对手无效或模型不可用")
+            if follow and (canonical != "gomoku" or not opponent.startswith(GOMOKU_CUSTOM_PREFIX)
+                           or self.engines.remote is not None):
+                raise ValueError("所选训练权重只能用于本机五子棋新对局")
+            old_game, old_side, old_opponent = self.game_var.get(), self.side.get(), self.opponent.get()
+            old_record, old_weights = self.record, self.model_debug_weights
             self.game_var.set(_GAME_NAMES[game])
             self.side.set(side)
             self.opponent.set(opponent)
-            self.new_game()
+            if follow:
+                # Change the override without touching the previous position or
+                # launching an AI action on it. new_game saves the prior record.
+                self.model_debug_weights = {**old_weights, "gomoku": FOLLOW_OPPONENT}
+            try:
+                self.new_game()
+            except Exception:
+                if self.record is old_record:
+                    self.model_debug_weights = old_weights
+                    self.game_var.set(old_game)
+                    self.side.set(old_side)
+                    self.opponent.set(old_opponent)
+                raise
+        elif action == "importTrainingWeight":
+            self._args(args, ("runId",))
+            return self._import_training_weight(args["runId"])
         elif action == "setModelDebug":
             self._args(args, ("settings",), ("weights", "analysis"))
             if "weights" in args and args["weights"] is None:
