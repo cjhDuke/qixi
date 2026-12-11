@@ -10,6 +10,14 @@
 
 五子棋 9 路和 15 路界面使用同一套后端和规则模块。棋谱记录实际尺寸，旧五子棋棋谱缺少尺寸时按 9 路处理。围棋 AI 使用 KataGo 的 analysis JSON 协议。`app/engines.py` 向子进程的 stdin 写入 JSON 行，从 stdout 读取响应。五子棋 AI 从本地 checkpoint 加载权重，本地双人无需 AI 模型。
 
+## 训练、贡献和远程算力
+
+`app/training.py` 运行五子棋自对弈训练，`app/ui/training.js` 轮询局面和训练指标。`app/cloud_training.py` 启动官方 KataGo `contribute`，`app/contribution_boards.py` 从官方逐手输出构造贡献棋盘。训练与贡献拥有独立任务状态，切换页面不会停止任务；退出应用时会停止。
+
+`app/remote_compute.py` 保留系统 OpenSSH 别名模式，`app/ssh_password.py` 提供 SSH 命令和密码直连、主机指纹校验、SFTP 部署及本机 SSH 桥进程。直连先把所需代码部署到远端独立版本目录，对局权重按需同步，再由 `tools/remote_worker.py` 运行对局、训练或贡献。SSH 密码只留在内存和本机进程管道中，不进入命令行、配置文件或状态快照。认证及部署在 HTTP 后台线程进行，Tk 主线程只应用已准备好的会话。
+
+`app/remote_install.py` 在用户选择后后台安装缺失组件，并返回可轮询的进度；Python 包由本机校验后上传，KataGo 优先由服务器从固定来源下载并校验，失败时回退本机下载上传。五子棋依赖在远端隔离环境中安装。安装完成后重新检查，系统级驱动和 SSH 服务仍由服务器提供。
+
 ## 数据与打包
 
 - 用户棋谱 JSON 存放于 `app/games/`。读入时验证棋种规则、落子回放、分支起点和死子坐标。复盘分支与原对局数据分开维护。

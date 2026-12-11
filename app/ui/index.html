@@ -35,16 +35,62 @@
 <dialog id="compute-dialog" class="compute-dialog" aria-labelledby="compute-title">
   <form id="compute-form">
     <h2 id="compute-title">远程算力</h2>
-    <p>填写已配置的 SSH Host 别名；留空用本机。只影响之后启动的任务，本次打开棋习期间有效。</p>
-    <label>对局与分析 <input name="play" maxlength="64" autocomplete="off" placeholder="本机"></label>
-    <label>自对弈训练 <input name="training" maxlength="64" autocomplete="off" placeholder="本机"></label>
-    <label>远程贡献 <input name="contribution" maxlength="64" autocomplete="off" placeholder="本机"></label>
+    <p>粘贴服务器提供的 SSH 命令并输入登录密码。连接后会自动准备棋习组件。</p>
+    <label>SSH 命令 <input name="command" maxlength="512" autocomplete="off" placeholder="ssh -p 22 user@example.com"></label>
+    <label>SSH 密码 <input name="password" type="password" maxlength="512" autocomplete="off"></label>
+    <p class="compute-hint">首次连接只上传少量组件；对局模型在需要时同步。密码仅保存在本次运行的内存中。</p>
+    <div id="compute-fingerprint" class="compute-fingerprint" hidden>
+      <strong>首次连接，请核对服务器指纹</strong>
+      <code id="compute-fingerprint-value"></code>
+      <span>请与服务器提供方显示的 SHA-256 指纹比较，确认一致后再继续。</span>
+    </div>
+    <fieldset class="compute-roles"><legend>使用这台主机运行</legend>
+      <label><input type="checkbox" name="role-play" checked> 对局与分析</label>
+      <label><input type="checkbox" name="role-training" checked> 自对弈训练</label>
+      <label><input type="checkbox" name="role-contribution" checked> 官方贡献</label>
+    </fieldset>
+    <p class="compute-hint">未勾选的任务保留原有设置；已经运行的任务不会迁移。</p>
+    <div class="compute-actions compute-direct-actions">
+      <button class="glass-control" id="compute-connect" type="button">连接并检查</button>
+      <button class="glass-control" id="compute-apply-direct" type="button" disabled>使用这台主机</button>
+    </div>
     <p id="compute-check-result" role="status" hidden></p>
+    <div id="compute-setup" class="compute-setup" hidden>
+      <strong>远程环境检查</strong>
+      <p class="compute-hint">选择需要的项目再下载。安装到服务器用户目录，不修改系统环境。</p>
+      <div id="compute-setup-python" class="compute-setup-row" hidden>
+        <span>Python 3.12</span><button id="compute-install-python" class="glass-control" type="button">下载并安装</button>
+      </div>
+      <div id="compute-setup-analysis" class="compute-setup-row" hidden>
+        <span>围棋分析引擎（OpenCL）</span><button id="compute-install-analysis" class="glass-control" type="button">下载并安装</button>
+      </div>
+      <div id="compute-setup-model" class="compute-setup-row" hidden>
+        <span>默认围棋模型</span><button id="compute-install-model" class="glass-control" type="button">准备并上传</button>
+      </div>
+      <div id="compute-setup-contribution" class="compute-setup-item" hidden>
+        <label>官方贡献引擎 <select name="katago-backend"><option value="opencl">OpenCL（通用）</option><option value="cuda">CUDA 12.1 / cuDNN 9.8</option><option value="rocm">ROCm 7.2.4</option></select></label>
+        <button id="compute-install-contribution" class="glass-control" type="button">下载并安装</button>
+      </div>
+      <div id="compute-setup-gomoku" class="compute-setup-item" hidden>
+        <label>五子棋训练环境 <select name="torch-backend"><option value="cpu">CPU</option><option value="cuda">NVIDIA CUDA 12.4</option><option value="rocm">AMD ROCm 6.2</option></select></label>
+        <button id="compute-install-gomoku" class="glass-control" type="button">下载并安装</button>
+        <span class="compute-hint">包含独立 Python、NumPy 和 PyTorch；GPU 版需服务器驱动兼容，可能需要数 GB 空间。</span>
+      </div>
+      <p id="compute-setup-note" class="compute-hint" hidden></p>
+      <p id="compute-install-status" role="status" hidden></p>
+      <button id="compute-recheck" class="glass-control" type="button">重新检查</button>
+    </div>
     <p id="compute-error" role="alert" hidden></p>
+    <details class="compute-advanced"><summary>使用已配置的 SSH 别名</summary>
+      <p>分别填写本机 SSH 配置中的别名；留空使用本机。应用后会替换全部任务设置。</p>
+      <label>对局与分析 <input name="play" maxlength="128" autocomplete="off" placeholder="本机"></label>
+      <label>自对弈训练 <input name="training" maxlength="128" autocomplete="off" placeholder="本机"></label>
+      <label>远程贡献 <input name="contribution" maxlength="128" autocomplete="off" placeholder="本机"></label>
+      <div class="compute-actions"><button class="glass-control" id="compute-check" type="button">测试别名</button><button class="glass-control" type="submit">应用别名</button></div>
+    </details>
     <div class="compute-actions">
-      <button class="glass-control" id="compute-check" type="button">测试连接</button>
-      <button class="glass-control" id="compute-cancel" type="button">取消</button>
-      <button class="glass-control" type="submit">应用</button>
+      <button class="glass-control" id="compute-local" type="button">全部使用本机</button>
+      <button class="glass-control" id="compute-cancel" type="button">关闭</button>
     </div>
   </form>
 </dialog>

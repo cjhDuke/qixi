@@ -16,8 +16,9 @@ _GAME_NAMES = {"go19": "围棋", "go9": "围棋（9路）",
 
 
 class WebDesk(Desk):
-    def __init__(self, root, on_change=lambda: None, *, training=None):
+    def __init__(self, root, on_change=lambda: None, *, training=None, remote_sessions=None):
         self.training = training
+        self.remote_sessions = remote_sessions
         self.remote_compute = dict.fromkeys(("play", "training", "contribution"), None)
         self.on_change = on_change
         self.main_thread = threading.get_ident()
@@ -265,6 +266,28 @@ class WebDesk(Desk):
             if self.training is not None:
                 self.training.set_remote(targets["training"])
             self.remote_compute = targets
+        elif action == "setRemotePasswordCompute":
+            self._args(args, ("sessionId", "roles"))
+            roles = args["roles"]
+            if (not isinstance(roles, dict) or set(roles) != {"play", "training", "contribution"}
+                    or any(type(value) is not bool for value in roles.values()) or not any(roles.values())):
+                raise ValueError("请选择至少一个需要远程算力的任务。")
+            if self.remote_sessions is None:
+                raise ValueError("远程连接不可用，请重新连接。")
+            target = self.remote_sessions.get(args["sessionId"])
+            if roles["play"] and self.active:
+                raise ValueError("请等本次 AI 任务结束，再切换对局算力。")
+            targets = dict(self.remote_compute)
+            for role, enabled in roles.items():
+                if enabled:
+                    targets[role] = target
+            if roles["play"]:
+                self.engines.set_remote(target)
+                self.refresh_recent_records(clear_error=False)
+            if self.training is not None:
+                self.training.set_remote(targets["training"])
+            self.remote_compute = targets
+            self.remote_sessions.discard(args["sessionId"])
         elif action == "installCloudEngine":
             self._args(args)
             self.cloud_training.install()
@@ -616,6 +639,8 @@ class WebDesk(Desk):
             "collectedLessonPlies": self.collected_lesson_plies(),
             "mistakeNotice": getattr(self, "last_mistake_notice", ""),
             "puzzleSummary": self.puzzle_summary(),
+            "remoteComputeType": {role: getattr(target, "kind", "alias") if target else "local"
+                                  for role, target in self.remote_compute.items()},
         }
 
     web_snapshot = snapshot

@@ -24,6 +24,7 @@ class CloudTrainingTests(unittest.TestCase):
         self.assertIn('openclDeviceToUse = 2\n', value)
         self.assertNotIn('cudaDeviceToUse', value)
         self.assertIn('cudaDeviceToUse = 1', cloud._config('user', 'pass', 4, 'cuda', 1).decode())
+        self.assertIn('rocmDeviceToUse = 1', cloud._config('user', 'pass', 4, 'rocm', 1).decode())
         self.assertIn('trtDeviceToUse = 0', cloud._config('user', 'pass', 4, 'tensorrt', 0).decode())
         self.assertNotIn('DeviceToUse', cloud._config('user', 'pass', 4).decode())
 

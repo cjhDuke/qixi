@@ -1,38 +1,72 @@
-# 棋习远程算力（自有或租用的 Linux GPU 主机）
+# 棋习远程算力
 
-三种任务可独立选择本机或 SSH 主机。对局和自对弈默认在本机离线运行；官方贡献无论使用哪台机器都要联网。选择远程以后，工作站没有配置好会报错，不会悄悄改用本机。界面仍在 Windows，棋谱保存在 Windows，本项目不提供算力套餐或自动租用服务。
+棋习窗口和棋谱仍在 Windows 本机；对局与分析、五子棋自对弈训练、KataGo 官方贡献可分别使用可信的 Linux 主机。切换只影响之后启动的任务，不会迁移正在运行的任务。
 
-| 任务 | GPU 主机运行什么 | 传输的数据 |
-| --- | --- | --- |
-| 围棋对局、分析 | KataGo analysis，使用默认权重或已同步的自选权重 | 当前局面的走法、搜索参数及分析结果；自选权重按文件名和 SHA-256 匹配 |
-| 五子棋对局、分析 | PyTorch 推理和搜索；9 路和 15 路均支持 | 局面及相同 SHA-256 的权重标识，权重文件需提前同步 |
-| 五子棋自训练 | 同一个自我对弈训练程序；CUDA 可用时使用 CUDA | 轮数、过程棋盘、样本和损失；产物保留在主机 app/runs/local-training，不会自动启用 |
-| KataGo 远程贡献 | 远端原版 KataGo contribute | 用户本次输入的官方账号和密码经 SSH 发给已信任主机，运行日志和棋盘回传；官方上传由远端客户端完成 |
+远程算力入口位于 Edge 桌面界面；Edge 不可用时的 Tk 备用界面尚无远程算力设置。
 
-## 安装一次
+## 直接用 SSH 命令和密码连接
 
-1. 在租用平台控制台或远程管理员处核对 Linux 主机 SSH 指纹，再通过正常 OpenSSH 流程信任它。Windows 用户目录 .ssh/config 中配置别名，例如（用自己的配置替换）：
+1. 在棋习顶栏点击「远程算力」，粘贴服务商提供的命令，例如 `ssh -p 2222 user@example.com`，并填写 SSH 登录密码。支持 `ssh user@example.com -p 2222` 或 `ssh -l user -p 2222 example.com`；命令中其他 SSH 选项和远程命令不能直接粘贴。已有 SSH 别名、公钥或跳板机的用户仍可展开「使用已配置的 SSH 别名」。
+2. 点击「连接并检查」。首次连接先显示服务器 SHA-256 主机指纹，必须与服务商控制台或服务器管理员提供的指纹核对，确认一致后点击「已核对指纹，继续连接」。棋习在发送密码前核对指纹，之后在当前工作树记录该主机指纹；指纹变化会拒绝连接。
+3. 棋习通过 SFTP 自动将工作代码和模型清单上传到远端 `~/.qixi/workers/` 下的版本目录，连接时显示阶段和传送进度。本机默认围棋模型约 83 MiB，只在实际使用围棋分析时自动同步；如果本机模型缺失，可提前点击准备并上传。五子棋和自选模型在实际使用时同步。仅做官方贡献不需要上传这些对局模型。已有目录或用户文件不会被覆盖；棋谱及本机日志不会上传。关闭连接窗口会取消正在进行的连接。
+4. 连接后查看围棋、五子棋、自对弈训练、官方贡献的逐项检查结果。缺失的组件旁有单独的「下载并安装」按钮；只在用户点击后安装，并显示下载、传送和安装进度。安装完成自动重新检查，也可手动点击「重新检查」。
+   重新检查和安装会按当前棋习程序重新准备 worker 目录；旧版本目录保留不动，已完成的训练产物和模型仍可从原目录读取。
+5. 勾选需要使用这台机器的任务，点击「使用这台主机」。未勾选的任务保留原设置；「全部使用本机」切回本机。检查结果为基础环境检查，不能代替真实训练或上传验证。
 
-       Host qixi-gpu
-           HostName gpu.example.net
-           Port 22
-           User qixi
-           IdentityFile ~/.ssh/id_ed25519
+SSH 密码只保存在本次棋习进程内存中，通过加密 SSH 连接验证，不写入配置文件、进程命令行或状态快照。关闭棋习后需要重新输入。选择「官方贡献」时，KataGo 账号和密码也经 SSH 发送给该可信主机，并由远端 KataGo 连接官网；远程主机管理员可能访问运行中的进程数据。
 
-   用已经配置的公钥（或本机 SSH Agent）登录。连接本身不向远端转发 SSH Agent、X11 或端口。棋习不会自动接受新指纹，也不接受 SSH 密码。不需要把任何密钥复制到服务器。
+## 远程机器需要准备什么
 
-2. 在远端普通用户的 ~/qixi 放置与 Windows 同一版本的 app/ 和 tools/remote_worker.py。仅同步代码、配置和公开权重，不要同步棋谱、凭据或本机日志。不要以 root 运行，不需要开放除 SSH 外的入站端口。Python 需 3.12 或更新，训练与五子棋推理安装符合 GPU 驱动的 PyTorch 和 NumPy。建议使用 ~/qixi/.venv；worker 自动使用其中的 Python，否则使用远端 python3。PyTorch 是纯 CPU 版或没检测到 CUDA 时，远程五子棋仍运行在远端 CPU。
+- 可访问的 Linux 主机、开启的 SSH/SFTP 服务、可用账号与密码、主机地址及端口，以及用户主目录的写入空间。主机应允许该账号通过密码认证；若只允许公钥，请继续使用原有 SSH 别名方式。SSH 端口需要从 Windows 端可达；连接服务无法在连接之前由棋习安装。
+- 连接检查会依次使用棋习已安装的环境、`PATH` 中的 `python3`，以及 `~/qixi/.venv`、`~/miniconda3`、`~/anaconda3`、`~/miniforge3`、`/opt/conda` 等常见位置。每个候选都会实际运行并确认版本为 3.10 或更新，因此非交互 SSH 的 `PATH` 没包含 Conda 时也能直接使用现有 Python，不需要重复下载。真实缺失时才点击下载独立的 Python 3.12；自动安装支持 **Linux x86_64、glibc**，远端需要 `tar`，安装在 `~/.qixi/managed/`，不使用 sudo。其他架构或缺少 `tar` 时需要先准备相应运行环境。
+- 五子棋分析与训练需要 PyTorch 和 NumPy。点击安装后会准备独立 Python 环境，并在服务器上安装 NumPy 1.26.4 与所选的 PyTorch 2.5.0 CPU、CUDA 12.4 或 ROCm 6.2 构建；服务器需要可访问相关下载源并预留数 GB 空间。五子棋目前通过 `torch.cuda` 接口使用 NVIDIA CUDA 或兼容的 AMD ROCm；未检测到 GPU 时使用远端 CPU，Intel XPU 尚未接入。
+- 围棋对局与分析需要 KataGo **v1.16.3** 及默认围棋权重。连接检查缺失时，可分别点击安装 OpenCL 引擎和准备模型；模型优先使用本机已校验的文件，否则从官方源下载。也可以自行将引擎放在 `~/qixi/bin/katago-analysis` 或 `PATH`。版本需与当前棋谱模型标识一致。
+- 官方贡献需要支持 `contribute` 的官方 KataGo **v1.18.0 或更新版本**，放在 `~/qixi/bin/katago-contribute` 并赋予执行权限，或让符合要求的 `katago` 位于远端 `PATH`。选择与显卡和驱动匹配的 OpenCL、CUDA 或 ROCm 等版本，保留官方包运行所需的依赖；界面中的「显卡选择」可填写对应引擎类型和编号。不要使用不支持贡献的 `+bs50` 构建。主机还需要能访问 `katagotraining.org` 下载模型、获取任务并上传结果。
+- `katago-contribute` 可以是 AppImage。容器或云主机没有 FUSE 时，棋习会先尝试直接运行；发现 AppImage 挂载失败后，自动执行 `--appimage-extract` 解包到 `~/.qixi/managed/appimage-<摘要>/`，再运行解包目录中的入口，不需要安装 FUSE 或使用 sudo。解包只做一次，源文件未变化时复用缓存；首次检查会多花一点时间。
+- 官方贡献的临时配置通过 Linux memfd 交给 KataGo，不在磁盘留下账号密码。检查会实际创建并关闭一个 memfd；Python 未提供 `os.memfd_create` 时会调用系统 libc，因此只缺少 Python 封装不算不支持。
+- 官方贡献引擎可按需下载 OpenCL、CUDA 12.1/cuDNN 9.8 或 ROCm 7.2.4 版本。选择与设备匹配的后端；系统显卡驱动、OpenCL/CUDA/ROCm 运行库及 SSH/SFTP 服务不会自动安装。AppImage 不需要 FUSE，棋习会自动解包运行。如显示引擎已安装但无法运行，需先解决界面提示的系统依赖，再点击「重新检查」。只使用五子棋时不需要 KataGo；只参加官方贡献时不需要 PyTorch。
 
-3. 围棋使用与本机版本一致（当前 v1.16.3）并支持该主机的 GPU KataGo，放在 ~/qixi/bin/katago-analysis，或使用 PATH 上的 katago。同步 Windows 的 app/models/katago/ 下默认 .bin.gz 权重及 app/go_analysis.cfg，分析配置按需调主机的搜索线程/设备。五子棋同步 app/models/gomoku-checkpoints/ 和需要用的 app/models/gomoku/ 权重；按原文件名和 SHA-256 匹配。实验档的本地临时模型不由远程适配器接管。
+Python 包由本机下载并校验后经 SFTP 上传。KataGo 引擎优先由服务器直接从官方源下载并校验；如果服务器无法下载，则由本机下载后上传。提供的镜像也会经过相同的 SHA-256 校验。五子棋依赖由服务器从 PyTorch 官方源和 Python 包源下载，NumPy 官方源失败时尝试清华镜像。关闭安装弹窗不会取消已开始的任务；关闭棋习可能中断安装，未完成目录会保留，不会覆盖已有用户文件。
 
-   使用自选权重时，还需将本机 `app/models/katago/custom/` 或 `app/models/gomoku-custom/` 中相应文件同步到远端相同目录，保持文件名及内容一致；棋习不会自动上传权重。导入围棋权重时先在本机校验，需要本机 KataGo 可用。更新 Windows 端后，也应同步更新远端的 `app/` 和 `tools/remote_worker.py`，以支持自选权重及完整搜索设置。
+例如，远端是 Ubuntu、已有 Python 3.12、NVIDIA 驱动兼容 CUDA 12.4，且需要五子棋 GPU 训练时，可在远程控制台执行：
 
-4. 官方贡献客户端放在 ~/qixi/bin/katago-contribute，或使用 PATH 上支持 contribute 且支持 logGamesAsJson 的官方 KataGo。选与主机实际安装一致的后端（AMD/Intel 一般为 OpenCL；NVIDIA 可使用受支持的 CUDA/TensorRT 版本）。服务器从官方站拿任务、下载网络、生成并上传数据，产生的缓存位于远端 ~/qixi/contribution-data；不要在两台机器间共享这个运行目录。凭据经 SSH 加密后在远端通过 Linux 匿名文件描述符交给 KataGo，不写普通配置文件、不放命令行。远端主机管理员仍能在运行期间访问该主机上的进程数据，请只在你信任的机器上运行。
+```bash
+mkdir -p ~/qixi
+python3.12 -m venv ~/qixi/.venv
+~/qixi/.venv/bin/python -m pip install numpy==1.26.4
+~/qixi/.venv/bin/python -m pip install torch==2.5.0 --index-url https://download.pytorch.org/whl/cu124
+~/qixi/.venv/bin/python -c "import torch; print('CUDA 可用:', torch.cuda.is_available())"
+```
 
-5. Windows PowerShell 中先检查连通性和依赖，然后在棋习顶栏「远程算力」里填 SSH 别名 qixi-gpu。也可在弹窗里用「测试连接」。留空继续用本机：
+CUDA 12.4 只是示例：其他驱动或显卡请按 [PyTorch 官方安装说明](https://pytorch.org/get-started/locally/)选择相应构建。KataGo 从[官方发布页](https://github.com/lightvector/KataGo/releases/)下载与 Linux、显卡和驱动匹配的版本；围棋分析所需 v1.16.3 与贡献所需新版本可以同时放在上述两个不同文件名下。
 
-       ssh -o BatchMode=yes -o StrictHostKeyChecking=yes qixi-gpu python3 -u ~/qixi/tools/remote_worker.py check
+截至本说明更新时，官方 v1.18.2 主要面向 NVIDIA CUDA，其他后端可查看 [v1.18.1 发布说明](https://github.com/lightvector/KataGo/releases/tag/v1.18.1)。该版 ONNX 后端尚不支持官方贡献；Intel 显卡可尝试 OpenCL，是否可用取决于设备和驱动。
 
-   返回协议版本 1 以及 analysis、contribution、gomoku、training、cuda 的布尔值。true 表示所需的基础文件/依赖可见，并不替代实际启动验证；cuda:false 不代表 KataGo OpenCL 不可用。
+下载并解压合适的官方 Linux 包后，进入含 `katago` 可执行文件的目录，可以用符号链接让棋习找到它，同时保留解压目录中的配套文件：
 
-SSH 断开不会把任务迁移回本机，也不支持断线后接管该次训练。停止操作发给对应 SSH 会话；关闭或失联后，worker 退出并停止对应任务。已保存的远端训练 checkpoint 与官方已上传棋局不会因此删除。
+```bash
+mkdir -p ~/qixi/bin
+chmod +x ./katago
+ln -s "$(pwd)/katago" ~/qixi/bin/katago-contribute
+~/qixi/bin/katago-contribute version
+```
+
+如果目标链接已存在，先确认它指向的文件，不要直接覆盖；围棋分析引擎也可用相同方式链接到 `~/qixi/bin/katago-analysis`。版本检查通过不代表显卡驱动及官网连接已通过实测。
+
+如需从服务器控制台核对各 SSH 主机密钥的 SHA-256 指纹：
+
+```bash
+for key in /etc/ssh/ssh_host_*_key.pub; do [ -f "$key" ] && ssh-keygen -lf "$key" -E sha256; done
+```
+
+对比棋习显示的指纹与其中一项，不一致时不要继续，并联系服务器提供方。
+
+如果服务商确认更换了服务器密钥，先退出棋习，将当前工作树 `app/models/remote-ssh/known-hosts.jsonl` 备份到其他位置，再重新连接并核对新指纹。该文件包含这份棋习目录里已信任的全部主机指纹；重新连接其他主机时也需要再次核对。
+
+## 原有 SSH 别名方式
+
+已配置 `~/.ssh/config`、公钥、SSH Agent 或 ProxyJump 的用户仍可在「使用已配置的 SSH 别名」中分别填写三项。这个模式沿用系统 OpenSSH、严格检查已信任的主机指纹，并要求远端 `~/qixi/app/` 与 `~/qixi/tools/remote_worker.py` 已准备好；不会自动上传代码或询问密码。别名配置仅在本次棋习运行期间生效。
+
+## 数据和退出
+
+密码直连模式的远端程序和训练产物保留在 `~/.qixi/workers/<版本目录>/`。五子棋训练 checkpoint 位于该版本目录下的 `app/runs/local-training/`，不会自动激活。官方贡献的数据由远端 KataGo 上传，运行数据在该版本目录下的 `contribution-data/`。SSH 断开不会切换回本机或接管未完成任务；关闭棋习会停止相应会话，不删除已保存的 checkpoint 或已上传棋局。

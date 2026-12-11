@@ -1,0 +1,544 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const test = require("node:test");
+const vm = require("node:vm");
+
+class Element {
+  constructor(name) {
+    this.name = name;
+    this.value = "";
+    this.checked = false;
+    this.hidden = false;
+    this.disabled = false;
+    this.textContent = "";
+    this.listeners = {};
+  }
+  addEventListener(type, handler) { this.listeners[type] = handler; }
+  async fire(type, extra = {}) {
+    return this.listeners[type]?.({ currentTarget: this, target: this, preventDefault() {}, ...extra });
+  }
+  click() { this.lastClick = this.fire("click"); }
+}
+
+function fixture(api) {
+  const names = ["compute-dialog", "compute-form", "compute-open", "compute-cancel", "compute-check",
+    "compute-connect", "compute-apply-direct", "compute-local", "compute-check-result", "compute-error",
+    "compute-fingerprint", "compute-fingerprint-value", "compute-setup", "compute-setup-python",
+    "compute-setup-analysis", "compute-setup-model", "compute-setup-contribution", "compute-setup-gomoku", "compute-setup-note",
+    "compute-install-python", "compute-install-analysis", "compute-install-model", "compute-install-contribution", "compute-install-gomoku",
+    "compute-install-status", "compute-recheck", "submit"];
+  const nodes = Object.fromEntries(names.map(name => [name, new Element(name)]));
+  const fields = Object.fromEntries(["command", "password", "play", "training", "contribution",
+    "role-play", "role-training", "role-contribution", "katago-backend", "torch-backend"].map(name => [name, new Element(name)]));
+  fields["katago-backend"].value = "opencl";
+  fields["torch-backend"].value = "cpu";
+  for (const name of ["role-play", "role-training", "role-contribution"]) fields[name].checked = true;
+  nodes["compute-form"].elements = { namedItem: name => fields[name] };
+  nodes["compute-form"].querySelector = () => nodes.submit;
+  nodes["compute-dialog"].showModal = function () { this.open = true; };
+  nodes["compute-dialog"].close = function () { this.open = false; this.listeners.close?.(); };
+  let applied;
+  let nextTimer = 0;
+  let nextUuid = 0;
+  const timers = new Map();
+  const state = { remoteCompute: { play: "", training: "", contribution: "" }, remoteComputeType: {}, busy: false };
+  const source = fs.readFileSync(path.join(__dirname, "../app/ui/desk.js"), "utf8");
+  const begin = source.indexOf('const computeDialog = byId("compute-dialog")');
+  const end = source.indexOf("\nconst actions =", begin);
+  assert.ok(begin >= 0 && end > begin);
+  const context = vm.createContext({
+    byId: id => nodes[id], state, pending: false, session: "test-session", requestVersion: 0,
+    updateText: (node, value) => { node.textContent = String(value); }, api,
+    applyState: value => { applied = value; }, render() {}, setTimeout: fn => fn(),
+    setInterval: fn => { const id = ++nextTimer; timers.set(id, fn); return id; },
+    clearInterval: id => timers.delete(id),
+    crypto: { randomUUID: () => (++nextUuid).toString(16).padStart(32, "0") },
+  });
+  vm.runInContext(source.slice(begin, end), context);
+  return { nodes, fields, state, context, getApplied: () => applied,
+    tickProgress: () => [...timers.values()].at(-1)?.() };
+}
+
+function deferred() {
+  let resolve;
+  const promise = new Promise(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+function connected(sessionId, host) {
+  return { sessionId, host, capabilities: { python: "3.12", analysis: true, gomoku: true,
+    training: true, contribution: true, cuda: true,
+    requirements: { python: true, analysisEngine: true, goModel: true,
+      contributionEngine: true, torch: true, memfd: true } } };
+}
+
+test("连接时显示后台进度，关闭窗口会取消该连接", async () => {
+  let resolve;
+  const pending = new Promise(done => { resolve = done; });
+  const requests = [];
+  const f = fixture(async (endpoint, body) => {
+    requests.push({ endpoint, body: JSON.parse(JSON.stringify(body)) });
+    if (endpoint === "/api/compute-connect") return pending;
+    if (endpoint === "/api/compute-connect-progress") return { message: "正在发送远程组件：50%" };
+    if (endpoint === "/api/compute-connect-cancel") return { ok: true };
+    throw new Error("unexpected endpoint");
+  });
+  f.context.openCompute();
+  f.fields.command.value = "ssh u@host";
+  f.fields.password.value = "test-password";
+  const running = f.nodes["compute-connect"].fire("click");
+  await f.tickProgress();
+  assert.match(f.nodes["compute-check-result"].textContent, /50%/);
+  f.nodes["compute-dialog"].close();
+  resolve({ sessionId: "late", host: "u@host:22", capabilities: {} });
+  await running;
+  const connect = requests.find(item => item.endpoint === "/api/compute-connect");
+  const cancel = requests.find(item => item.endpoint === "/api/compute-connect-cancel");
+  assert.equal(cancel.body.progressId, connect.body.progressId);
+  assert.equal(f.fields.password.value, "");
+});
+
+test("连接中修改命令可重新连接，旧响应不能解锁或覆盖新连接", async () => {
+  const first = deferred(), second = deferred(), requests = [];
+  let count = 0;
+  const f = fixture(async (endpoint, body) => {
+    requests.push({ endpoint, body: JSON.parse(JSON.stringify(body)) });
+    if (endpoint === "/api/compute-connect") return ++count === 1 ? first.promise : second.promise;
+    if (endpoint === "/api/compute-connect-cancel") return { ok: true };
+    if (endpoint === "/api/compute-connect-progress") return { message: "第二次连接中" };
+    throw new Error("unexpected endpoint");
+  });
+  f.context.openCompute();
+  f.fields.command.value = "ssh u@first";
+  f.fields.password.value = "test-password";
+  const old = f.nodes["compute-connect"].fire("click");
+  assert.equal(f.nodes["compute-connect"].disabled, true);
+  f.fields.command.value = "ssh u@second";
+  await f.nodes["compute-form"].fire("input", { target: f.fields.command });
+  assert.equal(f.nodes["compute-connect"].disabled, false);
+  const current = f.nodes["compute-connect"].fire("click");
+  first.resolve(connected("old", "u@first:22"));
+  await old;
+  assert.equal(f.nodes["compute-connect"].disabled, true);
+  assert.equal(f.nodes["compute-check"].disabled, true);
+  assert.equal(f.nodes["compute-apply-direct"].disabled, true);
+  await f.tickProgress();
+  assert.equal(f.nodes["compute-check-result"].textContent, "第二次连接中");
+  second.resolve(connected("new", "u@second:22"));
+  await current;
+  assert.equal(f.nodes["compute-connect"].disabled, false);
+  assert.equal(f.nodes["compute-check"].disabled, false);
+  assert.match(f.nodes["compute-check-result"].textContent, /u@second:22/);
+  const connect = requests.filter(item => item.endpoint === "/api/compute-connect");
+  const cancel = requests.find(item => item.endpoint === "/api/compute-connect-cancel");
+  assert.equal(cancel.body.progressId, connect[0].body.progressId);
+  assert.notEqual(connect[0].body.progressId, connect[1].body.progressId);
+});
+
+test("连接中编辑别名不会使当前连接失效或提前解锁按钮", async () => {
+  const pending = deferred();
+  const f = fixture(async endpoint => {
+    if (endpoint === "/api/compute-connect") return pending.promise;
+    throw new Error("unexpected endpoint");
+  });
+  f.context.openCompute();
+  f.fields.command.value = "ssh u@host";
+  f.fields.password.value = "test-password";
+  const running = f.nodes["compute-connect"].fire("click");
+  f.fields.play.value = "separate-alias";
+  await f.nodes["compute-form"].fire("input", { target: f.fields.play });
+  assert.equal(f.nodes["compute-connect"].disabled, true);
+  assert.equal(f.nodes["compute-check"].disabled, true);
+  pending.resolve(connected("prepared", "u@host:22"));
+  await running;
+  assert.equal(f.nodes["compute-connect"].disabled, false);
+  assert.match(f.nodes["compute-check-result"].textContent, /u@host:22/);
+});
+
+test("修改别名可重试，旧别名检查响应不能解锁新检查", async () => {
+  const first = deferred(), second = deferred();
+  let count = 0;
+  const f = fixture(async endpoint => {
+    if (endpoint === "/api/compute-check") return ++count === 1 ? first.promise : second.promise;
+    throw new Error("unexpected endpoint");
+  });
+  f.context.openCompute();
+  f.fields.play.value = "first";
+  const old = f.nodes["compute-check"].fire("click");
+  f.fields.play.value = "second";
+  await f.nodes["compute-form"].fire("input", { target: f.fields.play });
+  assert.equal(f.nodes["compute-check"].disabled, false);
+  const current = f.nodes["compute-check"].fire("click");
+  first.resolve({ analysis: true, cuda: true });
+  await old;
+  assert.equal(f.nodes["compute-check"].disabled, true);
+  assert.doesNotMatch(f.nodes["compute-check-result"].textContent, /first/);
+  second.resolve({ analysis: true, cuda: true });
+  await current;
+  assert.equal(f.nodes["compute-check"].disabled, false);
+  assert.match(f.nodes["compute-check-result"].textContent, /second/);
+});
+
+test("选择任务时使进行中的别名检查失效，保留直连结果", async () => {
+  const check = deferred();
+  const f = fixture(async endpoint => {
+    if (endpoint === "/api/compute-connect") return connected("prepared", "u@host:22");
+    if (endpoint === "/api/compute-check") return check.promise;
+    throw new Error("unexpected endpoint");
+  });
+  f.context.openCompute();
+  f.fields.command.value = "ssh u@host";
+  f.fields.password.value = "test-password";
+  await f.nodes["compute-connect"].fire("click");
+  f.fields.play.value = "some-alias";
+  const running = f.nodes["compute-check"].fire("click");
+  f.fields["role-training"].checked = false;
+  await f.nodes["compute-form"].fire("input", { target: f.fields["role-training"] });
+  assert.equal(f.nodes["compute-check"].disabled, false);
+  check.resolve({ analysis: true, cuda: true });
+  await running;
+  assert.match(f.nodes["compute-check-result"].textContent, /u@host:22/);
+  assert.doesNotMatch(f.nodes["compute-check-result"].textContent, /some-alias/);
+});
+
+test("安装期间修改别名不会中断安装检查或重置忙碌状态", async () => {
+  const installation = deferred();
+  const f = fixture(async endpoint => {
+    if (endpoint === "/api/compute-connect") return connected("prepared", "u@host:22");
+    if (endpoint === "/api/compute-install") return { jobId: "job" };
+    if (endpoint === "/api/compute-install-status") return installation.promise;
+    throw new Error("unexpected endpoint");
+  });
+  f.context.openCompute();
+  f.fields.command.value = "ssh u@host";
+  f.fields.password.value = "test-password";
+  await f.nodes["compute-connect"].fire("click");
+  const running = f.nodes["compute-install-contribution"].fire("click");
+  await Promise.resolve();
+  f.fields.play.value = "other-alias";
+  await f.nodes["compute-form"].fire("input", { target: f.fields.play });
+  assert.equal(f.nodes["compute-connect"].disabled, true);
+  assert.equal(f.nodes["compute-check"].disabled, true);
+  installation.resolve({ state: "finished", message: "完成", result: connected("installed", "u@host:22") });
+  await running;
+  assert.equal(f.nodes["compute-connect"].disabled, false);
+  assert.match(f.nodes["compute-check-result"].textContent, /u@host:22/);
+});
+
+test("安装中修改密码重置控件，旧安装结果不能覆盖或解锁新连接", async () => {
+  const installation = deferred(), second = deferred();
+  let connections = 0;
+  const f = fixture(async endpoint => {
+    if (endpoint === "/api/compute-connect") return ++connections === 1
+      ? connected("old", "u@first:22") : second.promise;
+    if (endpoint === "/api/compute-install") return { jobId: "job" };
+    if (endpoint === "/api/compute-install-status") return installation.promise;
+    throw new Error("unexpected endpoint");
+  });
+  f.context.openCompute();
+  f.fields.command.value = "ssh u@first";
+  f.fields.password.value = "test-password";
+  await f.nodes["compute-connect"].fire("click");
+  const old = f.nodes["compute-install-contribution"].fire("click");
+  await Promise.resolve();
+  assert.equal(f.nodes["compute-connect"].disabled, true);
+  f.fields.password.value = "new-password";
+  await f.nodes["compute-form"].fire("input", { target: f.fields.password });
+  assert.equal(f.nodes["compute-connect"].disabled, false);
+  assert.equal(f.nodes["compute-install-contribution"].disabled, false);
+  assert.equal(f.nodes["compute-apply-direct"].disabled, true);
+  const current = f.nodes["compute-connect"].fire("click");
+  installation.resolve({ state: "finished", message: "完成", result: connected("installed", "u@first:22") });
+  await old;
+  assert.equal(f.nodes["compute-connect"].disabled, true);
+  assert.equal(f.nodes["compute-check"].disabled, true);
+  second.resolve(connected("new", "u@second:22"));
+  await current;
+  assert.equal(f.nodes["compute-connect"].disabled, false);
+  assert.match(f.nodes["compute-check-result"].textContent, /u@second:22/);
+});
+
+test("重检中修改命令，旧结果不会使新的连接提前解锁", async () => {
+  const refresh = deferred(), second = deferred();
+  let connections = 0;
+  const f = fixture(async endpoint => {
+    if (endpoint === "/api/compute-connect") return ++connections === 1
+      ? connected("old", "u@first:22") : second.promise;
+    if (endpoint === "/api/compute-refresh") return refresh.promise;
+    throw new Error("unexpected endpoint");
+  });
+  f.context.openCompute();
+  f.fields.command.value = "ssh u@first";
+  f.fields.password.value = "test-password";
+  await f.nodes["compute-connect"].fire("click");
+  const old = f.nodes["compute-recheck"].fire("click");
+  f.fields.command.value = "ssh u@second";
+  await f.nodes["compute-form"].fire("input", { target: f.fields.command });
+  assert.equal(f.nodes["compute-connect"].disabled, false);
+  f.fields.password.value = "test-password";
+  const current = f.nodes["compute-connect"].fire("click");
+  refresh.resolve(connected("refreshed", "u@first:22"));
+  await old;
+  assert.equal(f.nodes["compute-connect"].disabled, true);
+  assert.equal(f.nodes["compute-apply-direct"].disabled, true);
+  second.resolve(connected("new", "u@second:22"));
+  await current;
+  assert.match(f.nodes["compute-check-result"].textContent, /u@second:22/);
+});
+
+test("只选择官方贡献时不提示准备对局模型", async () => {
+  const f = fixture(async () => ({ sessionId: "prepared", host: "u@host:22", capabilities: {
+    python: "3.12", analysis: false, gomoku: false, training: false, contribution: false, cuda: false,
+    requirements: { python: true, analysisEngine: false, goModel: false, contributionEngine: false, torch: false, memfd: true },
+  } }));
+  f.context.openCompute();
+  f.fields["role-play"].checked = false;
+  f.fields["role-training"].checked = false;
+  f.fields.command.value = "ssh u@host";
+  f.fields.password.value = "test-password";
+  await f.nodes["compute-connect"].fire("click");
+  assert.equal(f.nodes["compute-setup-contribution"].hidden, false);
+  assert.equal(f.nodes["compute-setup-model"].hidden, true);
+  assert.equal(f.nodes["compute-setup-gomoku"].hidden, true);
+  f.fields["role-play"].checked = true;
+  await f.nodes["compute-form"].fire("input", { target: f.fields["role-play"] });
+  assert.equal(f.nodes["compute-setup-model"].hidden, false);
+});
+
+test("只检查环境，点击缺失组件后才安装并更新结果", async () => {
+  const requests = [];
+  const status = { python: "3.12", analysis: true, gomoku: true, training: true, contribution: false,
+    cuda: true, requirements: { python: true, analysisEngine: true, goModel: true,
+      contributionEngine: false, torch: true, memfd: true } };
+  const f = fixture(async (endpoint, body) => {
+    requests.push({ endpoint, body: JSON.parse(JSON.stringify(body)) });
+    if (endpoint === "/api/compute-connect") return { sessionId: "prepared", host: "u@host:22", capabilities: status };
+    if (endpoint === "/api/compute-install") return { jobId: "job" };
+    if (endpoint === "/api/compute-install-status") return { state: "finished", message: "完成",
+      result: { sessionId: "installed", host: "u@host:22", capabilities: {
+        ...status, contribution: true, requirements: { ...status.requirements, contributionEngine: true },
+      } } };
+    throw new Error("unexpected endpoint");
+  });
+  f.context.openCompute();
+  f.fields.command.value = "ssh u@host";
+  f.fields.password.value = "test-only-password";
+  await f.nodes["compute-connect"].fire("click");
+  assert.equal(requests.length, 1);
+  assert.equal(f.nodes["compute-setup-contribution"].hidden, false);
+  assert.equal(f.nodes["compute-setup-gomoku"].hidden, true);
+  f.fields["katago-backend"].value = "rocm";
+  await f.nodes["compute-install-contribution"].fire("click");
+  assert.deepEqual(requests[1], { endpoint: "/api/compute-install", body: {
+    sessionId: "prepared", component: "contribution", variant: "rocm",
+  } });
+  assert.equal(f.nodes["compute-setup-contribution"].hidden, true);
+  assert.equal(f.nodes["compute-apply-direct"].disabled, false);
+  assert.match(f.nodes["compute-check-result"].textContent, /官方贡献：可用/);
+});
+
+test("没有 Python 时可以连接检查，必须先点击安装 Python", async () => {
+  const requests = [];
+  const f = fixture(async (endpoint, body) => {
+    requests.push(endpoint);
+    if (endpoint === "/api/compute-connect") return { sessionId: "prepared", host: "u@host:22", capabilities: {
+      python: "", analysis: false, gomoku: false, training: false, contribution: false, cuda: false,
+      requirements: { python: false },
+    } };
+    throw new Error("unexpected endpoint");
+  });
+  f.context.openCompute();
+  f.fields.command.value = "ssh u@host";
+  f.fields.password.value = "test-only-password";
+  await f.nodes["compute-connect"].fire("click");
+  assert.equal(f.nodes["compute-setup-python"].hidden, false);
+  assert.equal(f.nodes["compute-setup-contribution"].hidden, true);
+  assert.equal(f.nodes["compute-apply-direct"].disabled, true);
+  assert.deepEqual(requests, ["/api/compute-connect"]);
+});
+
+test("安装返回 Python 仍缺失时，不能应用这台主机", async () => {
+  const noPython = { python: "", analysis: false, gomoku: false, training: false,
+    contribution: false, cuda: false, requirements: { python: false } };
+  const f = fixture(async endpoint => {
+    if (endpoint === "/api/compute-connect") return connected("prepared", "u@host:22");
+    if (endpoint === "/api/compute-install") return { jobId: "job" };
+    if (endpoint === "/api/compute-install-status") return { state: "finished", message: "完成",
+      result: { sessionId: "installed", host: "u@host:22", capabilities: noPython } };
+    throw new Error("unexpected endpoint");
+  });
+  f.context.openCompute();
+  f.fields.command.value = "ssh u@host";
+  f.fields.password.value = "test-password";
+  await f.nodes["compute-connect"].fire("click");
+  await f.nodes["compute-install-contribution"].fire("click");
+  assert.equal(f.nodes["compute-setup-python"].hidden, false);
+  assert.equal(f.nodes["compute-apply-direct"].disabled, true);
+  assert.equal(f.nodes["compute-connect"].disabled, false);
+});
+
+test("重新检查返回 Python 仍缺失时，不能应用这台主机", async () => {
+  const noPython = { python: "", analysis: false, gomoku: false, training: false,
+    contribution: false, cuda: false, requirements: { python: false } };
+  const f = fixture(async endpoint => {
+    if (endpoint === "/api/compute-connect") return connected("prepared", "u@host:22");
+    if (endpoint === "/api/compute-refresh") return { sessionId: "refreshed", host: "u@host:22", capabilities: noPython };
+    throw new Error("unexpected endpoint");
+  });
+  f.context.openCompute();
+  f.fields.command.value = "ssh u@host";
+  f.fields.password.value = "test-password";
+  await f.nodes["compute-connect"].fire("click");
+  await f.nodes["compute-recheck"].fire("click");
+  assert.equal(f.nodes["compute-setup-python"].hidden, false);
+  assert.equal(f.nodes["compute-apply-direct"].disabled, true);
+  assert.equal(f.nodes["compute-connect"].disabled, false);
+});
+
+test("重新连接前清除旧会话和安装区，失败后不能恢复或安装旧会话", async () => {
+  const retry = deferred(), requests = [];
+  let attempts = 0;
+  const f = fixture(async (endpoint, body) => {
+    requests.push({ endpoint, body });
+    if (endpoint === "/api/compute-connect") return ++attempts === 1
+      ? connected("old", "u@host:22") : retry.promise;
+    throw new Error("unexpected endpoint");
+  });
+  f.context.openCompute();
+  f.fields.command.value = "ssh u@host";
+  f.fields.password.value = "test-password";
+  await f.nodes["compute-connect"].fire("click");
+  assert.equal(f.nodes["compute-setup"].hidden, false);
+  f.fields.password.value = "test-password";
+  const running = f.nodes["compute-connect"].fire("click");
+  assert.equal(f.nodes["compute-setup"].hidden, true);
+  assert.equal(f.nodes["compute-apply-direct"].disabled, true);
+  f.fields["role-training"].checked = false;
+  await f.nodes["compute-form"].fire("input", { target: f.fields["role-training"] });
+  assert.equal(f.nodes["compute-setup"].hidden, true);
+  retry.resolve(Promise.reject(new Error("SSH 登录失败")));
+  await running;
+  assert.equal(f.nodes["compute-error"].textContent, "SSH 登录失败");
+  assert.equal(f.nodes["compute-setup"].hidden, true);
+  assert.equal(f.nodes["compute-apply-direct"].disabled, true);
+  await f.nodes["compute-install-contribution"].fire("click");
+  assert.equal(requests.filter(item => item.endpoint === "/api/compute-install").length, 0);
+});
+
+test("模型缺失时可单独准备，失败后使用新会话重试", async () => {
+  const requests = [];
+  let attempts = 0;
+  const capabilities = { python: "3.12", analysis: false, gomoku: true, training: true, contribution: true, cuda: true,
+    requirements: { python: true, analysisEngine: true, goModel: false, contributionEngine: true, torch: true, memfd: true } };
+  const f = fixture(async (endpoint, body) => {
+    requests.push({ endpoint, body: JSON.parse(JSON.stringify(body)) });
+    if (endpoint === "/api/compute-connect") return { sessionId: "prepared", host: "u@host:22", capabilities };
+    if (endpoint === "/api/compute-install") { attempts += 1; return { jobId: "job" }; }
+    if (endpoint === "/api/compute-install-status" && attempts === 1) return {
+      state: "failed", message: "网络失败", result: { sessionId: "retry-session" },
+    };
+    if (endpoint === "/api/compute-install-status") return { state: "finished", message: "完成", result: {
+      sessionId: "done", host: "u@host:22", capabilities: { ...capabilities, analysis: true,
+        requirements: { ...capabilities.requirements, goModel: true } },
+    } };
+    throw new Error("unexpected endpoint");
+  });
+  f.context.openCompute();
+  f.fields.command.value = "ssh u@host";
+  f.fields.password.value = "test-only-password";
+  await f.nodes["compute-connect"].fire("click");
+  assert.equal(f.nodes["compute-setup-model"].hidden, false);
+  await f.nodes["compute-install-model"].fire("click");
+  assert.equal(f.nodes["compute-error"].textContent, "网络失败");
+  await f.nodes["compute-install-model"].fire("click");
+  const installs = requests.filter(item => item.endpoint === "/api/compute-install");
+  assert.deepEqual(installs.map(item => item.body.sessionId), ["prepared", "retry-session"]);
+  assert.equal(installs[1].body.component, "model");
+  assert.equal(f.nodes["compute-setup-model"].hidden, true);
+});
+
+test("首次核对指纹后连接，清空密码并只应用所选任务", async () => {
+  const requests = [];
+  const key = "SHA256:" + "A".repeat(43);
+  const f = fixture(async (endpoint, body) => {
+    requests.push({ endpoint, body: JSON.parse(JSON.stringify(body)) });
+    if (endpoint === "/api/compute-connect" && !body.fingerprint) {
+      const error = new Error("首次连接"); error.details = { fingerprint: key }; throw error;
+    }
+    if (endpoint === "/api/compute-connect") return { sessionId: "prepared", host: "u@host:22", capabilities: {
+      python: "3.12", analysis: true, gomoku: true, training: true, contribution: false, cuda: true,
+      details: { contribution: "需要官方 KataGo" },
+    } };
+    return { remoteCompute: { play: "u@host:22" } };
+  });
+  f.context.openCompute();
+  f.fields.command.value = "ssh -p 22 u@host";
+  f.fields.password.value = "not-a-real-password";
+  await f.nodes["compute-connect"].fire("click");
+  assert.equal(f.nodes["compute-fingerprint"].hidden, false);
+  assert.equal(f.nodes["compute-fingerprint-value"].textContent, key);
+  assert.equal(f.fields.password.value, "not-a-real-password");
+  await f.nodes["compute-connect"].fire("click");
+  assert.equal(requests[1].body.fingerprint, key);
+  assert.equal(f.fields.password.value, "");
+  assert.equal(f.nodes["compute-apply-direct"].disabled, false);
+  assert.match(f.nodes["compute-check-result"].textContent, /官方贡献：需要官方 KataGo/);
+  f.fields["role-training"].checked = false;
+  await f.nodes["compute-form"].fire("input", { target: f.fields["role-training"] });
+  assert.equal(f.nodes["compute-check-result"].hidden, false);
+  await f.nodes["compute-apply-direct"].fire("click");
+  assert.deepEqual(requests[2].body, { action: "setRemotePasswordCompute", args: { sessionId: "prepared",
+    roles: { play: true, training: false, contribution: true } } });
+  assert.equal(f.nodes["compute-dialog"].open, false);
+  assert.equal(f.fields.password.value, "");
+});
+
+test("关闭窗口后忽略迟到的连接结果并清除密码", async () => {
+  let resolve;
+  const promise = new Promise(done => { resolve = done; });
+  const f = fixture(() => promise);
+  f.context.openCompute();
+  f.fields.command.value = "ssh u@host";
+  f.fields.password.value = "temporary-password";
+  const running = f.nodes["compute-connect"].fire("click");
+  f.nodes["compute-dialog"].close();
+  resolve({ sessionId: "late", host: "u@host:22", capabilities: {} });
+  await running;
+  assert.equal(f.fields.password.value, "");
+  assert.equal(f.nodes["compute-apply-direct"].disabled, true);
+  assert.equal(f.getApplied(), undefined);
+});
+
+test("在 SSH 密码框按回车连接，不会误应用空别名", async () => {
+  const requests = [];
+  const f = fixture(async (endpoint, body) => {
+    requests.push({ endpoint, body });
+    return { sessionId: "prepared", host: "u@host:22", capabilities: {} };
+  });
+  f.context.openCompute();
+  f.fields.command.value = "ssh u@host";
+  f.fields.password.value = "temporary-password";
+  let prevented = false;
+  await f.nodes["compute-form"].fire("keydown", { key: "Enter", target: f.fields.password,
+    preventDefault() { prevented = true; } });
+  await f.nodes["compute-connect"].lastClick;
+  assert.equal(prevented, true);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].endpoint, "/api/compute-connect");
+});
+
+test("原有 SSH 别名配置仍可分别应用", async () => {
+  const requests = [];
+  const f = fixture(async (endpoint, body) => { requests.push(JSON.parse(JSON.stringify(body))); return {}; });
+  f.state.remoteCompute = { play: "play-alias", training: "", contribution: "old-alias" };
+  f.state.remoteComputeType = { play: "alias", training: "local", contribution: "alias" };
+  f.context.openCompute();
+  assert.equal(f.fields.play.value, "play-alias");
+  f.fields.training.value = "training-alias";
+  await f.nodes["compute-form"].fire("submit");
+  assert.deepEqual(requests[0], { action: "setRemoteCompute", args: {
+    play: "play-alias", training: "training-alias", contribution: "old-alias" } });
+});

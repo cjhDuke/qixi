@@ -144,7 +144,8 @@ def _config(username, password, games, backend="opencl", device=None):
         raise ValueError("请输入有效的 KataGo 用户名和密码。")
     if type(games) is not int or not 1 <= games <= 64:
         raise ValueError("同时对局数必须是 1 到 64 的整数。")
-    keys = {"opencl": "openclDeviceToUse", "cuda": "cudaDeviceToUse", "tensorrt": "trtDeviceToUse"}
+    keys = {"opencl": "openclDeviceToUse", "cuda": "cudaDeviceToUse",
+            "rocm": "rocmDeviceToUse", "tensorrt": "trtDeviceToUse"}
     if type(backend) is not str or backend not in keys:
         raise ValueError("请选择训练引擎类型。")
     if device is not None and (type(device) is not int or not 0 <= device <= 255):

@@ -13,7 +13,7 @@ POST 请求必须是 `application/json`，正文上限 64 KiB，顶层必须为�
 | 方法与路径 | 用途及成功响应 |
 | --- | --- |
 | `GET /` | 返回注入会话 meta 的 `app/ui/index.html`。 |
-| `GET /ui/{name}` | 返回静态 UI 白名单文件：`index.html`、`layout.css`、`glass.css`、`desk.js`、`board.js`、`glisse-controls.js`、`component-template.html`。路径不接受子目录。 |
+| `GET /ui/{name}` | 返回静态 UI 白名单文件：`index.html`、`layout.css`、`glass.css`、`desk.js`、`training.js`、`board.js`、`glisse-controls.js`、`component-template.html`。路径不接受子目录。 |
 | `GET /api/state` | 返回当前状态快照 JSON。尚未初始化时返回 503 `starting`。 |
 | `POST /api/action` | 正文形如 `{"action":"…","args":{…}}`。成功返回操作后的状态快照，棋谱库列表和外部文件选择可附带仅供该次调用使用的数据。 |
 | `POST /api/close` | 正文必须是 `{}`。排队关闭窗口/桌面并返回当前快照。 |
@@ -43,7 +43,7 @@ POST 请求必须是 `application/json`，正文上限 64 KiB，顶层必须为�
 | `importModelWeight` | `game` | `game` 为 `go` 或 `gomoku`。打开本机文件选择框，异步校验并复制兼容权重；当前有后台任务时拒绝。导入结果通过 `modelDebug.importMessage` 和后续状态发布。 |
 | `installCloudEngine` | 无 | 异步下载并校验官方 Windows OpenCL 训练引擎。 |
 | `selectCloudEngine` | 无 | 打开本机文件选择器，选择已安装的官方 KataGo 可执行文件。 |
-| `startCloudTraining` | `username`、`password`、`games`；可选 `backend`、`device` | 启动官方 `contribute` 进程。`games` 为 1–64；`backend` 为 `opencl`、`cuda` 或 `tensorrt`；`device` 为 0–255 或 `null`，留空时自动选择。账号不写入配置文件或进程命令行，也不进入状态快照。 |
+| `startCloudTraining` | `username`、`password`、`games`；可选 `backend`、`device` | 启动官方 `contribute` 进程。`games` 为 1–64；`backend` 为 `opencl`、`cuda`、`rocm` 或 `tensorrt`；`device` 为 0–255 或 `null`，留空时自动选择。账号不写入配置文件或进程命令行，也不进入状态快照。 |
 | `stopCloudTraining`、`forceStopCloudTraining` | 无 | 前者要求引擎结束当前对局并上传，后者立即停止未完成对局；关闭桌面也会立即停止进程。 |
 | `refreshRecentRecords` | 无 | 扫描应用棋谱目录，刷新最近棋谱和继续上局候选。 |
 | `openRecentRecord` | `id` | 以 JSON 内部编号查找应用目录中已索引的棋谱。待数子的围棋回到数子界面，可续下的棋局回到末手，其余棋局打开复盘。 |
@@ -114,3 +114,9 @@ HTTP 处理线程把动作排进队列。Tk 每 40 ms 在主线程处理队列�
 `GET /api/training` 返回自对弈训练状态（轮次、局数、样本、棋盘、逐轮损失、检查点与计算位置）。`POST /api/training` 接受 `{"action":"start","rounds":1}`（轮数 1–20）或 `{"action":"stop"}`。两者沿用环回服务的会话认证。任务切换页面时继续运行，退出棋习时停止。
 
 `setRemoteCompute` 接受 `play`、`training`、`contribution` 三个 SSH Host 别名字符串，空串表示本机。当前会话的配置在 `remoteCompute` 快照字段中发布；`POST /api/compute-check` 仅在用户点击测试时对 `{"alias":"qixi-gpu"}` 发起 SSH 能力检查。配置本身不包含凭据、不主动连接，也不迁移已经启动的训练任务。对局 AI 正忙时禁止切换其算力，避免已有计算结果混入新配置。
+
+`POST /api/compute-connect` 接受 `command`、`password`、`fingerprint` 三个字符串，以及可选的 32 位十六进制 `progressId`。首次遇到未知主机时，在发送密码前返回 409 和 `fingerprint`；用户核对后再次提交该指纹。验证成功后自动准备轻量的远端工作目录，返回 `sessionId`、`host` 和 `capabilities`。`sessionId` 是仅在本机短暂有效的随机引用，指向只保存在内存中的认证信息。`POST /api/compute-connect-progress` 按 `progressId` 查询阶段；`POST /api/compute-connect-cancel` 取消同一连接并关闭已建立的 SSH 会话。默认围棋和五子棋权重在实际使用时按需同步，官方贡献不需要这些对局权重。
+
+`capabilities.requirements` 区分 Python、分析引擎、默认模型、贡献引擎、PyTorch 和 Linux memfd 等检查结果；缺少 Python 时 SSH 连接仍可返回，供用户选择安装。Python 检查会尝试棋习环境、PATH 和常见 Conda 位置，并实际运行候选解释器确认版本为 3.10 或更新。memfd 检查会实际创建并关闭文件描述符，Python 缺少 `os.memfd_create` 时回退调用 libc，按系统真实能力报告。`POST /api/compute-install` 接受 `sessionId`、`component`、`variant`，只在用户点击时启动对应后台任务并返回随机 `jobId`。项目白名单为 `python`、`analysis`、`model`、`contribution`、`gomoku`，后端也采用固定白名单。`POST /api/compute-install-status` 接受 `jobId`，返回进度和状态；成功后附带重新检查结果和新的 `sessionId`。失败时返回错误及可供重试的新会话引用。`POST /api/compute-refresh` 接受 `sessionId` 并返回重新检查结果。安装包来源、校验和及远程路径不由 UI 提供，密码不进入任务状态。
+
+`setRemotePasswordCompute` 接受 `sessionId` 和 `roles`；`roles` 必须完整包含 `play`、`training`、`contribution` 三个布尔值，至少一项为 `true`。被选任务使用已准备好的主机，其他任务保留原设置。`remoteCompute` 仍只公布各任务的主机显示名称，`remoteComputeType` 分别为 `local`、`alias` 或 `password`；均不包含密码。远程主机指纹仅追加保存在当前工作树的 `app/models/remote-ssh/known-hosts.jsonl`，主机指纹变化时拒绝连接。

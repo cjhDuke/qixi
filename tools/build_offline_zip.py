@@ -27,12 +27,13 @@ APP_FILES = (
     "mistakes.py",
     "puzzles.py",
     "recycle_bin.py",
+    "remote_install.py",
     "rules.py",
     "setup_katago.py",
     "sgf.py",
+    "ssh_password.py",
     "remote_compute.py",
     "training.py",
-    "sgf.py",
     "web_desk.py",
     "web_host.py",
     "go_analysis.cfg",
@@ -105,6 +106,11 @@ def _required_files() -> list[Path]:
     paths += [ROOT / "app" / "runs" / "gomoku-v2-50-125-200" / name for name in CURRENT_REPORT_FILES]
     paths += [ROOT / "runtime" / name for name in ("python.exe", "pythonw.exe", "python312.dll", "python312.zip", "python312._pth", "LICENSE.txt")]
     paths += [ROOT / "runtime" / "tcl" / "tcl8.6" / "init.tcl", ROOT / "runtime" / "tcl" / "tk8.6" / "tk.tcl"]
+    paths += [ROOT / "runtime" / "Lib" / "site-packages" / name / "__init__.py"
+              for name in ("paramiko", "cryptography", "bcrypt", "nacl", "invoke", "cffi", "pycparser")]
+    paths += [ROOT / "runtime" / "Lib" / "site-packages" / name for name in (
+        "cryptography/hazmat/bindings/_rust.pyd", "bcrypt/_bcrypt.pyd", "nacl/_sodium.pyd",
+        "_cffi_backend.cp312-win_amd64.pyd")]
     return paths
 
 

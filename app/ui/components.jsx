@@ -686,7 +686,7 @@ function CloudTrainingPage({ view, actions }) {
           <label>同时对局数<input type="number" min="1" max="64" value={games} disabled={active} onChange={event => setGames(event.target.value)} /></label>
         </div>
         <details className="cloud-advanced"><summary>显卡选择（可选）</summary><div className="cloud-device-fields">
-          <label>所选引擎类型<select value={backend} disabled={active} onChange={event => setBackend(event.target.value)}><option value="opencl">OpenCL</option><option value="cuda">CUDA</option><option value="tensorrt">TensorRT</option></select></label>
+          <label>所选引擎类型<select value={backend} disabled={active} onChange={event => setBackend(event.target.value)}><option value="opencl">OpenCL</option><option value="cuda">CUDA</option><option value="rocm">ROCm</option><option value="tensorrt">TensorRT</option></select></label>
           <label>显卡编号<input type="number" min="0" max="255" placeholder="自动选择" value={device} disabled={active} onChange={event => setDevice(event.target.value)} /></label>
         </div><p>留空时由 KataGo 自动选择；指定编号时请与所选引擎类型一致。</p></details>
         <p className="cloud-note">密码不保存。关闭棋习会停止任务；未完成对局不会上传。</p>

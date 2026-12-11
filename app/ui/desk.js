@@ -199,7 +199,11 @@ async function api(endpoint, payload) {
     ...(payload && { body: JSON.stringify(payload) }),
   });
   const body = await response.json();
-  if (!response.ok) throw new Error(body.error || "桌面服务暂时无法完成该操作。");
+  if (!response.ok) {
+    const error = new Error(body.error || "桌面服务暂时无法完成该操作。");
+    error.details = body;
+    throw error;
+  }
   return body;
 }
 
@@ -587,10 +591,93 @@ const computeForm = byId("compute-form");
 const computeKeys = ["play", "training", "contribution"];
 const computeAliases = () => Object.fromEntries(computeKeys.map(role => [role, computeForm.elements.namedItem(role).value.trim()]));
 let computeRevision = 0;
+let computeAliasRevision = 0;
+let computeFingerprint = "";
+let preparedCompute = null;
+let computeInstalling = false;
+let activeComputeConnect = null;
+let lastDirectCompute = null;
+
+function cancelDirectConnect() {
+  if (!activeComputeConnect) return;
+  const progressId = activeComputeConnect;
+  activeComputeConnect = null;
+  api("/api/compute-connect-cancel", { progressId }).catch(() => {});
+}
+
+function setupBusy(busy) {
+  computeInstalling = busy;
+  for (const id of ["compute-install-python", "compute-install-analysis", "compute-install-model", "compute-install-contribution",
+    "compute-install-gomoku", "compute-recheck", "compute-connect", "compute-check"]) byId(id).disabled = busy;
+  byId("compute-apply-direct").disabled = busy || !preparedCompute
+    || lastDirectCompute?.capabilities?.requirements?.python === false;
+}
+
+function invalidateAliasCheck(disabled = false) {
+  computeAliasRevision += 1;
+  byId("compute-check").disabled = disabled;
+}
+
+function showDirectCompute(result) {
+  const status = result.capabilities;
+  const requirements = status.requirements;
+  const play = computeForm.elements.namedItem("role-play").checked;
+  const training = computeForm.elements.namedItem("role-training").checked;
+  const contribution = computeForm.elements.namedItem("role-contribution").checked;
+  const checks = [["analysis", "围棋", play], ["gomoku", "五子棋", play],
+    ["training", "自对弈训练", training], ["contribution", "官方贡献", contribution]];
+  const lines = checks.filter(([, , enabled]) => enabled)
+    .map(([key, label]) => `${label}：${status[key] ? "可用" : status.details?.[key] || "缺少远程依赖"}`);
+  lastDirectCompute = result;
+  preparedCompute = result.sessionId;
+  computeForm.elements.namedItem("password").value = "";
+  byId("compute-fingerprint").hidden = true;
+  byId("compute-apply-direct").disabled = computeInstalling || requirements?.python === false;
+  const preview = byId("compute-check-result");
+  preview.hidden = false;
+  const gpu = play || training ? [`PyTorch GPU：${status.cuda ? "可用" : "未检测到（五子棋将使用 CPU）"}`] : [];
+  updateText(preview, [`已连接 ${result.host}（Python ${status.python || "未检测到"}）`, ...lines, ...gpu,
+    "选择需要的任务后点击“使用这台主机”。"].join("\n"));
+  byId("compute-setup").hidden = !requirements;
+  if (!requirements) return;
+  const pythonMissing = requirements.python === false;
+  byId("compute-setup-python").hidden = !pythonMissing;
+  byId("compute-setup-analysis").hidden = pythonMissing || !play || requirements.analysisEngine !== false;
+  byId("compute-setup-model").hidden = pythonMissing || !play || requirements.goModel !== false;
+  byId("compute-setup-contribution").hidden = pythonMissing || !contribution || requirements.contributionEngine !== false;
+  byId("compute-setup-gomoku").hidden = pythonMissing || !(play || training) || (requirements.torch !== false && status.cuda);
+  updateText(byId("compute-install-analysis"), requirements.analysisInstalled ? "重新下载" : "下载并安装");
+  updateText(byId("compute-install-contribution"), requirements.contributionInstalled ? "下载其他版本" : "下载并安装");
+  const notes = [];
+  if (pythonMissing) notes.push("未在棋习环境、PATH 或常见 Conda 路径找到 Python 3.10+；"
+    + "可点击安装独立 Python，之后继续安装其他组件。服务器需要 Linux x86_64 和 tar。 ");
+  if (play && requirements.goModel === false) notes.push("首次围棋分析会从本机同步默认模型；若本机缺失，请先点击“准备并上传”。官方贡献不需要它。 ");
+  if (contribution && requirements.memfd === false) notes.push("服务器缺少 Linux memfd 支持，暂不能运行官方贡献。 ");
+  if (contribution && requirements.contributionEngine === false) notes.push(requirements.contributionInstalled
+    ? "引擎已下载，请先处理上面的运行库提示；需要切换后端时可下载其他版本。 "
+    : "显卡驱动与 OpenCL/CUDA/ROCm 运行库需要服务器预先具备。 ");
+  byId("compute-setup-note").hidden = !notes.length;
+  updateText(byId("compute-setup-note"), notes.join(""));
+}
+
+function resetDirectCompute() {
+  computeFingerprint = "";
+  preparedCompute = null;
+  lastDirectCompute = null;
+  setupBusy(false);
+  computeForm.elements.namedItem("password").value = "";
+  byId("compute-fingerprint").hidden = true;
+  byId("compute-setup").hidden = true;
+  byId("compute-install-status").hidden = true;
+  byId("compute-apply-direct").disabled = true;
+  byId("compute-connect").textContent = "连接并检查";
+}
 
 function openCompute() {
   if (!state || computeDialog.open) return;
-  for (const role of computeKeys) computeForm.elements.namedItem(role).value = state.remoteCompute?.[role] || "";
+  for (const role of computeKeys) computeForm.elements.namedItem(role).value =
+    state.remoteComputeType?.[role] === "alias" ? state.remoteCompute?.[role] || "" : "";
+  resetDirectCompute();
   byId("compute-error").hidden = true;
   byId("compute-check-result").hidden = true;
   computeDialog.showModal();
@@ -598,15 +685,218 @@ function openCompute() {
 
 byId("compute-open").addEventListener("click", openCompute);
 byId("compute-cancel").addEventListener("click", () => computeDialog.close());
-computeForm.addEventListener("input", () => {
+computeDialog.addEventListener("close", () => {
   computeRevision += 1;
-  byId("compute-check-result").hidden = true;
+  invalidateAliasCheck();
+  cancelDirectConnect();
+  resetDirectCompute();
+});
+computeForm.addEventListener("keydown", event => {
+  if (event.key === "Enter" && ["command", "password"].includes(event.target.name)) {
+    event.preventDefault();
+    byId("compute-connect").click();
+  }
+});
+computeForm.addEventListener("input", event => {
+  if (event.target.name?.startsWith("role-")) {
+    if (lastDirectCompute && preparedCompute) {
+      invalidateAliasCheck(Boolean(activeComputeConnect) || computeInstalling);
+      showDirectCompute(lastDirectCompute);
+    }
+    return;
+  }
+  if (["katago-backend", "torch-backend"].includes(event.target.name)) return;
+  if (["play", "training", "contribution"].includes(event.target.name)) {
+    invalidateAliasCheck(Boolean(activeComputeConnect) || computeInstalling);
+    if (!activeComputeConnect && !computeInstalling && !preparedCompute) byId("compute-check-result").hidden = true;
+    return;
+  }
+  if (["command", "password"].includes(event.target.name)) {
+    computeRevision += 1;
+    cancelDirectConnect();
+    invalidateAliasCheck();
+    setupBusy(false);
+    byId("compute-check-result").hidden = true;
+    byId("compute-error").hidden = true;
+    byId("compute-install-status").hidden = true;
+    computeFingerprint = "";
+    preparedCompute = null;
+    lastDirectCompute = null;
+    byId("compute-fingerprint").hidden = true;
+    byId("compute-setup").hidden = true;
+    byId("compute-apply-direct").disabled = true;
+    byId("compute-connect").textContent = "连接并检查";
+  }
+});
+byId("compute-connect").addEventListener("click", async event => {
+  const button = event.currentTarget;
+  const command = computeForm.elements.namedItem("command").value.trim();
+  const password = computeForm.elements.namedItem("password").value;
+  const preview = byId("compute-check-result");
+  const errorBox = byId("compute-error");
+  errorBox.hidden = true;
+  preview.hidden = false;
+  preparedCompute = null;
+  lastDirectCompute = null;
+  byId("compute-setup").hidden = true;
+  byId("compute-install-status").hidden = true;
+  byId("compute-apply-direct").disabled = true;
+  if (!command || !password) { updateText(preview, "请填写 SSH 命令和登录密码。"); return; }
+  const version = ++computeRevision;
+  invalidateAliasCheck(true);
+  button.disabled = true;
+  const progressId = crypto.randomUUID().replaceAll("-", "");
+  activeComputeConnect = progressId;
+  let polling = false;
+  const timer = setInterval(async () => {
+    if (polling || activeComputeConnect !== progressId || version !== computeRevision || !computeDialog.open) return;
+    polling = true;
+    try {
+      const status = await api("/api/compute-connect-progress", { progressId });
+      if (activeComputeConnect === progressId && version === computeRevision && computeDialog.open) updateText(preview, status.message);
+    } catch {} finally { polling = false; }
+  }, 800);
+  updateText(preview, "正在建立 SSH 连接…");
+  try {
+    const result = await api("/api/compute-connect", { command, password, fingerprint: computeFingerprint, progressId });
+    if (version !== computeRevision || !computeDialog.open) return;
+    showDirectCompute(result);
+  } catch (error) {
+    if (version !== computeRevision || !computeDialog.open) return;
+    if (error.details?.fingerprint) {
+      computeFingerprint = error.details.fingerprint;
+      updateText(byId("compute-fingerprint-value"), computeFingerprint);
+      byId("compute-fingerprint").hidden = false;
+      button.textContent = "已核对指纹，继续连接";
+      updateText(preview, "请核对上方指纹；确认一致后点击“已核对指纹，继续连接”。");
+    } else {
+      updateText(errorBox, error.message);
+      errorBox.hidden = false;
+      preview.hidden = true;
+    }
+  } finally {
+    clearInterval(timer);
+    if (activeComputeConnect === progressId) activeComputeConnect = null;
+    if (version === computeRevision) {
+      button.disabled = false;
+      byId("compute-check").disabled = false;
+    }
+  }
+});
+for (const [id, component, variantField] of [
+  ["compute-install-python", "python", null], ["compute-install-analysis", "analysis", null],
+  ["compute-install-model", "model", null],
+  ["compute-install-contribution", "contribution", "katago-backend"],
+  ["compute-install-gomoku", "gomoku", "torch-backend"],
+]) {
+  byId(id).addEventListener("click", async () => {
+    if (!preparedCompute || computeInstalling) return;
+    const variant = variantField ? computeForm.elements.namedItem(variantField).value : component === "analysis" ? "opencl" : "";
+    const version = ++computeRevision;
+    invalidateAliasCheck(true);
+    const progress = byId("compute-install-status");
+    const errorBox = byId("compute-error");
+    errorBox.hidden = true;
+    progress.hidden = false;
+    setupBusy(true);
+    updateText(progress, "正在准备下载安装…");
+    try {
+      const job = await api("/api/compute-install", { sessionId: preparedCompute, component, variant });
+      while (version === computeRevision && computeDialog.open) {
+        const status = await api("/api/compute-install-status", { jobId: job.jobId });
+        if (version !== computeRevision || !computeDialog.open) return;
+        updateText(progress, status.message);
+        if (status.state === "finished") {
+          setupBusy(false);
+          showDirectCompute(status.result);
+          return;
+        }
+        if (status.state === "failed") {
+          if (status.result?.sessionId) {
+            preparedCompute = status.result.sessionId;
+            if (lastDirectCompute) lastDirectCompute = { ...lastDirectCompute, sessionId: preparedCompute };
+          }
+          throw new Error(status.message);
+        }
+        await new Promise(resolve => setTimeout(resolve, 1000));
+      }
+    } catch (error) {
+      if (version === computeRevision && computeDialog.open) {
+        updateText(errorBox, error.message);
+        errorBox.hidden = false;
+      }
+    } finally {
+      if (version === computeRevision && computeDialog.open) {
+        setupBusy(false);
+      }
+    }
+  });
+}
+byId("compute-recheck").addEventListener("click", async () => {
+  if (!preparedCompute || computeInstalling) return;
+  const version = ++computeRevision;
+  invalidateAliasCheck(true);
+  const progress = byId("compute-install-status");
+  const errorBox = byId("compute-error");
+  errorBox.hidden = true;
+  progress.hidden = false;
+  setupBusy(true);
+  updateText(progress, "正在重新检查远程环境（AppImage 首次解包可能稍慢）…");
+  try {
+    const result = await api("/api/compute-refresh", { sessionId: preparedCompute });
+    if (version !== computeRevision || !computeDialog.open) return;
+    setupBusy(false);
+    showDirectCompute(result);
+    updateText(progress, "检查完成。");
+  } catch (error) {
+    if (version === computeRevision && computeDialog.open) {
+      updateText(errorBox, error.message);
+      errorBox.hidden = false;
+    }
+  } finally {
+    if (version === computeRevision && computeDialog.open) {
+      setupBusy(false);
+    }
+  }
+});
+byId("compute-apply-direct").addEventListener("click", async event => {
+  if (!preparedCompute || pending) return;
+  const roles = Object.fromEntries(computeKeys.map(role => [role, computeForm.elements.namedItem(`role-${role}`).checked]));
+  const errorBox = byId("compute-error");
+  if (!Object.values(roles).some(Boolean)) { updateText(errorBox, "请选择至少一个任务。"); errorBox.hidden = false; return; }
+  if (roles.play && state?.busy) { updateText(errorBox, "请等当前 AI 任务结束，再切换对局算力。"); errorBox.hidden = false; return; }
+  const button = event.currentTarget;
+  button.disabled = pending = true;
+  requestVersion += 1;
+  try {
+    applyState(await api("/api/action", { action: "setRemotePasswordCompute", args: { sessionId: preparedCompute, roles } }));
+    computeDialog.close();
+  } catch (error) {
+    updateText(errorBox, error.message === "invalid_action" ? "连接已过期或对局正忙，请重新连接后重试。" : error.message);
+    errorBox.hidden = false;
+    button.disabled = false;
+  } finally { pending = false; render(); }
+});
+byId("compute-local").addEventListener("click", async event => {
+  if (pending) return;
+  const button = event.currentTarget;
+  const errorBox = byId("compute-error");
+  button.disabled = pending = true;
+  requestVersion += 1;
+  try {
+    applyState(await api("/api/action", { action: "setRemoteCompute", args: { play: "", training: "", contribution: "" } }));
+    computeDialog.close();
+  } catch {
+    updateText(errorBox, "切换失败；请等待当前 AI 任务结束后重试。");
+    errorBox.hidden = false;
+  } finally { button.disabled = pending = false; render(); }
 });
 byId("compute-check").addEventListener("click", async event => {
   const button = event.currentTarget;
+  if (button.disabled) return;
   const aliases = [...new Set(Object.values(computeAliases()).filter(Boolean))];
   const preview = byId("compute-check-result");
-  const version = ++computeRevision;
+  const version = ++computeAliasRevision;
   preview.hidden = false;
   if (!aliases.length) {
     updateText(preview, "未填 SSH 别名，三个任务都使用本机。");
@@ -625,9 +915,9 @@ byId("compute-check").addEventListener("click", async event => {
         return `${alias}：${error.message}`;
       }
     }));
-    if (version === computeRevision && computeDialog.open) updateText(preview, messages.join("\n"));
+    if (version === computeAliasRevision && computeDialog.open) updateText(preview, messages.join("\n"));
   } finally {
-    button.disabled = false;
+    if (version === computeAliasRevision) button.disabled = false;
   }
 });
 computeForm.addEventListener("submit", async event => {
