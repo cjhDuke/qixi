@@ -50,6 +50,9 @@ class WebDesk(Desk):
     def select_record_file(self):
         return self._with_dialog_owner(lambda owner: super(WebDesk, self).select_record_file(parent=owner))
 
+    def select_sgf_save_file(self):
+        return self._with_dialog_owner(lambda owner: super(WebDesk, self).select_sgf_save_file(parent=owner))
+
     def select_model_weight_file(self, game, *, parent=None):
         return self._with_dialog_owner(lambda owner: super(WebDesk, self).select_model_weight_file(game, parent=owner))
 
@@ -173,6 +176,10 @@ class WebDesk(Desk):
             self._args(args)
             opened, error = self.open_game()
             return {"recordOpened": opened, "recordOpenError": error}
+        elif action == "exportSgf":
+            self._args(args)
+            exported, error = self.export_sgf()
+            return {"sgfExported": exported, "sgfExportError": error}
         elif action == "listRecords":
             self._args(args)
             return {"recordLibrary": self.list_records()}
@@ -377,6 +384,7 @@ class WebDesk(Desk):
             "canNext": practice is None and cursor < len(self.record["moves"]),
             "hintLabel": ("获取提示", "标出区域", "查看变化", "已显示变化")[step],
             "hintDisabled": hint_disabled, "canAnalyze": bool(self.record["moves"]) and not self.active and practice is None,
+            "canExportSgf": bool(original),
             "canPass": self.can_pass(),
             "canScore": scoring and not self.record["scored"], "canResume": scoring,
             "busy": self.active,

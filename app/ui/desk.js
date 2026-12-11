@@ -371,6 +371,7 @@ const actions = {
   },
   refreshRecordLibrary: () => runLibraryAction("listRecords"),
   openExternalRecord: () => runLibraryAction("openRecord"),
+  exportSgf: () => runAction("exportSgf"),
   importModels: () => runAction("importModels"),
   toggleModelAnalysis: () => runAction("toggleModelAnalysis"),
   openModelDebug(trigger) {
@@ -489,7 +490,7 @@ function render(origin) {
     byId("last-move").hidden = !state.lastLabel;
     byId("move-separator").hidden = !state.lastLabel;
     updateText(byId("last-move"), state.lastLabel ? "末手 " + state.lastLabel : "");
-    byId("board-tools").hidden = mode === "practice" || (!state.moves && !state.canPass && !state.canScore && !state.canResume && !state.candidates?.length);
+    byId("board-tools").hidden = mode === "practice" || (!state.moves && !state.canPass && !state.canScore && !state.canResume && !state.candidates?.length && !state.canExportSgf);
     updateText(byId("review-step"), state.moves + " / " + state.total);
     byId("review-nav").hidden = mode === "practice";
     byId("practice-panel").hidden = !practice;
@@ -539,6 +540,7 @@ function render(origin) {
     showMoveNumbers,
     showHeatmap,
     hasMoves: Boolean(state?.moves),
+    canExportSgf: Boolean(state?.canExportSgf),
     hasCandidates: Boolean(state?.candidates?.length),
   }, actions);
   if (origin && reveal) {

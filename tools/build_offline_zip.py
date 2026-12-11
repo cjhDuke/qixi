@@ -27,6 +27,7 @@ APP_FILES = (
     "recycle_bin.py",
     "rules.py",
     "setup_katago.py",
+    "sgf.py",
     "remote_compute.py",
     "training.py",
     "web_desk.py",

@@ -35,7 +35,8 @@ POST 请求必须是 `application/json`，正文上限 64 KiB，顶层必须为�
 | `renameRecord` | `id`、`revision`、`title` | 校验列表条目版本后，原子更新棋谱的可选标题。标题去除首尾空白后最多 80 个字符，空串恢复默认标题。响应附加刷新后的 `recordLibrary` 和 `recordManageError`。 |
 | `deleteRecord` | `id`、`revision` | 校验列表条目版本后，把对应的一份 JSON 移到 Windows 回收站。响应同 `renameRecord`。 |
 | `deleteBranch` | `index`、`revision` | 按当前棋谱的 `branchRevision` 校验分支列表版本，只移除该分支并保存。删除活动分支会取消待处理的 AI 应手，回到原局的分支起点。响应附加 `branchDeleteError`。 |
-| `openRecord` | 无 | 从棋谱库显式打开外部 JSON 选择器。响应附加 `recordOpened`（布尔值）与 `recordOpenError`（空字符串表示取消或成功）。 |
+| `openRecord` | 无 | 从棋谱库打开外部棋谱选择器，同时接受棋习 JSON 与 SGF。SGF 导入后保存为棋习 JSON 并打开复盘，围棋与五子棋共用该入口。响应附加 `recordOpened`（布尔值）与 `recordOpenError`（空字符串表示取消或成功）。 |
+| `exportSgf` | 无 | 选择保存路径，把当前棋谱主线导出为 SGF（围棋 GM[1]、五子棋 GM[4]），保留贴点、结果与姓名元数据。响应附加 `sgfExported` 与 `sgfExportError`。 |
 | `importModels` | 无 | 打开模型导入选择器。可能等待用户处理对话框。 |
 | `setModelDebug` | `settings`，可选 `weights`、`analysis` | 同时设置搜索参数、对弈与分析共用的权重及 AI 开关。无效输入整体拒绝；切换当前棋种的权重或关停会取消旧任务，不重开棋局。 |
 | `toggleModelAnalysis` | 无 | 启动或关闭当前棋种的 AI 对弈与分析。关闭时立即取消当前模型任务；开启后如果正轮到 AI，则使用选定权重从当前局面继续。 |
@@ -50,7 +51,7 @@ POST 请求必须是 `application/json`，正文上限 64 KiB，顶层必须为�
 | `practiceStep`、`practiceReset`、`practiceExit`、`practiceSave` | 无 | 分别推进当前变化、从题目起点再试、退出到选中的关键手、保存学生试走。 |
 | `practiceLine` | `line` | 切到学生走法 `trial`、实战对照 `actual` 或参考变化 `reference`。 |
 
-状态对象由 `WebDesk.snapshot()` 构造。字段为 `game`（上述棋种标识）、`size`、`board`（扁平棋盘）、`mode`、`turn`、`ended`、`moves`、`total`、`last`、`lastLabel`、`status`、`notes`、`marks`、`dead`、`opponent`、`side`、`opponents`、`canPrevious`、`canNext`、`hintLabel`、`hintDisabled`、`canAnalyze`、`canPass`、`canScore`、`canResume`、`busy`、`lessons`、`selectedLesson`、`branches`、`activeBranch`、`practice`、`pv`、`movePoints`、`curve`、`candidates`。`opponents` 按四种棋种标识映射对手列表。`lessons` 和 `branches` 的条目均含 `index` 和 `ply`。`lessons.ply` 是棋面手数，跳过围棋恢复对弈标记。布尔能力字段用于界面显示，后端仍按实际状态校验动作。`pv` 在复盘且 `stage >= 3` 时返回 AI 参考变化点位数组（过滤 `PASS`），否则返回 `[]`。`movePoints` 返回全盘历史落子点位数组（`PASS` 对应 `None`，用于按需绘制手数标记）。`curve` 返回胜率走势数组 `[{"ply": int, "winrate": float}]`。`candidates` 返回当前选中关键手或 AI 候选点的数组 `[{"point": int, "weight": float}]`。
+状态对象由 `WebDesk.snapshot()` 构造。字段为 `game`（上述棋种标识）、`size`、`board`（扁平棋盘）、`mode`、`turn`、`ended`、`moves`、`total`、`last`、`lastLabel`、`status`、`notes`、`marks`、`dead`、`opponent`、`side`、`opponents`、`canPrevious`、`canNext`、`hintLabel`、`hintDisabled`、`canAnalyze`、`canExportSgf`、`canPass`、`canScore`、`canResume`、`busy`、`lessons`、`selectedLesson`、`branches`、`activeBranch`、`practice`、`pv`、`movePoints`、`curve`、`candidates`。`opponents` 按四种棋种标识映射对手列表。`lessons` 和 `branches` 的条目均含 `index` 和 `ply`。`lessons.ply` 是棋面手数，跳过围棋恢复对弈标记。布尔能力字段用于界面显示，后端仍按实际状态校验动作。`pv` 在复盘且 `stage >= 3` 时返回 AI 参考变化点位数组（过滤 `PASS`），否则返回 `[]`。`movePoints` 返回全盘历史落子点位数组（`PASS` 对应 `None`，用于按需绘制手数标记）。`curve` 返回胜率走势数组 `[{"ply": int, "winrate": float}]`。`candidates` 返回当前选中关键手或 AI 候选点的数组 `[{"point": int, "weight": float}]`。
 
 `modelDebug` 含当前 `settings`、`defaults`、`weights`、`weightDefaults`、`weightOptions`、`weightLabels`、`analysisEnabled`、`analysisDefaults`、`analysisBusyGame`、`importMessage` 和 `last`。`weightLabels` 将每个可选标识映射为显示文字，内置围棋模型会显示文件名。`setModelDebug` 的 `settings` 必须完整包含以下两个对象，不接受额外字段：
 

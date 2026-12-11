@@ -11,7 +11,7 @@ GitHub 的 `Windows checks` 在针对 `main` 的 PR 和 `main` 更新时运行�
 | Windows 启动 | `启动棋习.vbs` 和 `备用启动.cmd` 调用 `app/desk.py`，优先打开本地 Edge 应用窗口。Edge 不可用时使用 Tk 桌面。 |
 | 桌面界面 | `app/ui/index.html`、`desk.js` 和 `board.js`。`components.jsx` 和共享动效 `reveal.js` 打包到随软件分发的 `glisse-controls.js`。主题约定和构建命令见 [界面组件](../ui-components.md)。 |
 | 本机连接 | `app/web_host.py` 负责环回 HTTP、会话鉴权和窗口生命周期，`app/web_desk.py` 将界面操作交给 `Desk`。浏览器请求经队列交到 Tk 主线程，异步引擎结束后同步状态。Edge 棋谱库内的「打开外部 JSON…」文件框使用临时置顶父窗口，选择或取消后释放。 |
-| 对局与文件 | `app/desk.py` 管理开局、棋谱保存、复盘分支和权重导入。`app/game_library.py` 校验 `app/games/` 中的 JSON，并缓存按最后保存时间排序的摘要。围棋和五子棋局面由 `app/rules.py` 回放。Web 模式 `gomoku` 和 `gomoku15` 分别表示 9 路、15 路，棋谱用 `game=gomoku`、`size` 与对应的 `freestyle-9` 或 `freestyle-15` 区分。旧棋谱缺省尺寸为 9。 |
+| 对局与文件 | `app/desk.py` 管理开局、棋谱保存、复盘分支和权重导入。围棋与五子棋棋谱通过 `app/sgf.py` 统一导入导出 SGF（GM[1]/GM[4]），保留贴点、结果与姓名元数据。`app/game_library.py` 校验 `app/games/` 中的 JSON，并缓存按最后保存时间排序的摘要。围棋和五子棋局面由 `app/rules.py` 回放。Web 模式 `gomoku` 和 `gomoku15` 分别表示 9 路、15 路，棋谱用 `game=gomoku`、`size` 与对应的 `freestyle-9` 或 `freestyle-15` 区分。旧棋谱缺省尺寸为 9。 |
 | 引擎与训练报告 | `app/engines.py` 接 KataGo 和五子棋权重。内置五子棋三档是第 50、125、200 轮，目录为 `app/models/gomoku-checkpoints/`。`app/coach.py` 生成提示，内置档及旧实验档的棋谱分析用第 200 轮。原版训练数据在 `app/runs/local-4060/`，新版权重的对局记录在 `app/runs/gomoku-v2-50-125-200/`。 |
 | KataGo 云端训练 | `app/cloud_training.py` 下载校验官方 OpenCL 客户端，管理 `contribute` 子进程及本机管道凭据；Web 和 Tk 共用该管理器。`docs/cloud-training.md` 记录参与方式、显卡与停止语义；`tests/test_cloud_training.py` 验证凭据、安装校验和动作。 |
 | 离线打包 | 运行 `runtime\python.exe -B tools\build_offline_zip.py`，产物为 `dist/棋习-Windows-x64-离线版.zip`。包根包含启动脚本、`app/` 和随包 `runtime/`，按资源清单收录内置权重、CPU 版 KataGo、界面和两代报告。 |

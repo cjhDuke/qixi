@@ -69,7 +69,11 @@ class WebModalTests(unittest.TestCase):
         self.assertEqual(result, "chosen.json")
         dialog.assert_called_once_with(
             title="打开棋谱", initialdir=desk.SAVES,
-            filetypes=[("棋习棋谱", "*.json")], parent=self.owner)
+            filetypes=[("棋习棋谱与 SGF", "*.json *.sgf"),
+                       ("棋习 JSON 棋谱", "*.json"),
+                       ("SGF 棋谱", "*.sgf"),
+                       ("所有文件", "*.*")],
+            parent=self.owner)
         names = [name for name, _ in self.owner.calls]
         self.assertLess(names.index("update_idletasks"), names.index("update"))
         self.assertIn(("attributes", ("-topmost", False)), self.owner.calls)

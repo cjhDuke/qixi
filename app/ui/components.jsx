@@ -462,7 +462,7 @@ function RecordLibrary({ view, actions, onManage }) {
   return <RevealModal id="glass-record-library-dialog" open={view.recordLibraryOpen} trigger={view.recordLibraryTrigger}
     onOpenChange={actions.closeRecordLibrary} title={<span className="glass-setup-heading">棋谱库</span>}
     closeButton size="lg" className="qixi-record-library" footer={<>
-      <Button disabled={view.recordLibraryBusy} onClick={actions.openExternalRecord}>打开外部 JSON…</Button>
+      <Button disabled={view.recordLibraryBusy} onClick={actions.openExternalRecord}>打开外部棋谱…</Button>
       <Button disabled={view.recordLibraryBusy} onClick={actions.refreshRecordLibrary}>刷新</Button>
     </>}>
     <div className="record-library-content">
@@ -799,6 +799,7 @@ function DeskControls({ view, actions }) {
       {portal("board-tools", !view.practice && <>
         {view.hasMoves && <Button id="toggle-move-numbers" size="md" className="qixi-rounded-action" aria-pressed={view.showMoveNumbers} onClick={actions.toggleMoveNumbers}>{view.showMoveNumbers ? "隐藏手数" : "显示手数"}</Button>}
         {view.hasCandidates && <Button id="toggle-heatmap" size="md" className="qixi-rounded-action" aria-pressed={view.showHeatmap} onClick={actions.toggleHeatmap}>{view.showHeatmap ? "隐藏热力图" : "AI 热力图"}</Button>}
+        {view.canExportSgf && <Button id="export-sgf" size="md" className="qixi-rounded-action" onClick={actions.exportSgf}>导出 SGF</Button>}
         {view.canPass && <Button id="pass" size="md" className="qixi-rounded-action" onClick={actions.pass}>停着</Button>}
         {view.canResume && <Button id="resume" size="md" className="qixi-rounded-action" onClick={actions.resume}>恢复对弈</Button>}
         {view.canScore && <Button id="score" size="md" className="qixi-rounded-action" onClick={actions.score}>确认数子</Button>}
