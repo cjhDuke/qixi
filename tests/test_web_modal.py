@@ -75,6 +75,24 @@ class WebModalTests(unittest.TestCase):
                               {"play": True, "training": False, "contribution": False}})
         self.assertEqual(discarded, ["prepared"])
 
+    def test_password_session_rejects_unchecked_or_failed_tasks(self):
+        checks = {"analysis": False, "gomoku": False, "training": True, "contribution": False}
+        target = SimpleNamespace(alias="tester@example.com:2222", kind="password", checks=checks,
+                                 capabilities={"checked": checks, "training": False})
+        self.web.main_thread = threading.get_ident()
+        self.web.active = False
+        self.web._sync = lambda: None
+        self.web.engines = SimpleNamespace(set_remote=lambda value: None)
+        self.web.training = SimpleNamespace(set_remote=lambda value: None)
+        self.web.remote_sessions = SimpleNamespace(get=lambda token: target, discard=lambda token: None)
+        args = {"sessionId": "prepared", "roles": {"play": False, "training": True, "contribution": False}}
+        with self.assertRaisesRegex(ValueError, "尚未全部通过检查"):
+            self.web.dispatch("setRemotePasswordCompute", args)
+        self.assertIsNone(self.web.remote_compute["training"])
+        target.capabilities["training"] = True
+        self.web.dispatch("setRemotePasswordCompute", args)
+        self.assertIs(self.web.remote_compute["training"], target)
+
     def test_dialog_uses_mapped_temporary_owner_and_releases_it(self):
         def open_dialog(**kwargs):
             self.assertEqual(kwargs["parent"], self.owner)

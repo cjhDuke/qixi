@@ -101,7 +101,7 @@ class RemoteCompute:
     def check(self):
         process = self.popen("check", stderr=subprocess.PIPE)
         try:
-            output, _ = process.communicate(timeout=25)
+            output, _ = process.communicate(timeout=150)
         except subprocess.TimeoutExpired:
             stop_process(process)
             process.communicate()

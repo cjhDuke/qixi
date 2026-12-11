@@ -26,17 +26,17 @@ class Element {
 function fixture(api) {
   const names = ["compute-dialog", "compute-form", "compute-open", "training-room-compute", "compute-cancel", "compute-check",
     "compute-connect", "compute-apply-direct", "compute-local", "compute-check-result", "compute-error",
-    "compute-fingerprint", "compute-fingerprint-value", "compute-setup", "compute-setup-python",
+    "compute-fingerprint", "compute-fingerprint-value", "compute-play-games", "compute-play-note", "compute-setup", "compute-setup-python",
     "compute-setup-analysis", "compute-setup-model", "compute-setup-contribution", "compute-setup-gomoku", "compute-setup-note",
     "compute-install-python", "compute-install-analysis", "compute-install-model", "compute-install-contribution", "compute-install-gomoku",
-    "compute-install-status", "compute-recheck", "submit"];
+    "compute-install-status", "compute-prepare-all", "compute-recheck", "submit"];
   const nodes = Object.fromEntries(names.map(name => [name, new Element(name)]));
   const fields = Object.fromEntries(["command", "password", "play", "training", "contribution",
-    "role-play", "role-training", "role-contribution", "analysis-backend", "katago-backend", "torch-backend"].map(name => [name, new Element(name)]));
+    "role-play", "role-training", "role-contribution", "check-analysis", "check-gomoku", "analysis-backend", "katago-backend", "torch-backend"].map(name => [name, new Element(name)]));
   fields["analysis-backend"].value = "auto";
   fields["katago-backend"].value = "opencl";
   fields["torch-backend"].value = "cpu";
-  for (const name of ["role-play", "role-training", "role-contribution"]) fields[name].checked = true;
+  for (const name of ["role-play", "role-training", "role-contribution", "check-analysis", "check-gomoku"]) fields[name].checked = true;
   nodes["compute-form"].elements = { namedItem: name => fields[name] };
   nodes["compute-form"].querySelector = () => nodes.submit;
   nodes["compute-dialog"].showModal = function () { this.open = true; };
@@ -632,4 +632,106 @@ test("原有 SSH 别名配置仍可分别应用", async () => {
   await f.nodes["compute-form"].fire("submit");
   assert.deepEqual(requests[0], { action: "setRemoteCompute", args: {
     play: "play-alias", training: "training-alias", contribution: "old-alias" } });
+});
+
+
+test("连接与勾选变更只检查选择的任务和棋种", async () => {
+  const requests = [];
+  const f = fixture(async (endpoint, body) => {
+    requests.push({ endpoint, body: JSON.parse(JSON.stringify(body)) });
+    if (endpoint === "/api/compute-connect" || endpoint === "/api/compute-refresh") {
+      return { sessionId: endpoint.endsWith("refresh") ? "refreshed" : "prepared", host: "u@host:22",
+        capabilities: { python: "3.12", analysis: true, gomoku: true, training: true, contribution: true,
+          cuda: true, checked: body.checks, requirements: { python: true, analysisEngine: true,
+            goModel: true, contributionEngine: true, torch: true, torchRun: true, memfd: true } } };
+    }
+    throw new Error("unexpected endpoint");
+  });
+  f.context.openCompute();
+  f.fields.command.value = "ssh u@host";
+  f.fields.password.value = "test-password";
+  f.fields["check-analysis"].checked = false;
+  f.fields["role-contribution"].checked = false;
+  await f.nodes["compute-connect"].fire("click");
+  assert.deepEqual(requests[0].body.checks, { analysis: false, gomoku: true, training: true, contribution: false });
+  assert.equal(requests.filter(item => item.endpoint === "/api/compute-install").length, 0);
+  assert.equal(f.nodes["compute-apply-direct"].disabled, false);
+  f.fields["role-training"].checked = false;
+  await f.nodes["compute-form"].fire("input", { target: f.fields["role-training"] });
+  assert.equal(requests[1].endpoint, "/api/compute-refresh");
+  assert.deepEqual(requests[1].body.checks, { analysis: false, gomoku: true, training: false, contribution: false });
+  assert.equal(f.nodes["compute-apply-direct"].disabled, false);
+});
+
+test("一键准备只安装所选任务缺失的组件并逐项复查", async () => {
+  const requests = [];
+  const checks = { analysis: false, gomoku: false, training: true, contribution: true };
+  let status = { python: "3.12", analysis: false, gomoku: false, training: false, contribution: false,
+    cuda: false, gpuVendor: "nvidia", checked: checks, details: {}, requirements: { python: true,
+      analysisEngine: null, goModel: null, contributionEngine: false, torch: false, torchRun: null, memfd: true } };
+  const f = fixture(async (endpoint, body) => {
+    requests.push({ endpoint, body: JSON.parse(JSON.stringify(body)) });
+    if (endpoint === "/api/compute-connect") return { sessionId: "prepared", host: "u@host:22", capabilities: status };
+    if (endpoint === "/api/compute-install") return { jobId: body.component };
+    if (endpoint === "/api/compute-install-status") {
+      if (body.jobId === "contribution") status = { ...status, contribution: true,
+        requirements: { ...status.requirements, contributionEngine: true } };
+      if (body.jobId === "gomoku") status = { ...status, training: true, cuda: true,
+        requirements: { ...status.requirements, torch: true, torchRun: true } };
+      return { state: "finished", message: "完成", result: {
+        sessionId: "after-" + body.jobId, host: "u@host:22", capabilities: status } };
+    }
+    throw new Error("unexpected endpoint");
+  });
+  f.context.openCompute();
+  f.fields.command.value = "ssh u@host";
+  f.fields.password.value = "test-password";
+  f.fields["role-play"].checked = false;
+  await f.nodes["compute-connect"].fire("click");
+  assert.equal(f.nodes["compute-prepare-all"].hidden, false);
+  assert.equal(f.nodes["compute-apply-direct"].disabled, true);
+  await f.nodes["compute-prepare-all"].fire("click");
+  const installs = requests.filter(item => item.endpoint === "/api/compute-install");
+  assert.deepEqual(installs.map(item => [item.body.component, item.body.variant]),
+    [["contribution", "cuda"], ["gomoku", "cuda"]]);
+  assert.equal(installs[1].body.sessionId, "after-contribution");
+  assert.equal(f.nodes["compute-prepare-all"].hidden, true);
+  assert.equal(f.nodes["compute-apply-direct"].disabled, false);
+});
+
+test("一键准备遇到无法确认的分析后端时不会猜测下载", async () => {
+  const requests = [];
+  const checks = { analysis: true, gomoku: false, training: false, contribution: false };
+  const f = fixture(async (endpoint, body) => {
+    requests.push(endpoint);
+    if (endpoint === "/api/compute-connect") return { sessionId: "prepared", host: "u@host:22", capabilities: {
+      python: "3.12", analysis: false, gomoku: false, training: false, contribution: false,
+      cuda: false, checked: checks, details: {}, requirements: { python: true, analysisEngine: false,
+        goModel: false, analysisBackend: "", torch: null, contributionEngine: null } } };
+    throw new Error("unexpected endpoint");
+  });
+  f.context.openCompute();
+  f.fields.command.value = "ssh u@host";
+  f.fields.password.value = "test-password";
+  f.fields["check-gomoku"].checked = false;
+  f.fields["role-training"].checked = false;
+  f.fields["role-contribution"].checked = false;
+  await f.nodes["compute-connect"].fire("click");
+  await f.nodes["compute-prepare-all"].fire("click");
+  assert.deepEqual(requests, ["/api/compute-connect"]);
+  assert.match(f.nodes["compute-error"].textContent, /没有检测到完全匹配/);
+});
+
+
+test("选择对局时至少要准备一个棋种", async () => {
+  const requests = [];
+  const f = fixture(async endpoint => { requests.push(endpoint); throw new Error("unexpected endpoint"); });
+  f.context.openCompute();
+  f.fields.command.value = "ssh u@host";
+  f.fields.password.value = "test-password";
+  f.fields["check-analysis"].checked = false;
+  f.fields["check-gomoku"].checked = false;
+  await f.nodes["compute-connect"].fire("click");
+  assert.deepEqual(requests, []);
+  assert.match(f.nodes["compute-check-result"].textContent, /至少一种.*对局棋种/);
 });

@@ -314,7 +314,7 @@ class RemoteInstallTests(unittest.TestCase):
                 status = json.loads(output.getvalue())
                 self.assertEqual(status["requirements"]["memfd"], available)
 
-    def test_check_recommends_matching_cuda_analysis_backend(self):
+    def test_analysis_backend_is_not_assumed_from_pytorch_libraries(self):
         spec = importlib.util.spec_from_file_location("test_backend_check_worker", ROOT / "tools" / "remote_worker.py")
         worker = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(worker)
@@ -334,12 +334,246 @@ class RemoteInstallTests(unittest.TestCase):
                      patch.object(worker, "APP", ROOT / "missing-test-app"), \
                      patch.object(worker, "katago", side_effect=FileNotFoundError), \
                      patch.object(worker, "memfd_available", return_value=False), \
+                     patch.object(worker, "_gpu_vendor", return_value=""), \
+                     patch.object(worker, "_system_analysis_backend", return_value=""), \
                      contextlib.redirect_stdout(output):
                     worker.check()
                 status = json.loads(output.getvalue())
-                self.assertEqual(status["requirements"]["analysisBackend"], expected)
+                self.assertEqual(worker._analysis_backend(cuda, worker._cudnn_text(cudnn)), expected)
+                self.assertEqual(status["requirements"]["analysisBackend"], "")
                 self.assertEqual(status["cudaVersion"], cuda)
                 self.assertEqual(status["cudnnVersion"], worker._cudnn_text(cudnn))
+
+    def test_only_selected_contribution_is_checked(self):
+        spec = importlib.util.spec_from_file_location("test_selected_worker", ROOT / "tools" / "remote_worker.py")
+        worker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(worker)
+        selected = {"analysis": False, "gomoku": False, "training": False, "contribution": True}
+        version = SimpleNamespace(stdout=b"KataGo v1.18.1\nsupport contributing\n", returncode=0)
+        output = io.StringIO()
+        with patch.object(worker, "_gpu_vendor", return_value="nvidia"), \
+             patch.object(worker, "katago", return_value="/fake/katago") as katago, \
+             patch.object(worker.subprocess, "run", return_value=version), \
+             patch.object(worker, "_system_analysis_backend") as analysis_probe, \
+             patch.object(worker, "_test_torch") as torch_probe, \
+             patch.object(worker, "memfd_available", return_value=True), \
+             patch.object(worker, "_contribution_network", return_value=True), \
+             contextlib.redirect_stdout(output):
+            worker.check(selected)
+        status = json.loads(output.getvalue())
+        self.assertEqual(status["checked"], selected)
+        self.assertTrue(status["contribution"])
+        self.assertIsNone(status["requirements"]["torch"])
+        katago.assert_called_once_with("contribution")
+        analysis_probe.assert_not_called()
+        torch_probe.assert_not_called()
+        self.assertIn("尚未验证", status["details"]["contribution"])
+
+    def test_go_analysis_is_not_ready_until_model_and_inference_are_checked(self):
+        spec = importlib.util.spec_from_file_location("test_selected_go_worker", ROOT / "tools" / "remote_worker.py")
+        worker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(worker)
+        selected = {"analysis": True, "gomoku": False, "training": False, "contribution": False}
+        version = SimpleNamespace(stdout=b"KataGo v1.16.3\n", returncode=0)
+        output = io.StringIO()
+        with patch.object(worker, "APP", ROOT / "missing-test-app"), \
+             patch.object(worker, "_gpu_vendor", return_value="nvidia"), \
+             patch.object(worker, "_system_analysis_backend", return_value="cuda128"), \
+             patch.object(worker, "katago", return_value="/fake/katago") as katago, \
+             patch.object(worker.subprocess, "run", return_value=version), \
+             patch.object(worker, "_test_torch") as torch_probe, \
+             patch.object(worker, "_test_go_analysis") as go_probe, \
+             patch.object(worker, "_contribution_network") as network, \
+             contextlib.redirect_stdout(output):
+            worker.check(selected)
+        status = json.loads(output.getvalue())
+        self.assertFalse(status["analysis"])
+        self.assertTrue(status["requirements"]["analysisEngine"])
+        self.assertFalse(status["requirements"]["goModel"])
+        self.assertEqual(status["requirements"]["analysisBackend"], "cuda128")
+        self.assertIn("尚未验证", status["details"]["analysis"])
+        katago.assert_called_once_with("analysis")
+        torch_probe.assert_not_called()
+        go_probe.assert_not_called()
+        network.assert_not_called()
+
+    def test_selected_training_reuses_an_existing_gpu_python(self):
+        selected = {"analysis": False, "gomoku": False, "training": True, "contribution": False}
+        cpu = {"requirements": {"torch": True, "torchRun": True}, "cuda": False}
+        gpu = {"requirements": {"torch": True, "torchRun": True}, "cuda": True}
+        with patch.object(ssh, "_detect_python", return_value="/home/a/bin/python"), \
+             patch.object(ssh, "_python_candidates", return_value=["/home/a/bin/python", "/home/b/bin/python"]), \
+             patch.object(ssh, "_check_worker", side_effect=lambda client, root, python, checks:
+                          cpu if python == "/home/a/bin/python" else gpu) as check:
+            python, status = ssh._checked_python(object(), "/home/a/.qixi/workers/" + "a" * 20, selected)
+        self.assertEqual(python, "/home/b/bin/python")
+        self.assertEqual(status, gpu)
+        self.assertTrue(all(call.args[3] == selected for call in check.call_args_list))
+
+    def test_real_cpu_network_and_backward_smoke(self):
+        spec = importlib.util.spec_from_file_location("test_torch_smoke_worker", ROOT / "tools" / "remote_worker.py")
+        worker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(worker)
+        import torch
+        from az import Network
+        self.assertTrue(worker._test_torch(torch, Network, False, True))
+
+    def test_cudnn_8_and_9_versions_are_normalized(self):
+        spec = importlib.util.spec_from_file_location("test_cudnn_version_worker", ROOT / "tools" / "remote_worker.py")
+        worker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(worker)
+        self.assertEqual(worker._cudnn_text(8907), "8.9.7")
+        self.assertEqual(worker._cudnn_text(90800), "9.8.0")
+
+    def test_selected_checks_are_sent_to_the_worker_over_stdin(self):
+        selected = {"analysis": False, "gomoku": False, "training": True, "contribution": False}
+
+        class Input(io.BytesIO):
+            saved = b""
+            def close(self):
+                self.saved = self.getvalue()
+                super().close()
+
+        class Channel:
+            def recv_exit_status(self): return 0
+
+        class Output(io.BytesIO):
+            channel = Channel()
+
+        class Client:
+            def __init__(self): self.input = Input()
+            def exec_command(self, command, timeout):
+                value = {"protocol": 1, "analysis": False, "gomoku": False, "training": True,
+                         "contribution": False, "cuda": False}
+                return self.input, Output(json.dumps(value).encode()), io.BytesIO()
+
+        client = Client()
+        ssh._check_worker(client, "/home/test/.qixi/workers/" + "a" * 20, "python3", selected)
+        self.assertEqual(json.loads(client.input.saved), selected)
+
+    def test_incompatible_python_reuses_a_compatible_venv_candidate(self):
+        from unittest.mock import MagicMock
+        target = SimpleNamespace(root="/home/test/.qixi/workers/" + "a" * 20, python="/home/a/bin/python")
+        client = MagicMock()
+        client.open_sftp.return_value.__enter__.return_value = MagicMock()
+        commands = []
+
+        def run(client, command, cancel, timeout=120, on_line=None):
+            commands.append(command)
+            return 0, ""
+
+        with patch.object(setup, "_probe_python", side_effect=lambda client, path:
+                          "3.13" if path == target.python else "3.12"), \
+             patch.object(setup, "_python_candidates", return_value=["/home/b/bin/python"]), \
+             patch.object(setup, "_run", side_effect=run), \
+             patch.object(setup, "_run_required", return_value="") as required, \
+             patch.object(setup, "_new_directory", return_value="/managed/env"), \
+             patch.object(setup, "_ready"), \
+             patch.object(setup, "_install_python") as install_python:
+            result = setup._install_gomoku(client, target, "cpu", lambda _: None, threading.Event())
+        self.assertEqual(result, "/managed/env/bin/python")
+        self.assertTrue(any("/home/b/bin/python -m venv" in call.args[1] for call in required.call_args_list))
+        self.assertTrue(any("/home/b/bin/python" in command and "ensurepip" in command for command in commands))
+        install_python.assert_not_called()
+
+    def test_system_cuda_match_checks_driver_and_system_libraries(self):
+        import ctypes
+        spec = importlib.util.spec_from_file_location("test_system_cuda_worker", ROOT / "tools" / "remote_worker.py")
+        worker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(worker)
+
+        class Driver:
+            def cuInit(self, flags): return 0
+            def cuDeviceGetCount(self, count):
+                count._obj.value = 1
+                return 0
+
+        class Runtime:
+            def cudaRuntimeGetVersion(self, version):
+                version._obj.value = 12080
+                return 0
+
+        class VersionFunction:
+            restype = None
+            def __call__(self): return 90800
+
+        libraries = {"libcuda.so.1": Driver(), "libcudart.so.12": Runtime(),
+                     "libcudnn.so.9": SimpleNamespace(cudnnGetVersion=VersionFunction())}
+        with patch.object(ctypes, "CDLL", side_effect=lambda name: libraries[name]):
+            self.assertEqual(worker._system_analysis_backend(), "cuda128")
+
+    def test_named_conda_environment_is_discovered(self):
+        server = LiveSSHFixture()
+        self.addCleanup(server.close)
+        address = ssh.SSHAddress("127.0.0.1", server.port, "tester")
+        client = ssh._connect(address, "test-only-password", ssh._fingerprint(server.key))
+        self.addCleanup(client.close)
+        base = "/home/test/miniconda3"
+        server.fs.dirs.update({base, base + "/envs", base + "/envs/gpu", base + "/envs/gpu/bin"})
+        server.fs.files[base + "/envs/gpu/bin/python"] = bytearray(b"python")
+        candidates = ssh._python_candidates(client, "/home/test/.qixi/workers/" + "a" * 20)
+        self.assertIn(base + "/envs/gpu/bin/python", candidates)
+
+    def test_invalid_check_selection_is_rejected_before_connecting(self):
+        invalid = {"analysis": False, "gomoku": False, "training": False, "contribution": False}
+        with patch.object(ssh, "_connect") as connect:
+            with self.assertRaises(ValueError):
+                ssh.connect_and_prepare("ssh tester@example.com", "placeholder", checks=invalid)
+        connect.assert_not_called()
+
+    def test_go_smoke_sends_a_small_analysis_and_stops_its_process(self):
+        spec = importlib.util.spec_from_file_location("test_go_smoke_worker", ROOT / "tools" / "remote_worker.py")
+        worker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(worker)
+
+        class Input(io.StringIO):
+            saved = ""
+            def close(self):
+                self.saved = self.getvalue()
+                super().close()
+
+        class Process:
+            def __init__(self):
+                self.stdin = Input()
+                self.stdout = io.StringIO('{"id":"qixi-check","rootInfo":{"visits":1}}\n')
+                self.running = True
+            def poll(self): return None if self.running else 0
+            def terminate(self): self.running = False
+            def wait(self, timeout=None): return 0
+
+        process = Process()
+        with patch.object(worker.subprocess, "Popen", return_value=process):
+            ok, detail = worker._test_go_analysis("/fake/katago", "/fake/model")
+        self.assertTrue(ok)
+        self.assertIn("已通过", detail)
+        self.assertEqual(json.loads(process.stdin.saved)["maxVisits"], 1)
+        self.assertFalse(process.running)
+
+    def test_no_numpy_download_when_both_network_sources_fail(self):
+        from unittest.mock import MagicMock
+        target = SimpleNamespace(root="/home/test/.qixi/workers/" + "a" * 20, python="/home/a/bin/python")
+        client = MagicMock()
+        client.open_sftp.return_value.__enter__.return_value = MagicMock()
+        with patch.object(setup, "_probe_python", return_value="3.12"), \
+             patch.object(setup, "_run", return_value=(0, "")) as run, \
+             patch.object(setup, "_run_required", return_value="") as required, \
+             patch.object(setup, "_network_available", return_value=False), \
+             patch.object(setup, "_new_directory", return_value="/managed/env"):
+            with self.assertRaisesRegex(RuntimeError, "官方源和镜像"):
+                setup._install_gomoku(client, target, "cpu", lambda _: None, threading.Event())
+        self.assertFalse(any(" -m pip " in call.args[1] for call in run.call_args_list))
+        self.assertFalse(any(" -m pip " in call.args[1] for call in required.call_args_list))
+
+    def test_check_command_accepts_the_json_selection_frame(self):
+        import os
+        import subprocess
+        selected = {"analysis": False, "gomoku": False, "training": False, "contribution": False}
+        result = subprocess.run([sys.executable, "-B", str(ROOT / "tools" / "remote_worker.py"), "check"],
+                                cwd=ROOT, input=(json.dumps(selected) + "\n").encode(),
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15,
+                                env={**os.environ, "QIXI_REMOTE_PYTHON_LOCKED": "1"}, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))
+        self.assertEqual(json.loads(result.stdout)["checked"], selected)
 
     def test_analysis_assets_include_supported_cuda_builds(self):
         expected = {
@@ -556,13 +790,18 @@ class RemoteInstallTests(unittest.TestCase):
         server.fs.dirs.update(("/home/test/.qixi", "/home/test/.qixi/managed"))
         target = SimpleNamespace(root=root)
         python = "/home/test/.qixi/managed/python-0000000000000001-12345678/python/bin/python3.12"
+        def remote_run(client, command, cancel, timeout=120, on_line=None):
+            return (0, "") if "import venv, ensurepip, ssl" in command or "QIXI_NETWORK_CHECK" in command else (1, "offline")
+
         with patch.object(setup, "_detect_python", return_value=python), \
-             patch.object(setup, "_run", return_value=(1, "offline")), \
+             patch.object(setup, "_run", side_effect=remote_run) as run, \
              patch.object(setup, "_run_required", return_value="") as command:
             env_python = setup._install_gomoku(client, target, "cuda", lambda _: None, threading.Event())
         calls = [args.args[1] for args in command.call_args_list]
+        attempts = [args.args[1] for args in run.call_args_list]
         self.assertTrue(any("pypi.tuna.tsinghua.edu.cn/simple" in item for item in calls))
-        self.assertTrue(any("download.pytorch.org/whl/cu124" in item and "torch==2.5.0" in item for item in calls))
+        self.assertTrue(any("download.pytorch.org/whl/cu124" in item and "torch==2.5.0" in item for item in attempts))
+        self.assertTrue(any("mirrors.aliyun.com/pytorch-wheels/cu124/" in item and "torch==2.5.0+cu124" in item for item in calls))
         folder = env_python.removesuffix("/bin/python")
         self.assertEqual(bytes(server.fs.files[folder + "/.qixi-ready"]), b"qixi-managed-v1\n")
 
@@ -762,6 +1001,16 @@ class RemoteInstallTests(unittest.TestCase):
                 status, refreshed = post("/api/compute-refresh", {"sessionId": fresh})
                 self.assertEqual(status, 200)
                 self.assertTrue(refreshed["capabilities"]["contribution"])
+                checks = {"analysis": False, "gomoku": False, "training": True, "contribution": False}
+                with patch.object(ssh, "connect_and_prepare", return_value=(target, capabilities)) as connect:
+                    status, handoff = post("/api/compute-connect", {"command": "ssh tester@example.com",
+                        "password": "test-only", "fingerprint": "", "checks": checks})
+                    self.assertEqual(status, 200)
+                    self.assertEqual(connect.call_args.kwargs["checks"], checks)
+                with patch.object(setup, "recheck", return_value=(target, capabilities)) as recheck:
+                    status, _ = post("/api/compute-refresh", {"sessionId": handoff["sessionId"], "checks": checks})
+                    self.assertEqual(status, 200)
+                    self.assertEqual(recheck.call_args.kwargs["checks"], checks)
                 connection.close()
             finally:
                 root.callbacks["WM_DELETE_WINDOW"]()

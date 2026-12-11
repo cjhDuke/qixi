@@ -632,6 +632,47 @@ let preparedCompute = null;
 let computeInstalling = false;
 let activeComputeConnect = null;
 let lastDirectCompute = null;
+let computeBackendTouched = { contribution: false, gomoku: false };
+
+function selectedComputeChecks() {
+  const play = computeForm.elements.namedItem("role-play").checked;
+  return {
+    analysis: play && computeForm.elements.namedItem("check-analysis").checked,
+    gomoku: play && computeForm.elements.namedItem("check-gomoku").checked,
+    training: computeForm.elements.namedItem("role-training").checked,
+    contribution: computeForm.elements.namedItem("role-contribution").checked,
+  };
+}
+
+function checksMatch(status, checks) {
+  return !status?.checked || Object.entries(checks).every(([key, selected]) => status.checked[key] === selected);
+}
+
+function computeSelectionIssue(checks) {
+  if (computeForm.elements.namedItem("role-play").checked && !checks.analysis && !checks.gomoku) {
+    return "请选择至少一种需要准备的对局棋种。";
+  }
+  return Object.values(checks).some(Boolean) ? "" : "请选择至少一个需要检查的任务或棋种。";
+}
+
+function computeReady(status, checks) {
+  if (!status || computeSelectionIssue(checks) || status.requirements?.python === false) return false;
+  if (!status.checked) return true;
+  return checksMatch(status, checks)
+    && Object.entries(checks).every(([key, selected]) => !selected || status[key] === true);
+}
+
+function missingComputeComponents(status, checks) {
+  const requirements = status?.requirements;
+  if (!requirements) return [];
+  if (requirements.python === false) return ["python"];
+  const components = [];
+  if (checks.analysis && requirements.analysisEngine === false) components.push("analysis");
+  if (checks.analysis && requirements.goModel === false) components.push("model");
+  if (checks.contribution && requirements.contributionEngine === false) components.push("contribution");
+  if ((checks.gomoku || checks.training) && requirements.torch === false) components.push("gomoku");
+  return components;
+}
 
 function cancelDirectConnect() {
   if (!activeComputeConnect) return;
@@ -643,9 +684,12 @@ function cancelDirectConnect() {
 function setupBusy(busy) {
   computeInstalling = busy;
   for (const id of ["compute-install-python", "compute-install-analysis", "compute-install-model", "compute-install-contribution",
-    "compute-install-gomoku", "compute-recheck", "compute-connect", "compute-check"]) byId(id).disabled = busy;
+    "compute-install-gomoku", "compute-prepare-all", "compute-recheck", "compute-connect", "compute-check"]) byId(id).disabled = busy;
+  for (const name of ["role-play", "role-training", "role-contribution", "check-analysis", "check-gomoku"]) {
+    computeForm.elements.namedItem(name).disabled = busy;
+  }
   byId("compute-apply-direct").disabled = busy || !preparedCompute
-    || lastDirectCompute?.capabilities?.requirements?.python === false;
+    || !computeReady(lastDirectCompute?.capabilities, selectedComputeChecks());
 }
 
 function invalidateAliasCheck(disabled = false) {
@@ -658,53 +702,78 @@ function showDirectCompute(result) {
   const requirements = status.requirements;
   const analysisBackend = computeForm.elements.namedItem("analysis-backend");
   if (analysisBackend && !analysisBackend.value) analysisBackend.value = "auto";
+  const checks = selectedComputeChecks();
   const play = computeForm.elements.namedItem("role-play").checked;
-  const training = computeForm.elements.namedItem("role-training").checked;
-  const contribution = computeForm.elements.namedItem("role-contribution").checked;
-  const checks = [["analysis", "围棋", play], ["gomoku", "五子棋", play],
-    ["training", "自对弈训练", training], ["contribution", "官方贡献", contribution]];
-  const lines = checks.filter(([, , enabled]) => enabled)
-    .map(([key, label]) => `${label}：${status[key] ? "可用" : status.details?.[key] || "缺少远程依赖"}`);
+  byId("compute-play-games").hidden = !play;
+  byId("compute-play-note").hidden = !play;
+  const labels = [["analysis", "围棋"], ["gomoku", "五子棋"],
+    ["training", "自对弈训练"], ["contribution", "官方贡献"]];
+  const lines = labels.filter(([key]) => checks[key]).map(([key, label]) => {
+    const detail = status.checked && !status.checked[key] ? "尚未检查"
+      : status.details?.[key] || (status[key] ? "可用" : "缺少远程依赖");
+    return `${label}：${detail}`;
+  });
   lastDirectCompute = result;
   preparedCompute = result.sessionId;
   computeForm.elements.namedItem("password").value = "";
   byId("compute-fingerprint").hidden = true;
-  byId("compute-apply-direct").disabled = computeInstalling || requirements?.python === false;
+  byId("compute-apply-direct").disabled = computeInstalling || !computeReady(status, checks);
   const preview = byId("compute-check-result");
   preview.hidden = false;
-  const gpuVersion = status.cuda && (status.cudaVersion || status.cudnnVersion)
-    ? `（CUDA ${status.cudaVersion || "未知"}${status.cudnnVersion ? ` / cuDNN ${status.cudnnVersion}` : ""}）`
+  const gpuVersion = status.cuda && (status.cudaVersion || status.cudnnVersion || status.hipVersion)
+    ? status.hipVersion ? `（ROCm ${status.hipVersion}）`
+      : `（CUDA ${status.cudaVersion || "未知"}${status.cudnnVersion ? ` / cuDNN ${status.cudnnVersion}` : ""}）`
     : "";
-  const gpu = play || training ? [`PyTorch GPU：${status.cuda ? "可用" : "未检测到（五子棋将使用 CPU）"}${gpuVersion}`] : [];
-  updateText(preview, [`已连接 ${result.host}（Python ${status.python || "未检测到"}）`, ...lines, ...gpu,
-    "选择需要的任务后点击“使用这台主机”。"].join("\n"));
+  const gpuState = requirements?.torch === false ? "尚未安装"
+    : status.cuda ? (requirements?.torchRun === false ? "已检测到，运算未通过" : "可用")
+      : "未检测到（五子棋将使用 CPU）";
+  const gpu = checks.gomoku || checks.training ? [`PyTorch GPU：${gpuState}${gpuVersion}`] : [];
+  const disk = Number.isFinite(status.diskFreeBytes)
+    ? [`服务器可用空间：${(status.diskFreeBytes / (1024 ** 3)).toFixed(1)} GiB`] : [];
+  const ready = computeSelectionIssue(checks) || (status.checked && !computeReady(status, checks)
+    ? "所选项目尚未全部通过检查，请先处理缺失项或调整选择。" : "选择需要的任务后点击“使用这台主机”。");
+  updateText(preview, [`已连接 ${result.host}（Python ${status.python || "未检测到"}）`, ...lines, ...gpu, ...disk, ready].join("\n"));
   byId("compute-setup").hidden = !requirements;
   if (!requirements) return;
   const pythonMissing = requirements.python === false;
   byId("compute-setup-python").hidden = !pythonMissing;
-  byId("compute-setup-analysis").hidden = pythonMissing || !play || requirements.analysisEngine !== false;
-  byId("compute-setup-model").hidden = pythonMissing || !play || requirements.goModel !== false;
-  byId("compute-setup-contribution").hidden = pythonMissing || !contribution || requirements.contributionEngine !== false;
-  byId("compute-setup-gomoku").hidden = pythonMissing || !(play || training) || (requirements.torch !== false && status.cuda);
-  updateText(byId("compute-install-analysis"), requirements.analysisInstalled ? "重新下载" : "下载并安装");
+  byId("compute-setup-analysis").hidden = pythonMissing || !checks.analysis
+    || (requirements.analysisEngine !== false && requirements.analysisRun !== false);
+  byId("compute-setup-model").hidden = pythonMissing || !checks.analysis || requirements.goModel !== false;
+  byId("compute-setup-contribution").hidden = pythonMissing || !checks.contribution || requirements.contributionEngine !== false;
+  byId("compute-setup-gomoku").hidden = pythonMissing || !(checks.gomoku || checks.training)
+    || (requirements.torch !== false && requirements.torchRun !== false && status.cuda);
+  byId("compute-prepare-all").hidden = Boolean(computeSelectionIssue(checks))
+    || !missingComputeComponents(status, checks).length || !checksMatch(status, checks);
+  updateText(byId("compute-install-analysis"), requirements.analysisInstalled ? "下载其他版本" : "下载并安装");
   updateText(byId("compute-install-contribution"), requirements.contributionInstalled ? "下载其他版本" : "下载并安装");
+  if (!computeBackendTouched.contribution && ["nvidia", "amd", "intel"].includes(status.gpuVendor)) {
+    computeForm.elements.namedItem("katago-backend").value = status.gpuVendor === "nvidia" ? "cuda"
+      : status.gpuVendor === "amd" ? "rocm" : "opencl";
+  }
+  if (!computeBackendTouched.gomoku && ["nvidia", "amd"].includes(status.gpuVendor)) {
+    computeForm.elements.namedItem("torch-backend").value = status.gpuVendor === "nvidia" ? "cuda" : "rocm";
+  }
   const notes = [];
   if (pythonMissing) notes.push("未在棋习环境、PATH 或常见 Conda 路径找到 Python 3.10+；"
     + "可点击安装独立 Python，之后继续安装其他组件。服务器需要 Linux x86_64 和 tar。 ");
-  if (play && requirements.goModel === false) notes.push("首次围棋分析会从本机同步默认模型；若本机缺失，请先点击“准备并上传”。官方贡献不需要它。 ");
-  if (play && requirements.analysisEngine === false) {
+  if (checks.analysis && requirements.goModel === false) notes.push("默认围棋模型可从本机同步；本机缺失时会下载。 ");
+  if (checks.analysis && requirements.analysisEngine === false) {
     if (requirements.analysisBackend) {
-      notes.push(`检测到可匹配的 ${analysisBackendNames[requirements.analysisBackend] || requirements.analysisBackend} 分析包；仅远程下围棋/复盘时需要。 `);
+      notes.push(`系统运行库与 ${analysisBackendNames[requirements.analysisBackend] || requirements.analysisBackend} 分析包匹配；安装后仍会验证推理。 `);
     } else if (status.cuda) {
-      notes.push("检测到 CUDA，但无法确认它与 KataGo v1.16.3 分析包完全匹配；自动选择不会退回 OpenCL，请明确选择后端。 ");
+      notes.push("无法确认系统运行库与围棋分析包完全匹配；自动选择不会退回 OpenCL，请明确选择后端。 ");
     } else {
-      notes.push("围棋分析引擎不会自动安装；只做官方贡献时请取消“对局与分析”。 ");
+      notes.push("无法自动确认围棋分析后端，请根据服务器环境选择。 ");
     }
   }
-  if (contribution && requirements.memfd === false) notes.push("服务器缺少 Linux memfd 支持，暂不能运行官方贡献。 ");
-  if (contribution && requirements.contributionEngine === false) notes.push(requirements.contributionInstalled
+  if (checks.contribution && requirements.memfd === false) notes.push("服务器缺少 Linux memfd 支持，暂不能运行官方贡献。 ");
+  if (checks.contribution && requirements.contributionEngine === false) notes.push(requirements.contributionInstalled
     ? "引擎已下载，请先处理上面的运行库提示；需要切换后端时可下载其他版本。 "
     : "显卡驱动与 OpenCL/CUDA/ROCm 运行库需要服务器预先具备。 ");
+  if (status.gpuVendor && missingComputeComponents(status, checks).some(item => ["gomoku", "contribution"].includes(item))) {
+    notes.push("已按检测到的显卡推荐安装版本，请核对服务器驱动；安装后会再次检查。 ");
+  }
   byId("compute-setup-note").hidden = !notes.length;
   updateText(byId("compute-setup-note"), notes.join(""));
 }
@@ -713,6 +782,7 @@ function resetDirectCompute() {
   computeFingerprint = "";
   preparedCompute = null;
   lastDirectCompute = null;
+  computeBackendTouched = { contribution: false, gomoku: false };
   setupBusy(false);
   computeForm.elements.namedItem("password").value = "";
   byId("compute-fingerprint").hidden = true;
@@ -731,6 +801,8 @@ function openCompute() {
   resetDirectCompute();
   byId("compute-error").hidden = true;
   byId("compute-check-result").hidden = true;
+  byId("compute-play-games").hidden = !computeForm.elements.namedItem("role-play").checked;
+  byId("compute-play-note").hidden = byId("compute-play-games").hidden;
   computeDialog.showModal();
 }
 
@@ -749,15 +821,24 @@ computeForm.addEventListener("keydown", event => {
     byId("compute-connect").click();
   }
 });
-computeForm.addEventListener("input", event => {
-  if (event.target.name?.startsWith("role-")) {
+computeForm.addEventListener("input", async event => {
+  if (event.target.name?.startsWith("role-") || event.target.name?.startsWith("check-")) {
     if (lastDirectCompute && preparedCompute) {
       invalidateAliasCheck(Boolean(activeComputeConnect) || computeInstalling);
       showDirectCompute(lastDirectCompute);
+      if (lastDirectCompute.capabilities?.checked && !computeSelectionIssue(selectedComputeChecks())) {
+        await refreshDirectCompute();
+      }
+    } else {
+      byId("compute-play-games").hidden = !computeForm.elements.namedItem("role-play").checked;
+      byId("compute-play-note").hidden = byId("compute-play-games").hidden;
     }
     return;
   }
-  if (["katago-backend", "torch-backend"].includes(event.target.name)) return;
+  if (["katago-backend", "torch-backend"].includes(event.target.name)) {
+    computeBackendTouched[event.target.name === "katago-backend" ? "contribution" : "gomoku"] = true;
+    return;
+  }
   if (["play", "training", "contribution"].includes(event.target.name)) {
     invalidateAliasCheck(Boolean(activeComputeConnect) || computeInstalling);
     if (!activeComputeConnect && !computeInstalling && !preparedCompute) byId("compute-check-result").hidden = true;
@@ -794,6 +875,8 @@ byId("compute-connect").addEventListener("click", async event => {
   byId("compute-install-status").hidden = true;
   byId("compute-apply-direct").disabled = true;
   if (!command || !password) { updateText(preview, "请填写 SSH 命令和登录密码。"); return; }
+  const checks = selectedComputeChecks();
+  if (computeSelectionIssue(checks)) { updateText(preview, computeSelectionIssue(checks)); return; }
   const version = ++computeRevision;
   invalidateAliasCheck(true);
   button.disabled = true;
@@ -810,9 +893,10 @@ byId("compute-connect").addEventListener("click", async event => {
   }, 800);
   updateText(preview, "正在建立 SSH 连接…");
   try {
-    const result = await api("/api/compute-connect", { command, password, fingerprint: computeFingerprint, progressId });
+    const result = await api("/api/compute-connect", { command, password, fingerprint: computeFingerprint, progressId, checks });
     if (version !== computeRevision || !computeDialog.open) return;
     showDirectCompute(result);
+    if (!checksMatch(result.capabilities, selectedComputeChecks())) await refreshDirectCompute();
   } catch (error) {
     if (version !== computeRevision || !computeDialog.open) return;
     if (error.details?.fingerprint) {
@@ -835,69 +919,95 @@ byId("compute-connect").addEventListener("click", async event => {
     }
   }
 });
-for (const [id, component, variantField] of [
-  ["compute-install-python", "python", null], ["compute-install-analysis", "analysis", null],
-  ["compute-install-model", "model", null],
-  ["compute-install-contribution", "contribution", "katago-backend"],
-  ["compute-install-gomoku", "gomoku", "torch-backend"],
-]) {
-  byId(id).addEventListener("click", async () => {
-    if (!preparedCompute || computeInstalling) return;
-    const progress = byId("compute-install-status");
-    const errorBox = byId("compute-error");
-    let variant = "";
-    if (component === "analysis") {
-      const selected = computeForm.elements.namedItem("analysis-backend")?.value || "auto";
-      const recommended = lastDirectCompute?.capabilities?.requirements?.analysisBackend || "";
-      variant = selected === "auto" ? recommended : selected;
-      if (!variant) {
-        updateText(errorBox, "没有检测到完全匹配的围棋分析后端。请选择与服务器 CUDA/cuDNN 匹配的版本；只做官方贡献不需要安装分析引擎。");
-        errorBox.hidden = false;
-        return;
-      }
-    } else if (variantField) {
-      variant = computeForm.elements.namedItem(variantField).value;
-    }
-    const version = ++computeRevision;
-    invalidateAliasCheck(true);
-    errorBox.hidden = true;
-    progress.hidden = false;
-    setupBusy(true);
-    updateText(progress, "正在准备下载安装…");
-    try {
-      const job = await api("/api/compute-install", { sessionId: preparedCompute, component, variant });
-      while (version === computeRevision && computeDialog.open) {
-        const status = await api("/api/compute-install-status", { jobId: job.jobId });
-        if (version !== computeRevision || !computeDialog.open) return;
-        updateText(progress, status.message);
-        if (status.state === "finished") {
-          setupBusy(false);
-          showDirectCompute(status.result);
-          return;
-        }
-        if (status.state === "failed") {
-          if (status.result?.sessionId) {
-            preparedCompute = status.result.sessionId;
-            if (lastDirectCompute) lastDirectCompute = { ...lastDirectCompute, sessionId: preparedCompute };
-          }
-          throw new Error(status.message);
-        }
-        await new Promise(resolve => setTimeout(resolve, 1000));
-      }
-    } catch (error) {
-      if (version === computeRevision && computeDialog.open) {
-        updateText(errorBox, error.message);
-        errorBox.hidden = false;
-      }
-    } finally {
-      if (version === computeRevision && computeDialog.open) {
-        setupBusy(false);
-      }
-    }
-  });
+function computeInstallVariant(component) {
+  if (component === "analysis") {
+    const selected = computeForm.elements.namedItem("analysis-backend")?.value || "auto";
+    const recommended = lastDirectCompute?.capabilities?.requirements?.analysisBackend || "";
+    const variant = selected === "auto" ? recommended : selected;
+    if (!variant) throw new Error("没有检测到完全匹配的围棋分析后端。请选择与服务器 CUDA/cuDNN 匹配的版本；只做五子棋或官方贡献可取消围棋准备。");
+    return variant;
+  }
+  if (component === "contribution") return computeForm.elements.namedItem("katago-backend").value;
+  if (component === "gomoku") return computeForm.elements.namedItem("torch-backend").value;
+  return "";
 }
-byId("compute-recheck").addEventListener("click", async () => {
+
+async function installComputeComponent(component, version, progress) {
+  const variant = computeInstallVariant(component);
+  const job = await api("/api/compute-install", { sessionId: preparedCompute, component, variant });
+  while (version === computeRevision && computeDialog.open) {
+    const status = await api("/api/compute-install-status", { jobId: job.jobId });
+    if (version !== computeRevision || !computeDialog.open) return false;
+    updateText(progress, status.message);
+    if (status.state === "finished") {
+      showDirectCompute(status.result);
+      return true;
+    }
+    if (status.state === "failed") {
+      if (status.result?.sessionId) {
+        preparedCompute = status.result.sessionId;
+        if (lastDirectCompute) lastDirectCompute = { ...lastDirectCompute, sessionId: preparedCompute };
+      }
+      throw new Error(status.message);
+    }
+    await new Promise(resolve => setTimeout(resolve, 1000));
+  }
+  return false;
+}
+
+async function installCompute(component = null) {
   if (!preparedCompute || computeInstalling) return;
+  const checks = selectedComputeChecks();
+  if (computeSelectionIssue(checks) || !checksMatch(lastDirectCompute?.capabilities, checks)) {
+    updateText(byId("compute-error"), "所选任务尚未完成检查，请先重新检查。");
+    byId("compute-error").hidden = false;
+    return;
+  }
+  const progress = byId("compute-install-status");
+  const errorBox = byId("compute-error");
+  const version = ++computeRevision;
+  invalidateAliasCheck(true);
+  errorBox.hidden = true;
+  progress.hidden = false;
+  setupBusy(true);
+  updateText(progress, "正在准备下载安装…");
+  try {
+    const attempted = new Set();
+    for (;;) {
+      const next = component || missingComputeComponents(lastDirectCompute?.capabilities, checks)[0];
+      if (!next) {
+        updateText(progress, "所需安装项已处理，并已重新检查。");
+        break;
+      }
+      if (attempted.has(next)) throw new Error("安装后该组件仍未通过检查，请查看上方结果并处理运行环境。");
+      attempted.add(next);
+      if (!await installComputeComponent(next, version, progress)) return;
+      if (component) return;
+    }
+  } catch (error) {
+    if (version === computeRevision && computeDialog.open) {
+      updateText(errorBox, error.message);
+      errorBox.hidden = false;
+    }
+  } finally {
+    if (version === computeRevision && computeDialog.open) setupBusy(false);
+  }
+}
+
+for (const [id, component] of [
+  ["compute-install-python", "python"], ["compute-install-analysis", "analysis"],
+  ["compute-install-model", "model"], ["compute-install-contribution", "contribution"],
+  ["compute-install-gomoku", "gomoku"],
+]) byId(id).addEventListener("click", () => installCompute(component));
+byId("compute-prepare-all").addEventListener("click", () => installCompute());
+
+async function refreshDirectCompute() {
+  if (!preparedCompute || computeInstalling) return;
+  const checks = selectedComputeChecks();
+  if (computeSelectionIssue(checks)) {
+    showDirectCompute(lastDirectCompute);
+    return;
+  }
   const version = ++computeRevision;
   invalidateAliasCheck(true);
   const progress = byId("compute-install-status");
@@ -905,11 +1015,10 @@ byId("compute-recheck").addEventListener("click", async () => {
   errorBox.hidden = true;
   progress.hidden = false;
   setupBusy(true);
-  updateText(progress, "正在重新检查远程环境（AppImage 首次解包可能稍慢）…");
+  updateText(progress, "正在重新检查所选任务…");
   try {
-    const result = await api("/api/compute-refresh", { sessionId: preparedCompute });
+    const result = await api("/api/compute-refresh", { sessionId: preparedCompute, checks });
     if (version !== computeRevision || !computeDialog.open) return;
-    setupBusy(false);
     showDirectCompute(result);
     updateText(progress, "检查完成。");
   } catch (error) {
@@ -918,11 +1027,11 @@ byId("compute-recheck").addEventListener("click", async () => {
       errorBox.hidden = false;
     }
   } finally {
-    if (version === computeRevision && computeDialog.open) {
-      setupBusy(false);
-    }
+    if (version === computeRevision && computeDialog.open) setupBusy(false);
   }
-});
+}
+byId("compute-recheck").addEventListener("click", refreshDirectCompute);
+
 byId("compute-apply-direct").addEventListener("click", async event => {
   if (!preparedCompute || pending) return;
   const roles = Object.fromEntries(computeKeys.map(role => [role, computeForm.elements.namedItem(`role-${role}`).checked]));

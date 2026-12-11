@@ -287,9 +287,9 @@ def launch(root) -> bool:
                     return self.send(200, _safe_json({"ok": True}))
                 return self.send(200, _safe_json(connection_tracker.status(body["progressId"])))
             if path == "/api/compute-connect":
-                if (set(body) not in ({"command", "password", "fingerprint"},
-                                      {"command", "password", "fingerprint", "progressId"})
-                        or any(type(body[key]) is not str for key in body)):
+                required = {"command", "password", "fingerprint"}
+                if (not required <= set(body) or set(body) - required - {"progressId", "checks"}
+                        or any(type(body[key]) is not str for key in set(body) - {"checks"})):
                     return self.send(400, _safe_json({"error": "请输入 SSH 命令和密码。"}))
                 progress_id = body.get("progressId")
                 if progress_id is not None and not re.fullmatch(r"[a-f0-9]{32}", progress_id):
@@ -301,11 +301,13 @@ def launch(root) -> bool:
                 try:
                     cancel_event = connection_tracker.begin(progress_id) if progress_id else None
                     started_progress = bool(progress_id)
+                    extra = {"checks": body["checks"]} if "checks" in body else {}
                     target, capabilities = connect_and_prepare(
                         body["command"], body["password"], body["fingerprint"] or None,
                         progress=(lambda message: connection_tracker.update(progress_id, message)) if progress_id else None,
                         cancelled=cancel_event,
-                        attach=(lambda client: connection_tracker.attach(progress_id, client)) if progress_id else None)
+                        attach=(lambda client: connection_tracker.attach(progress_id, client)) if progress_id else None,
+                        **extra)
                     token_id = remote_sessions.add(target)
                     return self.send(200, _safe_json({"sessionId": token_id, "host": target.alias,
                                                      "capabilities": capabilities}))
@@ -339,11 +341,13 @@ def launch(root) -> bool:
                 except ValueError as error:
                     return self.send(400, _safe_json({"error": str(error)}))
             if path == "/api/compute-refresh":
-                if set(body) != {"sessionId"} or type(body["sessionId"]) is not str:
+                if (set(body) not in ({"sessionId"}, {"sessionId", "checks"})
+                        or type(body["sessionId"]) is not str):
                     return self.send(400, _safe_json({"error": "连接信息无效。"}))
                 try:
                     from remote_install import recheck
-                    target, capabilities = recheck(remote_sessions.get(body["sessionId"]))
+                    extra = {"checks": body["checks"]} if "checks" in body else {}
+                    target, capabilities = recheck(remote_sessions.get(body["sessionId"]), **extra)
                     token_id = remote_sessions.add(target)
                     remote_sessions.discard(body["sessionId"])
                     return self.send(200, _safe_json({"sessionId": token_id, "host": target.alias,

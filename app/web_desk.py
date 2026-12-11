@@ -336,6 +336,15 @@ class WebDesk(Desk):
             if self.remote_sessions is None:
                 raise ValueError("远程连接不可用，请重新连接。")
             target = self.remote_sessions.get(args["sessionId"])
+            checks = getattr(target, "checks", None)
+            if checks is not None:
+                status = getattr(target, "capabilities", None) or {}
+                if (bool(checks["analysis"] or checks["gomoku"]) != roles["play"]
+                        or checks["training"] != roles["training"]
+                        or checks["contribution"] != roles["contribution"]
+                        or status.get("checked") != checks
+                        or any(enabled and status.get(key) is not True for key, enabled in checks.items())):
+                    raise ValueError("所选任务尚未全部通过检查，请重新检查或调整选择。")
             if roles["play"] and self.active:
                 raise ValueError("请等本次 AI 任务结束，再切换对局算力。")
             targets = dict(self.remote_compute)

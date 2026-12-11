@@ -14,7 +14,8 @@ import urllib.request
 import uuid
 import zipfile
 
-from ssh_password import DEFAULT_GO_MODEL, PROJECT, _checked_python, _connect, _deploy, _detect_python, _mkdirs
+from ssh_password import (DEFAULT_GO_MODEL, PROJECT, _checked_python, _connect, _deploy, _detect_python,
+                          _mkdirs, _probe_python, _python_candidates, validate_checks)
 
 
 _GITHUB = "https://github.com/"
@@ -53,12 +54,32 @@ TORCH_INDEX = {
     "cuda": "https://download.pytorch.org/whl/cu124",
     "rocm": "https://download.pytorch.org/whl/rocm6.2",
 }
+TORCH_MIRROR = {
+    "cpu": ("https://mirrors.aliyun.com/pytorch-wheels/cpu/", "2.5.0+cpu"),
+    "cuda": ("https://mirrors.aliyun.com/pytorch-wheels/cu124/", "2.5.0+cu124"),
+    "rocm": ("https://mirrors.aliyun.com/pytorch-wheels/rocm6.2/", "2.5.0+rocm6.2"),
+}
 ANALYSIS_ASSETS = {
     "opencl": "analysis",
     "cuda121": "analysis-cuda121",
     "cuda125": "analysis-cuda125",
     "cuda128": "analysis-cuda128",
 }
+
+_NETWORK_CHECK = """# QIXI_NETWORK_CHECK
+import sys, urllib.request
+request = urllib.request.Request(sys.argv[1], headers={"User-Agent": "Qixi-Remote-Setup/1"})
+with urllib.request.urlopen(request, timeout=10):
+    pass
+"""
+_PIP_TIMEOUT = """import subprocess, sys
+try:
+    result = subprocess.run(sys.argv[1:], timeout=900, check=False)
+except subprocess.TimeoutExpired:
+    sys.exit(124)
+sys.exit(result.returncode)
+"""
+
 
 # A transfer slower than 64 KiB/s for a full 20-second window would take
 # over 22 minutes for the largest bundled asset.  Bound the last source as
@@ -279,6 +300,17 @@ def _run_required(client, command, cancel, message, timeout=120):
     return output
 
 
+def _network_available(client, python, url, cancel):
+    command = (shlex.quote(python) + " -c " + shlex.quote(_NETWORK_CHECK)
+               + " " + shlex.quote(url))
+    try:
+        code, _ = _run(client, command, cancel, 20)
+        return code == 0
+    except RuntimeError:
+        _cancelled(cancel)
+        return False
+
+
 def _remote_platform(client, cancel):
     value = _run_required(client, "uname -s; uname -m", cancel, "无法检测服务器系统。")
     lines = {line.strip() for line in value.splitlines()}
@@ -394,9 +426,30 @@ def _install_model(client, target, report, cancel):
 
 
 def _install_gomoku(client, target, variant, report, cancel):
-    python = _detect_python(client, target.root)
+    preferred = getattr(target, "python", None) or _detect_python(client, target.root)
+    candidates = [preferred] if preferred else []
+    python = None
+
+    def supports_venv(candidate):
+        version = _probe_python(client, candidate)
+        if not version or not ((3, 10) <= tuple(map(int, version.split("."))) <= (3, 12)):
+            return False
+        try:
+            code, _ = _run(client, shlex.quote(candidate) + " -c 'import venv, ensurepip, ssl'", cancel, 30)
+            return code == 0
+        except RuntimeError:
+            _cancelled(cancel)
+            return False
+
+    if preferred and supports_venv(preferred):
+        python = preferred
+    else:
+        for candidate in [*_python_candidates(client, target.root), "python3"]:
+            if candidate not in candidates and supports_venv(candidate):
+                python = candidate
+                break
     if not python:
-        report("未找到可用的 Python，正在准备独立的五子棋环境…")
+        report("未找到适合安装五子棋依赖的 Python，正在准备独立 Python 3.12…")
         python = _install_python(client, target.root, report, cancel)
     with client.open_sftp() as sftp:
         folder = _new_directory(sftp, target.root, "env")
@@ -405,15 +458,31 @@ def _install_gomoku(client, target, variant, report, cancel):
                       "无法创建 Python 环境，请检查服务器磁盘空间。", 300)
         env_python = folder + "/bin/python"
         prefix = shlex.quote(env_python) + " -m pip --isolated install --no-input --no-cache-dir --timeout 30 --retries 2 "
-        report("正在服务器上安装 NumPy…")
-        code, _ = _run(client, prefix + "numpy==1.26.4", cancel, 900)
+        report("正在检查服务器下载网络并安装 NumPy…")
+        code = 1
+        if _network_available(client, env_python, "https://pypi.org/simple/numpy/", cancel):
+            code, _ = _run(client, prefix + "numpy==1.26.4", cancel, 900)
         if code:
             report("官方源不可用，正在尝试 NumPy 镜像…")
+            if not _network_available(client, env_python, "https://pypi.tuna.tsinghua.edu.cn/simple/numpy/", cancel):
+                raise RuntimeError("服务器无法连接 NumPy 官方源和镜像，请检查网络。")
             _run_required(client, prefix + "--index-url https://pypi.tuna.tsinghua.edu.cn/simple numpy==1.26.4",
                           cancel, "安装 NumPy 失败，请检查服务器网络和磁盘空间。", 900)
-        report("正在服务器上下载并安装 PyTorch，可能需要较长时间和数 GB 空间…")
-        _run_required(client, prefix + "--index-url " + TORCH_INDEX[variant] + " torch==2.5.0", cancel,
-                      "安装 PyTorch 失败，请检查服务器网络、显卡方案和磁盘空间。", 3600)
+        report("正在检查 PyTorch 下载网络，安装可能需要较长时间和数 GB 空间…")
+        code = 1
+        if _network_available(client, env_python, TORCH_INDEX[variant] + "/torch/", cancel):
+            # The remote wrapper terminates and waits for pip before a mirror attempt.
+            timed = shlex.quote(env_python) + " -u -c " + shlex.quote(_PIP_TIMEOUT) + " " + prefix
+            code, _ = _run(client, timed + "--index-url " + TORCH_INDEX[variant] + " torch==2.5.0", cancel, 930)
+        if code:
+            _cancelled(cancel)
+            mirror, version = TORCH_MIRROR[variant]
+            report("PyTorch 官方源不可用或下载过慢，正在尝试镜像…")
+            if not _network_available(client, env_python, mirror, cancel):
+                raise RuntimeError("服务器无法连接 PyTorch 官方源和镜像，请检查网络。")
+            _run_required(client, prefix + "--index-url https://pypi.tuna.tsinghua.edu.cn/simple --find-links "
+                          + mirror + " torch==" + version, cancel,
+                          "安装 PyTorch 失败，请检查服务器网络、显卡方案和磁盘空间。", 3600)
         _run_required(client, shlex.quote(env_python) + " -c 'import numpy,torch; print(123)'", cancel,
                       "五子棋依赖安装后无法导入。", 120)
         _ready(sftp, folder)
@@ -444,19 +513,26 @@ def install(target, component, variant, report, cancel):
             python = _install_gomoku(client, target, variant, report, cancel)
             target = replace(target, python=python)
         report("正在重新检查远程环境…")
-        python, status = _checked_python(client, target.root)
-        target = replace(target, python=python)
+        python, status = _checked_python(client, target.root, getattr(target, "checks", None),
+                                         preferred=target.python, prefer_gpu=False)
+        target = replace(target, python=python, capabilities=status)
         return target, status
     finally:
         client.close()
 
 
-def recheck(target):
+def recheck(target, checks=None):
+    previous = getattr(target, "checks", None)
+    if checks is not None:
+        target = replace(target, checks=validate_checks(checks))
     client = _connect(target.address, target.password, target.fingerprint)
     try:
         target = replace(target, root=_deploy(client))
-        python, status = _checked_python(client, target.root)
-        return replace(target, python=python), status
+        already_checked_torch = bool(previous and (previous["gomoku"] or previous["training"]))
+        python, status = _checked_python(client, target.root, getattr(target, "checks", None),
+                                         preferred=target.python if previous is not None else None,
+                                         prefer_gpu=not already_checked_torch)
+        return replace(target, python=python, capabilities=status), status
     finally:
         client.close()
 

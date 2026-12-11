@@ -127,13 +127,15 @@ HTTP 处理线程把动作排进队列。Tk 每 40 ms 在主线程处理队列�
 
 `setRemoteCompute` 接受 `play`、`training`、`contribution` 三个 SSH Host 别名字符串，空串表示本机。当前会话的配置在 `remoteCompute` 快照字段中发布；`POST /api/compute-check` 仅在用户点击测试时对 `{"alias":"qixi-gpu"}` 发起 SSH 能力检查。配置本身不包含凭据、不主动连接，也不迁移已经启动的训练任务。对局 AI 正忙时禁止切换其算力，避免已有计算结果混入新配置。
 
-`POST /api/compute-connect` 接受 `command`、`password`、`fingerprint` 三个字符串，以及可选的 32 位十六进制 `progressId`。首次遇到未知主机时，在发送密码前返回 409 和 `fingerprint`；用户核对后再次提交该指纹。验证成功后自动准备轻量的远端工作目录，返回 `sessionId`、`host` 和 `capabilities`。`sessionId` 是仅在本机短暂有效的随机引用，指向只保存在内存中的认证信息。`POST /api/compute-connect-progress` 按 `progressId` 查询阶段；`POST /api/compute-connect-cancel` 取消同一连接并关闭已建立的 SSH 会话。默认围棋和五子棋权重在实际使用时按需同步，官方贡献不需要这些对局权重。
+`POST /api/compute-connect` 接受 `command`、`password`、`fingerprint` 三个字符串、可选的 32 位十六进制 `progressId`，以及可选的 `checks`。`checks` 须完整包含 `analysis`、`gomoku`、`training`、`contribution` 四个布尔值，至少一项为真；省略时沿用全部检查。首次遇到未知主机时，在发送密码前返回 409 和 `fingerprint`；用户核对后再次提交该指纹。验证成功后自动准备轻量的远端工作目录，返回 `sessionId`、`host` 和 `capabilities`。`sessionId` 是仅在本机短暂有效的随机引用，指向只保存在内存中的认证信息。`POST /api/compute-connect-progress` 按 `progressId` 查询阶段；`POST /api/compute-connect-cancel` 取消同一连接并关闭已建立的 SSH 会话。默认围棋和五子棋权重在实际使用时按需同步，官方贡献不需要这些对局权重。
 
-`capabilities.requirements` 区分 Python、分析引擎、默认模型、贡献引擎、PyTorch 和 Linux memfd 等检查结果；缺少 Python 时 SSH 连接仍可返回，供用户选择安装。Python 检查会尝试棋习环境、PATH 和常见 Conda 位置，并实际运行候选解释器确认版本为 3.10 或更新。memfd 检查会实际创建并关闭文件描述符，Python 缺少 `os.memfd_create` 时回退调用 libc，按系统真实能力报告。`capabilities.cudaVersion` 和 `cudnnVersion` 公布远端 PyTorch 检测到的版本；`requirements.analysisBackend` 只在三者之一完全匹配 KataGo v1.16.3 官方分析包时取值 `cuda128`（CUDA 12.8/cuDNN 9.8）、`cuda125`（CUDA 12.5/cuDNN 8.9）或 `cuda121`（CUDA 12.1/cuDNN 8.9），否则为空串。自动安装不得在空串时猜测或回退 OpenCL。
+`capabilities.checked` 返回实际检查的任务；未选择的项目不启动对应引擎、不检查模型或导入 PyTorch。`requirements` 另区分 Python、分析引擎、默认模型、贡献引擎、PyTorch 和 Linux memfd；缺少 Python 时 SSH 连接仍可返回。选中五子棋或训练时比较有限数量的现有解释器，优先选择能通过小规模运算的 GPU 环境，训练额外检查反向传播。分析引擎和模型齐备时执行简短推理。官方贡献检查版本、memfd 和官网 TCP 443，账号登录与实际上传保持未验证。`diskFreeBytes` 为工作目录所在磁盘的可用空间。
 
-`POST /api/compute-install` 接受 `sessionId`、`component`、`variant`，只在用户点击时启动对应后台任务并返回随机 `jobId`。项目白名单为 `python`、`analysis`、`model`、`contribution`、`gomoku`，后端也采用固定白名单。`analysis` 的 `variant` 为 `opencl`、`cuda121`、`cuda125` 或 `cuda128`；`opencl` 只在用户明确选择时使用。`POST /api/compute-install-status` 接受 `jobId`，返回进度和状态；成功后附带重新检查结果和新的 `sessionId`。失败时返回错误及可供重试的新会话引用。`POST /api/compute-refresh` 接受 `sessionId` 并返回重新检查结果。安装包来源、校验和及远程路径不由 UI 提供，密码不进入任务状态。
+`cudaVersion`、`cudnnVersion`、`hipVersion` 公布 PyTorch 检测结果；`gpuVendor` 为独立探测到的显卡厂商。`requirements.analysisBackend` 改由 CUDA 驱动设备及系统 CUDA/cuDNN 运行库判定，仅在匹配 v1.16.3 对应组合时取 `cuda128`、`cuda125` 或 `cuda121`，否则为空串；PyTorch 私有运行库不作为引擎系统库可用的证据。自动安装不得在空串时猜测或回退 OpenCL。
 
-`setRemotePasswordCompute` 接受 `sessionId` 和 `roles`；`roles` 必须完整包含 `play`、`training`、`contribution` 三个布尔值，至少一项为 `true`。被选任务使用已准备好的主机，其他任务保留原设置。`remoteCompute` 仍只公布各任务的主机显示名称，`remoteComputeType` 分别为 `local`、`alias` 或 `password`；均不包含密码。远程主机指纹仅追加保存在当前工作树的 `app/models/remote-ssh/known-hosts.jsonl`，主机指纹变化时拒绝连接。
+`POST /api/compute-install` 接受 `sessionId`、`component`、`variant`，只在用户点击时启动对应后台任务并返回随机 `jobId`。项目白名单为 `python`、`analysis`、`model`、`contribution`、`gomoku`，后端也采用固定白名单。`analysis` 的 `variant` 为 `opencl`、`cuda121`、`cuda125` 或 `cuda128`；`opencl` 只在用户明确选择时使用。`POST /api/compute-install-status` 接受 `jobId`，返回进度和状态；成功后附带重新检查结果和新的 `sessionId`。失败时返回错误及可供重试的新会话引用。`POST /api/compute-refresh` 接受 `sessionId` 和可选的 `checks`，返回重新检查结果。安装任务沿用该会话最近一次的检查范围。安装包来源、校验和及远程路径不由 UI 提供，密码不进入任务状态。
+
+`setRemotePasswordCompute` 接受 `sessionId` 和 `roles`；`roles` 必须完整包含 `play`、`training`、`contribution` 三个布尔值，至少一项为 `true`。被选任务使用已准备好的主机，其他任务保留原设置；新直连会话必须与最近检查范围一致，且所选检查均通过才能应用。`remoteCompute` 仍只公布各任务的主机显示名称，`remoteComputeType` 分别为 `local`、`alias` 或 `password`；均不包含密码。远程主机指纹仅追加保存在当前工作树的 `app/models/remote-ssh/known-hosts.jsonl`，主机指纹变化时拒绝连接。
 
 ### 本机训练评估与算力
 

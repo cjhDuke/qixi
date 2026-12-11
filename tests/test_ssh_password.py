@@ -642,7 +642,7 @@ raise SystemExit(ssh._bridge())
 
     def test_remote_command_is_fixed_and_quoted(self):
         root = "/home/test/.qixi/workers/" + "a" * 20
-        self.assertEqual(ssh._remote_command(root, "training"), "python3 -u " + root + "/tools/remote_worker.py training")
+        self.assertEqual(ssh._remote_command(root, "training"), "QIXI_REMOTE_PYTHON_LOCKED=1 python3 -u " + root + "/tools/remote_worker.py training")
         for bad in (root + "/../../x", "/tmp/evil", root + "\nignored"):
             with self.assertRaises(ValueError):
                 ssh._remote_command(bad, "training")

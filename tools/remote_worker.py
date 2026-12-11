@@ -442,6 +442,8 @@ def _version_pair(value):
 def _cudnn_text(value):
     if isinstance(value, int) and value >= 10000:
         return f"{value // 10000}.{value // 100 % 100}.{value % 100}"
+    if isinstance(value, int) and value >= 1000:
+        return f"{value // 1000}.{value // 100 % 10}.{value % 100}"
     return str(value or "")
 
 
@@ -457,46 +459,218 @@ def _analysis_backend(cuda_version, cudnn_version):
     return ""
 
 
-def check():
+CHECK_KEYS = ("analysis", "gomoku", "training", "contribution")
+
+
+def _check_selection(value):
+    if value is None:
+        return dict.fromkeys(CHECK_KEYS, True)
+    if (not isinstance(value, dict) or set(value) != set(CHECK_KEYS)
+            or any(type(item) is not bool for item in value.values())):
+        raise ValueError("远程检查任务无效")
+    return dict(value)
+
+
+def _gpu_vendor():
+    """Find a device without relying on a particular Python environment."""
+    for command, vendor, marker in (
+        ("nvidia-smi", "nvidia", "gpu"),
+        ("rocminfo", "amd", "gfx"),
+        ("lspci", "", ""),
+    ):
+        executable = shutil.which(command)
+        if not executable:
+            continue
+        args = [executable, "-L"] if command == "nvidia-smi" else [executable]
+        try:
+            result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                    timeout=5, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        output = result.stdout[:32768].decode("utf-8", "replace").lower()
+        if result.returncode:
+            continue
+        if vendor and marker in output:
+            return vendor
+        if command == "lspci":
+            for line in output.splitlines():
+                if not any(word in line for word in ("vga", "3d controller", "display controller")):
+                    continue
+                if "nvidia" in line:
+                    return "nvidia"
+                if "amd" in line or "advanced micro devices" in line or "radeon" in line:
+                    return "amd"
+                if "intel" in line:
+                    return "intel"
+    return ""
+
+
+def _system_analysis_backend():
+    """Only recommend a CUDA package when system libraries and a device are visible."""
+    import ctypes
+    try:
+        driver = ctypes.CDLL("libcuda.so.1")
+        if driver.cuInit(0) != 0:
+            return ""
+        count = ctypes.c_int()
+        if driver.cuDeviceGetCount(ctypes.byref(count)) != 0 or count.value < 1:
+            return ""
+        runtime = ctypes.CDLL("libcudart.so.12")
+        version = ctypes.c_int()
+        if runtime.cudaRuntimeGetVersion(ctypes.byref(version)) != 0:
+            return ""
+        cuda = f"{version.value // 1000}.{version.value % 1000 // 10}"
+        for name in ("libcudnn.so.9", "libcudnn.so.8"):
+            try:
+                library = ctypes.CDLL(name)
+                library.cudnnGetVersion.restype = ctypes.c_size_t
+                backend = _analysis_backend(cuda, _cudnn_text(library.cudnnGetVersion()))
+                if backend:
+                    return backend
+            except (OSError, AttributeError, TypeError, ValueError):
+                continue
+    except (OSError, AttributeError, TypeError, ValueError):
+        pass
+    return ""
+
+
+def _test_go_analysis(exe, net):
+    """Run one small analysis, without changing games or submitting a task."""
+    import queue
+    query = {"id": "qixi-check", "boardXSize": 9, "boardYSize": 9,
+             "rules": "chinese-ogs", "komi": 7.5, "moves": [], "maxVisits": 1}
+    process = None
+    try:
+        process = subprocess.Popen(
+            [exe, "analysis", "-config", str(APP / "go_analysis.cfg"), "-model", str(net),
+             "-override-config", "homeDataDir=cache"], cwd=str(ROOT), stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8")
+        responses = queue.Queue(maxsize=1)
+
+        def read_response():
+            try:
+                for line in process.stdout:
+                    try:
+                        value = json.loads(line)
+                    except (ValueError, TypeError):
+                        continue
+                    if isinstance(value, dict) and value.get("id") == "qixi-check":
+                        responses.put(value)
+                        return
+            finally:
+                if responses.empty():
+                    responses.put(None)
+
+        reader = threading.Thread(target=read_response, daemon=True)
+        reader.start()
+        process.stdin.write(json.dumps(query) + "\n")
+        process.stdin.flush()
+        try:
+            result = responses.get(timeout=90)
+        except queue.Empty:
+            return False, "简短围棋推理检查超时，尚不能确认引擎可用。"
+        if not result or result.get("error") or not isinstance(result.get("rootInfo"), dict):
+            return False, "围棋推理未返回有效结果，请检查显卡驱动与运行库。"
+        return True, "已通过简短围棋推理。"
+    except (OSError, ValueError, BrokenPipeError):
+        return False, "围棋推理无法启动，请检查显卡驱动与运行库。"
+    finally:
+        if process is not None:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+            if process.stdin:
+                process.stdin.close()
+            if process.stdout:
+                process.stdout.close()
+
+
+def _test_torch(torch, Network, use_cuda, training):
+    """Exercise the same network and device choice as the requested workload."""
+    try:
+        device = "cuda" if use_cuda else "cpu"
+        net = Network(width=4, blocks=1).to(device)
+        batch = torch.zeros((2, 3, 9, 9), dtype=torch.float32, device=device)
+        if training:
+            net.train()
+            policy, value = net(batch)
+            (policy.sum() + value.sum()).backward()
+        else:
+            net.eval()
+            with torch.no_grad():
+                policy, value = net(batch)
+        if use_cuda:
+            torch.cuda.synchronize()
+        return True
+    except (OSError, RuntimeError, AttributeError, TypeError, ValueError):
+        return False
+
+
+def _contribution_network():
+    import socket
+    try:
+        with socket.create_connection(("katagotraining.org", 443), timeout=5):
+            return True
+    except OSError:
+        return False
+
+
+def check(selection=None):
+    selected = _check_selection(selection)
     if sys.version_info < (3, 10):
         detail = "Python 版本过旧，请下载安装 Python 3.12。"
         emit({"protocol": 1, "analysis": False, "gomoku": False, "training": False,
               "contribution": False, "cuda": False, "python": ".".join(map(str, sys.version_info[:3])),
-              "requirements": {"python": False},
-              "details": dict.fromkeys(("analysis", "gomoku", "training", "contribution"), detail)})
+              "checked": selected, "requirements": {"python": False},
+              "details": dict.fromkeys(CHECK_KEYS, detail)})
         return
-    try:
-        import torch
-        from az import Network
-        torch_ok = callable(Network)
-    except (ImportError, OSError, RuntimeError, AttributeError, TypeError, ValueError):
-        torch_ok = cuda = False
-        cuda_version = cudnn_version = ""
-    else:
+    need_torch = selected["gomoku"] or selected["training"]
+    vendor = _gpu_vendor() if any(selected.values()) else ""
+    # Probe before importing torch so its private libraries do not masquerade as system libraries.
+    analysis_backend = _system_analysis_backend() if selected["analysis"] else ""
+    torch_ok = cuda = False
+    torch_run = None
+    cuda_version = cudnn_version = hip_version = ""
+    if need_torch:
         try:
-            cuda = bool(torch.cuda.is_available())
-        except (OSError, RuntimeError, AttributeError):
-            cuda = False
-        cuda_version = cudnn_version = ""
-        if cuda:
+            import torch
+            from az import Network
+            torch_ok = callable(Network)
+        except (ImportError, OSError, RuntimeError, AttributeError, TypeError, ValueError):
+            pass
+        else:
             try:
-                cuda_version = str(getattr(torch.version, "cuda", "") or "")
-            except (AttributeError, TypeError, ValueError):
-                pass
-            try:
-                cudnn_version = _cudnn_text(torch.backends.cudnn.version())
-            except (AttributeError, TypeError, ValueError, RuntimeError):
-                pass
+                cuda = bool(torch.cuda.is_available())
+            except (OSError, RuntimeError, AttributeError):
+                cuda = False
+            if cuda:
+                try:
+                    cuda_version = str(getattr(torch.version, "cuda", "") or "")
+                    hip_version = str(getattr(torch.version, "hip", "") or "")
+                except (AttributeError, TypeError, ValueError):
+                    pass
+                try:
+                    cudnn_version = _cudnn_text(torch.backends.cudnn.version())
+                except (AttributeError, TypeError, ValueError, RuntimeError):
+                    pass
+                vendor = "amd" if hip_version else (vendor or ("nvidia" if cuda_version else ""))
+            if torch_ok:
+                torch_run = _test_torch(torch, Network, cuda, selected["training"])
+
     def version(mode):
         try:
             exe = katago(mode)
             result = subprocess.run([exe, "version"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                     timeout=10, check=False)
-            return result.stdout.decode("utf-8", "replace"), result.returncode == 0, True
+            return result.stdout.decode("utf-8", "replace"), result.returncode == 0, True, exe
         except (OSError, subprocess.TimeoutExpired):
-            return "", False, False
+            return "", False, False, ""
         except RuntimeError as exc:
-            return str(exc), False, True
+            return str(exc), False, True, ""
 
     def engine_problem(output, present, fallback):
         if not present:
@@ -509,49 +683,84 @@ def check():
         if "解包" in output or ("fuse" in lower and "appimage" in lower):
             return "引擎是 AppImage，直接挂载失败，自动解包也未能运行；请检查磁盘空间和文件权限。"
         return "已找到引擎，但无法运行或版本不匹配；请检查驱动与运行库。"
-    from setup_katago import NETWORK, VERSION
-    net = APP / "models" / "katago" / NETWORK
-    analysis_version, analysis_running, analysis_present = version("analysis")
-    contribution_version, contribution_running, contribution_present = version("contribution")
-    model_ok = False
-    if net.is_file():
-        try:
-            with net.open("rb") as stream:
-                model_ok = model_sha256(stream) == "7c8a84ed9ee737e9c7e741a08bf242d63db37b648e7f64942f3a8b1b5101e7c2"
-        except OSError:
-            pass
-    analysis_engine = bool(analysis_running and re.search(
-        r"(?m)^KataGo " + re.escape(VERSION) + r"(?:\s|$)", analysis_version))
-    analysis_ok = analysis_engine and model_ok
-    match = re.search(r"(?m)^KataGo v(\d+)\.(\d+)\.(\d+)(?:\s|$)", contribution_version)
-    contribution_engine = bool(contribution_running and match and tuple(map(int, match.groups())) >= (1, 18, 0)
-                               and "support contributing" in contribution_version.lower())
-    memfd_ok = memfd_available()
-    contribution_ok = contribution_engine and memfd_ok
-    analysis_backend = _analysis_backend(cuda_version, cudnn_version)
-    gomoku_ok = torch_ok and (APP / "models" / "gomoku-checkpoints" / "manifest.json").is_file()
-    training_ok = torch_ok and (APP / "training.py").is_file()
+
+    analysis_engine = analysis_present = model_ok = False
+    analysis_ok = False
+    analysis_run = None
+    analysis_detail = "未检查"
+    if selected["analysis"]:
+        from setup_katago import NETWORK, VERSION
+        net = APP / "models" / "katago" / NETWORK
+        output, running, analysis_present, exe = version("analysis")
+        if net.is_file():
+            try:
+                with net.open("rb") as stream:
+                    model_ok = model_sha256(stream) == "7c8a84ed9ee737e9c7e741a08bf242d63db37b648e7f64942f3a8b1b5101e7c2"
+            except OSError:
+                pass
+        analysis_engine = bool(running and re.search(
+            r"(?m)^KataGo " + re.escape(VERSION) + r"(?:\s|$)", output))
+        if not analysis_engine:
+            analysis_detail = engine_problem(output, analysis_present, f"需要 KataGo {VERSION} 围棋分析引擎。")
+        elif not model_ok:
+            analysis_detail = "引擎版本已检查；默认模型待同步，尚未验证围棋推理。"
+        else:
+            analysis_run, analysis_detail = _test_go_analysis(exe, net)
+            analysis_ok = analysis_run
+
+    contribution_engine = contribution_present = contribution_ok = False
+    memfd_ok = network_ok = None
+    contribution_detail = "未检查"
+    if selected["contribution"]:
+        output, running, contribution_present, _ = version("contribution")
+        match = re.search(r"(?m)^KataGo v(\d+)\.(\d+)\.(\d+)(?:\s|$)", output)
+        contribution_engine = bool(running and match and tuple(map(int, match.groups())) >= (1, 18, 0)
+                                   and "support contributing" in output.lower())
+        memfd_ok = memfd_available()
+        if not contribution_engine:
+            contribution_detail = engine_problem(output, contribution_present, "需要支持 contribute 的官方 KataGo 1.18.0 或更新版本。")
+        elif not memfd_ok:
+            contribution_detail = "服务器缺少 Linux memfd 支持。"
+        else:
+            network_ok = _contribution_network()
+            contribution_ok = network_ok
+            contribution_detail = ("引擎和官网网络基础检查通过；账号登录与实际贡献尚未验证。" if network_ok
+                                   else "引擎已检查，但无法连接贡献官网的 443 端口。")
+
+    gomoku_manifest = (APP / "models" / "gomoku-checkpoints" / "manifest.json").is_file() if selected["gomoku"] else False
+    training_file = (APP / "training.py").is_file() if selected["training"] else False
+    gomoku_ok = bool(selected["gomoku"] and torch_ok and torch_run and gomoku_manifest)
+    training_ok = bool(selected["training"] and torch_ok and torch_run and training_file)
+    torch_detail = ("已通过简短网络运算" + ("和反向传播。" if selected["training"] else "。") if torch_run
+                    else "PyTorch 已导入，但计算设备的简短运算未通过。" if torch_ok
+                    else "需要可导入的 PyTorch 和 NumPy。")
+    try:
+        free_bytes = shutil.disk_usage(ROOT).free
+    except OSError:
+        free_bytes = None
     emit({"protocol": 1, "analysis": analysis_ok, "contribution": contribution_ok,
           "gomoku": gomoku_ok, "training": training_ok, "cuda": cuda,
-          "cudaVersion": cuda_version, "cudnnVersion": cudnn_version,
+          "cudaVersion": cuda_version, "cudnnVersion": cudnn_version, "hipVersion": hip_version,
+          "gpuVendor": vendor, "diskFreeBytes": free_bytes, "checked": selected,
           "python": ".".join(map(str, sys.version_info[:3])),
-          "requirements": {"python": True, "analysisEngine": analysis_engine,
-              "analysisInstalled": analysis_present, "goModel": model_ok,
-              "contributionEngine": contribution_engine, "contributionInstalled": contribution_present,
-              "torch": torch_ok, "memfd": memfd_ok, "analysisBackend": analysis_backend},
-          "details": {
-              "analysis": "可用" if analysis_ok else ("缺少或无法校验默认围棋权重。" if analysis_engine and not model_ok
-                  else engine_problem(analysis_version, analysis_present, f"需要 KataGo {VERSION} 围棋分析引擎。")),
-              "contribution": "可用" if contribution_ok else ("服务器缺少 Linux memfd 支持。" if contribution_engine
-                  else engine_problem(contribution_version, contribution_present, "需要支持 contribute 的官方 KataGo 1.18.0 或更新版本。")),
-              "gomoku": "可用" if gomoku_ok else "需要可导入的 PyTorch、NumPy 和内置五子棋权重",
-              "training": "可用" if training_ok else "需要可导入的 PyTorch 和 NumPy",
-          }})
+          "requirements": {"python": True, "analysisEngine": analysis_engine if selected["analysis"] else None,
+              "analysisInstalled": analysis_present if selected["analysis"] else None,
+              "analysisRun": analysis_run, "goModel": model_ok if selected["analysis"] else None,
+              "contributionEngine": contribution_engine if selected["contribution"] else None,
+              "contributionInstalled": contribution_present if selected["contribution"] else None,
+              "contributionNetwork": network_ok, "torch": torch_ok if need_torch else None,
+              "torchRun": torch_run, "memfd": memfd_ok, "analysisBackend": analysis_backend},
+          "details": {"analysis": analysis_detail, "contribution": contribution_detail,
+              "gomoku": ("缺少五子棋模型清单。" if torch_run and not gomoku_manifest else torch_detail)
+                        if selected["gomoku"] else "未检查",
+              "training": ("缺少远程训练组件。" if torch_run and not training_file else torch_detail)
+                          if selected["training"] else "未检查"}})
 
 
 def main():
     modes = {"analysis": analysis, "analysis-custom": lambda: analysis(custom=True),
-             "contribution": contribution, "training": training, "gomoku": gomoku, "check": check}
+             "contribution": contribution, "training": training, "gomoku": gomoku,
+             "check": lambda: check(read_frame(1024))}
     if len(sys.argv) != 2 or sys.argv[1] not in modes:
         return 2
     # Honor a dedicated venv when present without any extra SSH command interpolation.

@@ -49,6 +49,11 @@
       <label><input type="checkbox" name="role-training" checked> 自对弈训练</label>
       <label><input type="checkbox" name="role-contribution" checked> 官方贡献</label>
     </fieldset>
+    <fieldset id="compute-play-games" class="compute-roles"><legend>对局依赖检查与准备</legend>
+      <label><input type="checkbox" name="check-analysis" checked> 围棋</label>
+      <label><input type="checkbox" name="check-gomoku" checked> 五子棋</label>
+    </fieldset>
+    <p id="compute-play-note" class="compute-hint">对局算力同时作用于两种棋；棋种勾选只决定本次检查和准备的内容。</p>
     <p class="compute-hint">未勾选的任务保留原有设置；已经运行的任务不会迁移。</p>
     <div class="compute-actions compute-direct-actions">
       <button class="glass-control" id="compute-connect" type="button">连接并检查</button>
@@ -62,7 +67,7 @@
         <span>Python 3.12</span><button id="compute-install-python" class="glass-control" type="button">下载并安装</button>
       </div>
       <div id="compute-setup-analysis" class="compute-setup-item" hidden>
-        <label>围棋分析引擎（可选）
+        <label>围棋分析引擎
           <select name="analysis-backend">
             <option value="auto">自动匹配（推荐，无法确认时停止）</option>
             <option value="cuda128">CUDA 12.8 / cuDNN 9.8</option>
@@ -88,7 +93,10 @@
       </div>
       <p id="compute-setup-note" class="compute-hint" hidden></p>
       <p id="compute-install-status" role="status" hidden></p>
-      <button id="compute-recheck" class="glass-control" type="button">重新检查</button>
+      <div class="compute-setup-actions">
+        <button id="compute-prepare-all" class="glass-control" type="button" hidden>准备所需缺失项</button>
+        <button id="compute-recheck" class="glass-control" type="button">重新检查</button>
+      </div>
     </div>
     <p id="compute-error" role="alert" hidden></p>
     <details class="compute-advanced"><summary>使用已配置的 SSH 别名</summary>

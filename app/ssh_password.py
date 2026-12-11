@@ -52,7 +52,17 @@ SYSTEM_PYTHON_PATHS = (
     "/opt/conda/bin/python3", "/opt/miniconda3/bin/python3", "/opt/anaconda3/bin/python3",
     "/usr/local/bin/python3.13", "/usr/local/bin/python3.12", "/usr/local/bin/python3.11",
 )
-MAX_PYTHON_CANDIDATES = 6
+MAX_PYTHON_CANDIDATES = 12
+CHECK_KEYS = ("analysis", "gomoku", "training", "contribution")
+
+
+def validate_checks(value):
+    if value is None:
+        return None
+    if (not isinstance(value, dict) or set(value) != set(CHECK_KEYS)
+            or any(type(item) is not bool for item in value.values()) or not any(value.values())):
+        raise ValueError("请选择需要检查的远程任务。")
+    return dict(value)
 
 
 @dataclass(frozen=True)
@@ -456,18 +466,19 @@ def _remote_command(root, mode, python="python3"):
         allowed = re.escape(managed) + r"(?:python-[a-f0-9]{16}-[a-f0-9]{8}/python/bin/python3\.12|env-[a-f0-9]{16}-[a-f0-9]{8}/bin/python)\Z"
         if not isinstance(python, str) or not (re.fullmatch(allowed, python) or _python_path_ok(python)):
             raise ValueError("远程 Python 路径无效。")
-    prefix = "" if python == "python3" else "QIXI_REMOTE_PYTHON_LOCKED=1 "
-    return prefix + shlex.quote(python) + " -u " + shlex.quote(root + "/tools/remote_worker.py") + " " + mode
+    # Password sessions already chose and checked this interpreter, including PATH's python3.
+    return "QIXI_REMOTE_PYTHON_LOCKED=1 " + shlex.quote(python) + " -u " + shlex.quote(root + "/tools/remote_worker.py") + " " + mode
 
 
-def _managed_python(client, root):
-    """Only use fully installed environments created by Qixi, newest first."""
+def _managed_pythons(client, root):
+    """Return complete Qixi environments in priority order."""
     managed = root.rsplit("/workers/", 1)[0] + "/managed"
+    paths = []
     with client.open_sftp() as sftp:
         try:
             names = sftp.listdir(managed)
         except OSError:
-            return None
+            return paths
         for kind, suffix in (("env", "/bin/python"), ("python", "/python/bin/python3.12")):
             choices = sorted((n for n in names if re.fullmatch(kind + r"-[a-f0-9]{16}-[a-f0-9]{8}", n)), reverse=True)
             for name in choices:
@@ -478,10 +489,14 @@ def _managed_python(client, root):
                             continue
                     path = folder + suffix
                     if stat.S_ISREG(sftp.stat(path).st_mode):
-                        return path
+                        paths.append(path)
                 except OSError:
                     continue
-    return None
+    return paths
+
+
+def _managed_python(client, root):
+    return next(iter(_managed_pythons(client, root)), None)
 
 
 def _missing_python_status():
@@ -496,7 +511,7 @@ def _missing_python_status():
 def _probe_python(client, path):
     """Run a candidate interpreter and return its version only if it is 3.10+."""
     import paramiko
-    if not _python_path_ok(path):
+    if path != "python3" and not _python_path_ok(path):
         return None
     try:
         stdin, stdout, stderr = client.exec_command(
@@ -514,55 +529,108 @@ def _probe_python(client, path):
     return output.decode("ascii").strip()
 
 
-def _detect_python(client, root):
-    """Prefer Qixi's ready environment, then Conda or other known interpreters."""
-    managed = _managed_python(client, root)
-    if managed:
-        return managed
-    home = None
+def _python_candidates(client, root):
+    """Enumerate bounded, verified candidates, including all ready Qixi environments."""
+    candidates = _managed_pythons(client, root)[:4]
     with client.open_sftp() as sftp:
         try:
             home = sftp.normalize(".")
         except OSError:
             home = None
-        candidates = []
+        paths = []
         if home and home.startswith("/") and not any(char in home for char in "\r\n\0"):
             base = home.rstrip("/") if home != "/" else home
             separator = "" if base == "/" else "/"
-            candidates = [base + separator + name for name in HOME_PYTHON_NAMES]
-        candidates.extend(SYSTEM_PYTHON_PATHS)
-        existing = []
-        for path in candidates:
-            if len(existing) >= MAX_PYTHON_CANDIDATES:
+            paths = [base + separator + name for name in HOME_PYTHON_NAMES]
+        paths.extend(SYSTEM_PYTHON_PATHS)
+        env_roots = ["/opt/conda/envs"]
+        if home and home.startswith("/") and not any(char in home for char in "\r\n\0"):
+            base = home.rstrip("/")
+            env_roots = [base + "/" + name for name in (
+                ".conda/envs", "miniconda3/envs", "anaconda3/envs", "miniforge3/envs", "mambaforge/envs")]
+            env_roots.append("/opt/conda/envs")
+        for env_root in env_roots:
+            try:
+                names = sorted(sftp.listdir(env_root))[:MAX_PYTHON_CANDIDATES]
+            except OSError:
+                continue
+            for name in names:
+                if re.fullmatch(r"[A-Za-z0-9._+-]{1,128}", name, re.ASCII) and name not in (".", ".."):
+                    paths.append(env_root + "/" + name + "/bin/python")
+        for path in paths:
+            if len(candidates) >= MAX_PYTHON_CANDIDATES:
                 break
-            if not _python_path_ok(path):
+            if path in candidates or not _python_path_ok(path):
                 continue
             try:
                 if stat.S_ISREG(sftp.stat(path).st_mode):
-                    existing.append(path)
+                    candidates.append(path)
             except OSError:
                 continue
-    for path in existing:
-        if _probe_python(client, path):
-            return path
-    return None
+    return [path for path in candidates if _probe_python(client, path)]
 
 
-def _checked_python(client, root):
-    """Choose an interpreter and verify that it can actually run the worker."""
-    python = _detect_python(client, root) or "python3"
+def _detect_python(client, root):
+    return next(iter(_python_candidates(client, root)), None)
+
+
+def _checked_python(client, root, checks=None, *, preferred=None, prefer_gpu=True):
+    """Prefer an existing working environment for the selected workloads."""
+    checks = validate_checks(checks)
+    needs_torch = bool(checks and (checks["gomoku"] or checks["training"]))
+    probe = ({"analysis": False, "gomoku": checks["gomoku"],
+              "training": checks["training"], "contribution": False} if needs_torch else checks)
+    python = preferred or _detect_python(client, root) or "python3"
     try:
-        return python, _check_worker(client, root, python)
+        result = _check_worker(client, root, python, probe)
     except RuntimeError:
         if python == "python3":
             raise
-        return "python3", _check_worker(client, root, "python3")
+        python = "python3"
+        result = _check_worker(client, root, python, probe)
+    if not needs_torch:
+        if (result.get("requirements") or {}).get("python") is False:
+            for candidate in _python_candidates(client, root):
+                if candidate == python:
+                    continue
+                try:
+                    alternative = _check_worker(client, root, candidate, checks)
+                except RuntimeError:
+                    continue
+                if (alternative.get("requirements") or {}).get("python") is not False:
+                    return candidate, alternative
+        return python, result
+
+    def score(status):
+        requirements = status.get("requirements") or {}
+        runnable = requirements.get("torch") is True and requirements.get("torchRun") is not False
+        return (int(runnable), int(runnable and status.get("cuda") is True))
+
+    best_python, best_status, best_score = python, result, score(result)
+    if not best_score[0] or (prefer_gpu and not best_score[1]):
+        for candidate in [*_python_candidates(client, root), "python3"]:
+            if candidate == python:
+                continue
+            try:
+                candidate_status = _check_worker(client, root, candidate, probe)
+            except RuntimeError:
+                continue
+            candidate_score = score(candidate_status)
+            if candidate_score > best_score:
+                best_python, best_status, best_score = candidate, candidate_status, candidate_score
+            if best_score == (1, 1) or (best_score[0] and not prefer_gpu):
+                break
+    if checks == probe:
+        return best_python, best_status
+    return best_python, _check_worker(client, root, best_python, checks)
 
 
-def _check_worker(client, root, python="python3"):
+def _check_worker(client, root, python="python3", checks=None):
     import paramiko
     try:
         stdin, stdout, stderr = client.exec_command(_remote_command(root, "check", python), timeout=180)
+        if checks is not None:
+            stdin.write((json.dumps(validate_checks(checks), separators=(",", ":")) + "\n").encode("ascii"))
         stdin.close()
         output = stdout.read(4097)
         error = stderr.read(2049)
@@ -587,6 +655,8 @@ class PasswordRemoteCompute:
     fingerprint: str
     root: str
     python: str = "python3"
+    checks: dict | None = field(default=None, repr=False, compare=False)
+    capabilities: dict | None = field(default=None, repr=False, compare=False)
     kind = "password"
 
     @property
@@ -714,13 +784,14 @@ def _remote_model_name(filename, digest, kind):
     return digest + suffix
 
 
-def connect_and_prepare(command, password, confirmed=None, *, progress=None, cancelled=None, attach=None):
+def connect_and_prepare(command, password, confirmed=None, *, progress=None, cancelled=None, attach=None, checks=None):
     def report(message):
         if cancelled and cancelled.is_set():
             raise RuntimeError("连接已取消。")
         if progress:
             progress(message)
 
+    checks = validate_checks(checks)
     report("正在建立 SSH 连接…")
     address = parse_ssh_command(command)
     known = _pins().get((address.host, address.port))
@@ -733,9 +804,9 @@ def connect_and_prepare(command, password, confirmed=None, *, progress=None, can
         _remember(address, expected)
         root = _deploy(client, progress=report, cancelled=cancelled)
         report("远程组件已准备，正在检查环境（首次使用 AppImage 时会自动解包，可能稍慢）…")
-        python, result = _checked_python(client, root)
+        python, result = _checked_python(client, root, checks)
         report("远程环境检查完成。")
-        return PasswordRemoteCompute(address, password, expected, root, python), result
+        return PasswordRemoteCompute(address, password, expected, root, python, checks, result), result
     finally:
         client.close()
 
