@@ -465,8 +465,8 @@ const actions = {
     render();
   },
   jump(ply) {
-    if (state?.mode === "practice") return;
-    runAction("jump", { ply });
+    if (state?.mode === "practice") return false;
+    return runAction("jump", { ply });
   },
   closeNotice() {
     notice = undefined;
@@ -694,8 +694,8 @@ function render(origin) {
     renderVariations();
     byId("branch-empty").hidden = state.branches.length !== 0;
     renderRecentRecordMessages();
-    renderWinrateChart("winrate-chart-play", reviewing ? [] : state.curve, state.moves, false);
-    renderWinrateChart("winrate-chart-review", reviewing ? state.curve : [], state.moves, true);
+    renderWinrateChart("winrate-chart-play", reviewing ? [] : state.curve, state.moves, false, state.total);
+    renderWinrateChart("winrate-chart-review", reviewing ? state.curve : [], state.moves, true, state.total);
     renderVariationDisplay();
   }
 
@@ -744,15 +744,21 @@ function haveOriginalMoves() {
   return state.total > 0;
 }
 
-function renderWinrateChart(containerId, curve, currentPly, interactive) {
+function renderWinrateChart(containerId, curve, currentPly, interactive, totalPly) {
   const container = byId(containerId);
   if (!container) return;
-  if (!Array.isArray(curve) || curve.length === 0 || state?.mode === "practice") {
+  const known = (Array.isArray(curve) ? curve : []).filter(pt => pt && Number.isFinite(pt.ply)
+    && Number.isFinite(pt.winrate));
+  // 复盘即使没有分析结果也保留空图，等待胜率点逐步补入。
+  const placeholder = Boolean(interactive && state?.mode !== "play" && state?.mode !== "practice");
+  if ((known.length === 0 && !placeholder) || state?.mode === "practice") {
     container.hidden = true;
     return;
   }
   container.hidden = false;
-  container.dataset.clickable = interactive ? "true" : "false";
+  const scrub = Boolean(interactive && !state?.busy);
+  container.dataset.clickable = scrub ? "true" : "false";
+  container.dataset.empty = known.length ? "false" : "true";
 
   const width = 280;
   const height = 60;
@@ -762,8 +768,8 @@ function renderWinrateChart(containerId, curve, currentPly, interactive) {
   const showBlack = interactive || currentPly === 0 || currentPly % 2 === 1;
   const sideName = showBlack ? "黑" : "白";
   const curveColor = showBlack ? "#2e2b27" : "#a9583e";
-  const maxPly = Math.max(...curve.map(pt => pt.ply), 1);
-  const points = curve.map(pt => {
+  const maxPly = Math.max(Number(totalPly) || 0, ...known.map(pt => pt.ply), 1);
+  const points = known.slice().sort((a, b) => a.ply - b.ply).map(pt => {
     const black = Math.min(1, Math.max(0, pt.winrate));
     const winrate = showBlack ? black : 1 - black;
     const x = (pt.ply / maxPly) * width;
@@ -776,8 +782,8 @@ function renderWinrateChart(containerId, curve, currentPly, interactive) {
   });
 
   const pathD = points.map((pt, i) => (i === 0 ? `M ${pt.x} ${pt.y}` : `L ${pt.x} ${pt.y}`)).join(" ");
-  const firstX = points[0].x;
-  const lastX = points[points.length - 1].x;
+  const firstX = points.length ? points[0].x : 0;
+  const lastX = points.length ? points[points.length - 1].x : 0;
   const areaD = `${pathD} L ${lastX} ${height} L ${firstX} ${height} Z`;
 
   const curPt = points.find(pt => pt.ply === currentPly);
@@ -786,7 +792,10 @@ function renderWinrateChart(containerId, curve, currentPly, interactive) {
   const head = document.createElement("div");
   head.className = "winrate-chart-head";
   const labelSpan = document.createElement("span");
-  labelSpan.textContent = interactive ? "黑方胜率 · 点击跳转" : "实时胜率";
+  labelSpan.textContent = interactive
+    ? (state?.busy ? "黑方胜率 · 分析中…"
+      : points.length ? "黑方胜率 · 点击或拖动跳转" : "黑方胜率 · 等待分析")
+    : "实时胜率";
 
   const legend = document.createElement("span");
   legend.className = "winrate-legend";
@@ -854,14 +863,29 @@ function renderWinrateChart(containerId, curve, currentPly, interactive) {
     }
   }
 
-  if (curPt) {
+  if (interactive && points.length < maxPly) {
+    for (const pt of points) {
+      const dot = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+      dot.setAttribute("cx", pt.x); dot.setAttribute("cy", pt.y);
+      dot.setAttribute("r", "1.6");
+      dot.setAttribute("fill", curveColor);
+      dot.setAttribute("fill-opacity", "0.7");
+      svg.append(dot);
+    }
+  }
+
+  if (curPt || interactive) {
+    const guideX = curPt ? curPt.x
+      : (Math.min(Math.max(currentPly, 0), maxPly) / maxPly) * width;
     const vline = document.createElementNS("http://www.w3.org/2000/svg", "line");
-    vline.setAttribute("x1", curPt.x); vline.setAttribute("y1", "0");
-    vline.setAttribute("x2", curPt.x); vline.setAttribute("y2", height);
+    vline.setAttribute("x1", guideX); vline.setAttribute("y1", "0");
+    vline.setAttribute("x2", guideX); vline.setAttribute("y2", height);
     vline.setAttribute("stroke", "#8d817366");
     vline.setAttribute("stroke-dasharray", "2 2");
     svg.append(vline);
+  }
 
+  if (curPt) {
     const marker = document.createElementNS("http://www.w3.org/2000/svg", "circle");
     marker.setAttribute("cx", curPt.x); marker.setAttribute("cy", curPt.y);
     marker.setAttribute("r", showBlack ? "3.5" : "3");
@@ -871,25 +895,76 @@ function renderWinrateChart(containerId, curve, currentPly, interactive) {
     svg.append(marker);
   }
 
-  if (interactive) {
-    svg.style.cursor = "pointer";
-    svg.addEventListener("click", event => {
-      const rect = svg.getBoundingClientRect();
-      const clickX = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)) * width;
-      let nearest = points[0];
-      let minDist = Infinity;
-      for (const pt of points) {
-        const dist = Math.abs(pt.x - clickX);
-        if (dist < minDist) {
-          minDist = dist;
-          nearest = pt;
-        }
-      }
-      if (nearest) actions.jump(nearest.ply);
-    });
-  }
-
+  bindWinrateScrub(container, maxPly, scrub, svg);
   container.replaceChildren(head, svg);
+}
+
+// 复盘曲线支持点击和拖动跳转；渲染换图时把监听留在稳定的容器上。
+function bindWinrateScrub(container, maxPly, enabled, svg) {
+  const chart = container._qixiChart || (container._qixiChart = {
+    bound: false, dragging: false, sending: false, queued: null, lastSent: null,
+    maxPly: 1, enabled: false, svg: null,
+  });
+  chart.enabled = Boolean(enabled);
+  chart.maxPly = Math.max(1, Number(maxPly) || 1);
+  chart.svg = svg;
+  const plyAt = event => {
+    const rect = (chart.svg || container).getBoundingClientRect();
+    if (!rect.width) return 0;
+    const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+    return Math.round(ratio * chart.maxPly);
+  };
+  const flush = () => {
+    if (chart.sending) return;
+    chart.sending = true;
+    Promise.resolve().then(async () => {
+      try {
+        while (chart.queued != null) {
+          const ply = chart.queued;
+          chart.queued = null;
+          if (ply === chart.lastSent) continue;
+          chart.lastSent = ply;
+          await actions.jump(ply);
+        }
+      } finally {
+        chart.sending = false;
+      }
+    });
+  };
+  const request = ply => {
+    chart.queued = ply;
+    flush();
+  };
+  if (chart.bound) return;
+  chart.bound = true;
+  container.addEventListener("pointerdown", event => {
+    if (!chart.enabled || event.button > 0) return;
+    const rect = chart.svg?.getBoundingClientRect();
+    if (rect && Number.isFinite(rect.top) && Number.isFinite(rect.bottom)
+        && (event.clientY < rect.top || event.clientY > rect.bottom)) return;
+    chart.dragging = true;
+    chart.lastSent = null;
+    if (container.setPointerCapture && event.pointerId != null) {
+      try { container.setPointerCapture(event.pointerId); } catch {}
+    }
+    request(plyAt(event));
+    event.preventDefault();
+  });
+  container.addEventListener("pointermove", event => {
+    if (!chart.enabled || !chart.dragging) return;
+    request(plyAt(event));
+    event.preventDefault();
+  });
+  const finish = event => {
+    if (!chart.dragging) return;
+    chart.dragging = false;
+    if (container.releasePointerCapture && event.pointerId != null) {
+      try { container.releasePointerCapture(event.pointerId); } catch {}
+    }
+    if (event.type === "pointerup" && chart.enabled) request(plyAt(event));
+  };
+  container.addEventListener("pointerup", finish);
+  container.addEventListener("pointercancel", finish);
 }
 
 document.querySelector(".brand").addEventListener("click", event => {

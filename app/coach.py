@@ -476,7 +476,7 @@ def gomoku_curve(net, moves, size):
 
 
 def analyze_review(engines, game, moves, player, *, trial=None, cancelled=None, size=None,
-                   use_model=True, go_model_path=None):
+                   use_model=True, go_model_path=None, progress=None):
     states = replay(game, moves, size)
     if game == "go" and not use_model:
         return [], [], {}
@@ -491,6 +491,52 @@ def analyze_review(engines, game, moves, player, *, trial=None, cancelled=None, 
                 if (engines.folder / "manifest.json").exists():
                     raise
 
+    move_numbers = {}
+    move_num = 0
+    for ply in range(len(states)):
+        if ply > 0 and moves[ply - 1] == RESUME:
+            continue
+        move_numbers[ply] = move_num
+        move_num += 1
+    curve_by_ply = {}
+
+    def report(points):
+        fresh = []
+        for point in points:
+            if point is None or curve_by_ply.get(point["ply"]) == point["winrate"]:
+                continue
+            curve_by_ply[point["ply"]] = point["winrate"]
+            fresh.append(point)
+        if fresh and progress is not None:
+            progress(fresh)
+
+    def go_curve_point(ply):
+        if ply not in move_numbers:
+            return None
+        info = cache.get(ply, {})
+        root_info = info.get("rootInfo", {})
+        if "winrate" in root_info:
+            try:
+                wr = max(0.0, min(1.0, float(root_info["winrate"])))
+            except (TypeError, ValueError):
+                return None
+            return {"ply": move_numbers[ply], "winrate": round(wr, 3)}
+        if states[ply].ended:
+            wr = 1.0 if states[ply].result == 1 else (0.0 if states[ply].result == -1 else 0.5)
+            return {"ply": move_numbers[ply], "winrate": round(wr, 3)}
+        return None
+
+    # 五子棋先分批计算胜率，边算边发布，让复盘曲线随分析逐步生长。
+    if game == "gomoku" and net is not None:
+        numbered_states = [(ply, state) for ply, state in enumerate(states) if ply in move_numbers]
+        for offset in range(0, len(numbered_states), 8):
+            if cancelled and cancelled():
+                return [], [], {}
+            chunk = numbered_states[offset:offset+8]
+            winrates = _batch_gomoku_winrates(net, [state for _, state in chunk], cancelled=cancelled)
+            report([{"ply": move_numbers[ply], "winrate": round(wr, 3)}
+                    for (ply, _), wr in zip(chunk, winrates)])
+
     cards, cache = [], {}
     for ply in range(len(moves)):
         if cancelled and cancelled():
@@ -502,6 +548,7 @@ def analyze_review(engines, game, moves, player, *, trial=None, cancelled=None, 
         if game == "go":
             lesson = go_lesson(engines.go, states, moves, ply, actual, cache,
                                model_path=go_model_path, cancelled=cancelled)
+            report(go_curve_point(index) for index in sorted(cache))
         else:
             lesson = gomoku_lesson(net, state, ply, actual, cancelled=cancelled)
         if lesson:
@@ -510,38 +557,14 @@ def analyze_review(engines, game, moves, player, *, trial=None, cancelled=None, 
 
     if cancelled and cancelled():
         return [], [], {}
-    curve = []
     candidates_by_ply = {}
-    if game == "gomoku" and net is not None:
-        ply_states = []
-        ply_nums = []
-        move_num = 0
-        for ply, st in enumerate(states):
-            if ply > 0 and moves[ply - 1] == RESUME:
+    if game == "go":
+        report(go_curve_point(ply) for ply in sorted(move_numbers))
+        for ply in sorted(move_numbers):
+            if states[ply].ended:
                 continue
-            ply_nums.append(move_num)
-            ply_states.append(st)
-            move_num += 1
-        winrates = _batch_gomoku_winrates(net, ply_states, cancelled=cancelled)
-        for num, wr in zip(ply_nums, winrates):
-            curve.append({"ply": num, "winrate": round(wr, 3)})
-    elif game == "go":
-        move_num = 0
-        for ply, st in enumerate(states):
-            if ply > 0 and moves[ply - 1] == RESUME:
-                continue
-            info = cache.get(ply, {})
-            root_info = info.get("rootInfo", {})
-            if "winrate" in root_info:
-                wr = max(0.0, min(1.0, float(root_info["winrate"])))
-                curve.append({"ply": move_num, "winrate": round(wr, 3)})
-            elif st.ended:
-                wr = 1.0 if st.result == 1 else (0.0 if st.result == -1 else 0.5)
-                curve.append({"ply": move_num, "winrate": round(wr, 3)})
-
-            if 0 <= ply < len(states) and not states[ply].ended:
-                cands = _extract_go_candidates(info, states[ply].size)
-                if cands:
-                    candidates_by_ply[ply] = cands
-            move_num += 1
+            cands = _extract_go_candidates(cache.get(ply, {}), states[ply].size)
+            if cands:
+                candidates_by_ply[ply] = cands
+    curve = [{"ply": ply, "winrate": curve_by_ply[ply]} for ply in sorted(curve_by_ply)]
     return cards, curve, candidates_by_ply

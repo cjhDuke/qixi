@@ -328,7 +328,12 @@ body.liquid-controls dialog[open] .lg-dialog-card.lg-glass {
   cursor: default;
 }
 .winrate-chart[hidden] { display: none; }
-.winrate-chart[data-clickable="true"] { cursor: pointer; }
+.winrate-chart[data-clickable="true"] {
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+}
+.winrate-chart[data-clickable="true"]:active { cursor: grabbing; }
 .winrate-chart-head {
   display: flex;
   justify-content: space-between;

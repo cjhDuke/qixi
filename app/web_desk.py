@@ -109,6 +109,7 @@ class WebDesk(Desk):
 
     def poll(self):
         before = self.active
+        revision = getattr(self, "progress_revision", 0)
         had_results = not self.results.empty()
         super().poll()
         last = self._last_analysis_shortcut
@@ -117,7 +118,8 @@ class WebDesk(Desk):
         cloud = self.cloud_training.snapshot()
         cloud_changed = cloud != self._cloud_state
         self._cloud_state = cloud
-        if before != self.active or had_results or engine_exited or cloud_changed:
+        progress_changed = getattr(self, "progress_revision", 0) != revision
+        if before != self.active or had_results or progress_changed or engine_exited or cloud_changed:
             self._sync()
 
     @staticmethod

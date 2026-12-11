@@ -98,7 +98,8 @@ class Desk:
         self.ticket = 0
         self.active = False
         self.active_kind = self.active_analysis_game = None
-        self.jobs, self.results = queue.Queue(), queue.Queue()
+        self.jobs, self.results, self.progress = queue.Queue(), queue.Queue(), queue.Queue()
+        self.progress_revision = 0
         self.thread = threading.Thread(target=self.worker, daemon=True)
         self.thread.start()
         self.game_var = tk.StringVar(value=game)
@@ -786,6 +787,10 @@ class Desk:
             control.state(["!disabled"])
 
     def poll(self):
+        while not self.progress.empty():
+            ticket, points = self.progress.get()
+            if ticket == self.ticket:
+                self.apply_curve_progress(points)
         while not self.results.empty():
             ticket, value, error, done = self.results.get()
             if ticket == self.ticket:
@@ -804,6 +809,27 @@ class Desk:
                 self.update_model_analysis_controls()
         self.update_analysis_shortcut()
         self.poll_id = self.root.after(50, self.poll)
+
+    def apply_curve_progress(self, points):
+        if not isinstance(points, (list, tuple)):
+            return
+        current = {point["ply"]: point["winrate"] for point in self.review_curve}
+        changed = False
+        for point in points:
+            if not isinstance(point, dict):
+                continue
+            ply, rate = point.get("ply"), point.get("winrate")
+            if type(ply) is not int or not isinstance(rate, (int, float)):
+                continue
+            rate = round(max(0.0, min(1.0, float(rate))), 3)
+            if current.get(ply) == rate:
+                continue
+            current[ply] = rate
+            changed = True
+        if not changed:
+            return
+        self.review_curve = [{"ply": ply, "winrate": current[ply]} for ply in sorted(current)]
+        self.progress_revision += 1
 
     def cancel(self):
         if (self.active and self.active_analysis_game == "gomoku"
@@ -2164,13 +2190,18 @@ class Desk:
         use_model = self.model_analysis_enabled[game]
         selected = self.selected_model(game, opponent) if use_model else None
         ticket = self.ticket + 1
+
+        def report(points):
+            self.progress.put((ticket, list(points)))
+
         def analyze():
             cancelled = lambda: self.ticket != ticket
             if not use_model:
                 import coach as _coach
                 if not live:
                     return _coach.analyze_review(self.engines, game, moves, player,
-                                                 cancelled=cancelled, size=size, use_model=False)
+                                                 cancelled=cancelled, size=size, use_model=False,
+                                                 progress=report)
                 return _coach.lessons(self.engines, game, moves, player, live, None, cancelled,
                                       size=size, use_model=False)
             model = self.analysis_override(selected, effective=True) if game == "gomoku" else None
@@ -2179,7 +2210,8 @@ class Desk:
                 import coach as _coach
                 if lessons is _coach.lessons:
                     return _coach.analyze_review(self.engines, game, moves, player,
-                                                 trial=model, cancelled=cancelled, size=size, **options)
+                                                 trial=model, cancelled=cancelled, size=size,
+                                                 progress=report, **options)
             return lessons(self.engines, game, moves, player, live, model, cancelled, size=size, **options)
         def finish(result):
             if not live and isinstance(result, tuple) and len(result) == 3:
@@ -2203,6 +2235,8 @@ class Desk:
         self.lesson_index = None
         self.card, self.stage = None, 0
         self.notes.set("")
+        self.review_curve = []
+        self.review_candidates = {}
         self.update_board()
         def done(cards):
             self.cards = cards

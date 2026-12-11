@@ -71,6 +71,40 @@ class VariationAnalysisTests(unittest.TestCase):
         self.assertEqual(options[1]["pv"], [100, 4])
         self.assertFalse(policy.call_args.kwargs["tactical"])
 
+    def test_gomoku_review_streams_curve_in_chunks(self):
+        moves = [0, 80, 2, 78, 4, 76, 6, 74, 8, 72]
+        events = []
+        with patch.object(coach, "gomoku_lesson", return_value=None), \
+             patch.object(coach, "_batch_gomoku_winrates",
+                          side_effect=lambda net, states, cancelled=None:
+                          [0.1 + 0.01 * i for i in range(len(states))]):
+            cards, curve, candidates = coach.analyze_review(
+                Mock(), "gomoku", moves, 0, trial=object(), progress=events.append)
+        self.assertEqual(cards, [])
+        self.assertEqual(candidates, {})
+        self.assertEqual([len(event) for event in events], [8, 3])
+        flattened = [point for event in events for point in event]
+        self.assertEqual([point["ply"] for point in flattened], list(range(11)))
+        self.assertEqual(curve, flattened)
+
+    def test_go_review_reports_curve_while_lessons_are_analyzed(self):
+        moves = [40, 41, 42, 43]
+        events = []
+
+        def fake_lesson(engine, states, recorded, ply, actual, cache, model_path=None, cancelled=None):
+            cache.setdefault(ply, {"rootInfo": {"winrate": 0.4 + ply * 0.05}, "moveInfos": []})
+            if ply + 1 < len(states):
+                cache.setdefault(ply + 1, {"rootInfo": {"winrate": 0.4 + (ply + 1) * 0.05},
+                                           "moveInfos": []})
+            return None
+
+        with patch.object(coach, "go_lesson", side_effect=fake_lesson):
+            cards, curve, _ = coach.analyze_review(Mock(), "go", moves, 0, progress=events.append)
+        self.assertEqual(cards, [])
+        self.assertGreaterEqual(len(events), 2)
+        self.assertEqual([point["ply"] for point in curve], [0, 1, 2, 3, 4])
+        self.assertAlmostEqual(curve[-1]["winrate"], 0.6)
+
 
 class WebVariationTests(unittest.TestCase):
     def setUp(self):
@@ -257,6 +291,24 @@ class WebVariationTests(unittest.TestCase):
 
 
 class TkVariationTests(unittest.TestCase):
+    def test_progress_points_merge_into_curve_and_ignore_stale_ticket(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory(dir=PROJECT / "tests")))
+        self.enterContext(patch.object(desk, "SAVES", folder / "games"))
+        root = desk.tk.Tk()
+        root.withdraw()
+        app = desk.Desk(root, game="五子棋（9路）")
+        self.addCleanup(app.close)
+        app.review_curve = [{"ply": 1, "winrate": 0.5}]
+        app.ticket = 7
+        app.progress.put((7, [{"ply": 3, "winrate": 0.9123}, {"ply": 2, "winrate": 0.1}]))
+        app.progress.put((6, [{"ply": 4, "winrate": 0.3}]))
+        revision = app.progress_revision
+        app.poll()
+        self.assertEqual(app.review_curve,
+                         [{"ply": 1, "winrate": 0.5}, {"ply": 2, "winrate": 0.1},
+                          {"ply": 3, "winrate": 0.912}])
+        self.assertEqual(app.progress_revision, revision + 1)
+
     def test_hover_temporarily_shows_a_candidates_line_and_click_fixes_it(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory(dir=PROJECT / "tests")))
         self.enterContext(patch.object(desk, "SAVES", folder / "games"))

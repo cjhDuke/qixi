@@ -25,7 +25,7 @@ class Element {
   getBoundingClientRect() { return { left: 0, width: 280 }; }
 }
 
-function chartFixture(mode = "play", lessons = []) {
+function chartFixture(mode = "play", lessons = [], busy = false) {
   const container = new Element("div");
   const jumps = [];
   const document = {
@@ -39,7 +39,7 @@ function chartFixture(mode = "play", lessons = []) {
   const context = vm.createContext({
     document,
     byId: () => container,
-    state: { mode, lessons },
+    state: { mode, lessons, busy },
     actions: { jump: ply => jumps.push(ply) },
   });
   vm.runInContext(source.slice(start, end), context);
@@ -79,7 +79,12 @@ test("对局时只显示刚落子一方的胜率、曲线和当前位置", () =>
   assert.equal(chart.circles[0].attributes.fill, "#fffdfa");
 });
 
-test("复盘时固定显示黑方胜率，偶手也一样，关键手标记跟随曲线且点击仍能跳转", () => {
+const tick = () => new Promise(resolve => setImmediate(resolve));
+const pointer = (container, type, clientX) => container.listeners[type]({
+  type, clientX, button: 0, pointerId: 1, preventDefault() {},
+});
+
+test("复盘时固定显示黑方胜率，偶手也一样，关键手标记跟随曲线且点击仍能跳转", async () => {
   const { container, jumps, render } = chartFixture("review", [{ ply: 1 }]);
   render(curve, 2, true);
   const chart = visibleChart(container);
@@ -94,7 +99,9 @@ test("复盘时固定显示黑方胜率，偶手也一样，关键手标记跟�
   assert.equal(Number(keyMove.attributes.cy), firstPointY);
   const marker = chart.circles.find(item => item.attributes.fill === "#2e2b27");
   assert.ok(marker, "当前位置圆点应为黑方样式");
-  chart.svg.listeners.click({ clientX: 140 });
+  pointer(container, "pointerdown", 140);
+  pointer(container, "pointerup", 140);
+  await tick();
   assert.deepEqual(jumps, [1]);
 });
 
@@ -104,6 +111,45 @@ test("当前手没有分析数据时不借用其他手的胜率", () => {
   const chart = visibleChart(container);
   assert.equal(chart.legend.children[0].children[1].textContent, "黑 —");
   assert.equal(chart.circles.length, 0);
+});
+
+test("复盘未分析时显示空白胜率图，仍可按整盘手数点击跳转", async () => {
+  const { container, jumps, render } = chartFixture("review");
+  render([], 0, true, 10);
+  assert.equal(container.hidden, false);
+  assert.equal(container.dataset.empty, "true");
+  const chart = visibleChart(container);
+  assert.equal(chart.legend.children[0].children[1].textContent, "黑 —");
+  assert.equal(container.children[0].children[0].textContent, "黑方胜率 · 等待分析");
+  pointer(container, "pointerdown", 140);
+  pointer(container, "pointerup", 140);
+  await tick();
+  assert.deepEqual(jumps, [5]);
+});
+
+test("拖动胜率图按位置跳转，连续移动只保留最新目标", async () => {
+  const { container, jumps, render } = chartFixture("review");
+  render(curve, 1, true, 10);
+  pointer(container, "pointerdown", 28);
+  await tick();
+  pointer(container, "pointermove", 140);
+  await tick();
+  pointer(container, "pointermove", 168);
+  pointer(container, "pointerup", 196);
+  await tick();
+  assert.deepEqual(jumps, [1, 5, 7]);
+});
+
+test("复盘分析期间继续显示增长中的曲线，但暂停跳转避免取消分析", async () => {
+  const { container, jumps, render } = chartFixture("review", [], true);
+  render([{ ply: 0, winrate: 0.5 }, { ply: 1, winrate: 0.7 }], 1, true, 10);
+  assert.equal(container.hidden, false);
+  assert.equal(container.dataset.clickable, "false");
+  assert.equal(container.children[0].children[0].textContent, "黑方胜率 · 分析中…");
+  pointer(container, "pointerdown", 140);
+  pointer(container, "pointerup", 140);
+  await tick();
+  assert.deepEqual(jumps, []);
 });
 
 test("初始局面默认显示黑方，练习中隐藏曲线", () => {
