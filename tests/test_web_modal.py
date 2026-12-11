@@ -91,7 +91,11 @@ class WebModalTests(unittest.TestCase):
         self.assertEqual(result, "chosen.json")
         dialog.assert_called_once_with(
             title="打开棋谱", initialdir=desk.SAVES,
-            filetypes=[("棋习棋谱", "*.json")], parent=self.owner)
+            filetypes=[("棋习棋谱与 SGF", "*.json *.sgf"),
+                       ("棋习 JSON 棋谱", "*.json"),
+                       ("SGF 棋谱", "*.sgf"),
+                       ("所有文件", "*.*")],
+            parent=self.owner)
         names = [name for name, _ in self.owner.calls]
         self.assertLess(names.index("update_idletasks"), names.index("update"))
         self.assertIn(("attributes", ("-topmost", False)), self.owner.calls)
@@ -149,6 +153,17 @@ class WebModalTests(unittest.TestCase):
             self.assertNotIn("private-test-secret", str(snapshot))
         self.assertEqual(web_desk._GAME_NAMES["gomoku"], "五子棋（9路）")
         self.assertEqual(web_desk._GAME_NAMES["gomoku15"], "五子棋")
+
+        # 处于残局练习且缺少 mistake_book / puzzle_bank 时 snapshot() 不报错
+        self.web.mode = "practice"
+        self.web.practice = desk.Practice(
+            start=SimpleNamespace(game="gomoku", size=9, board=[0] * 81, turn=1, ended=False, passes=0, winning=[]),
+            reference=(40,),
+            puzzle_id="gomoku_9_1",
+        )
+        puzzle_snap = self.web.snapshot()
+        self.assertFalse(puzzle_snap["practice"]["puzzleInMistakes"])
+        self.assertTrue(puzzle_snap["practice"]["canCollectPuzzle"])
 
 
 if __name__ == "__main__":

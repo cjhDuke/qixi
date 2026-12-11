@@ -36,6 +36,8 @@
 
 # Local game saves and Python caches
 /app/games/
+/app/training/
+/app/models/katago-contribute/contribution-history.json
 __pycache__/
 *.py[cod]
 .pytest_cache/

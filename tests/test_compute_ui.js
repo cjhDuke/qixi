@@ -24,7 +24,7 @@ class Element {
 }
 
 function fixture(api) {
-  const names = ["compute-dialog", "compute-form", "compute-open", "compute-cancel", "compute-check",
+  const names = ["compute-dialog", "compute-form", "compute-open", "training-room-compute", "compute-cancel", "compute-check",
     "compute-connect", "compute-apply-direct", "compute-local", "compute-check-result", "compute-error",
     "compute-fingerprint", "compute-fingerprint-value", "compute-setup", "compute-setup-python",
     "compute-setup-analysis", "compute-setup-model", "compute-setup-contribution", "compute-setup-gomoku", "compute-setup-note",

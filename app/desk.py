@@ -3,7 +3,9 @@ import json
 import math
 import os
 import queue
+import re
 import sys
+import tempfile
 import threading
 import time
 import webbrowser
@@ -24,8 +26,12 @@ from engines import (CHECKPOINTS, GO_CUSTOM_PREFIX, GOMOKU_CUSTOM_PREFIX,
                      LEGACY_OPPONENTS, Engines, LEVELS, go_point, warm_gomoku)
 from evaluation import qualifies
 from game_library import RecordLibrary, normalize_record_title, read_record, summarize_record
+from mistakes import MistakeBook
+from puzzles import PuzzleBank, puzzle_threat_marks
 from recycle_bin import recycle_file
-from rules import GTP_COLUMNS, PASS, RESUME, Position, area_score, group, label, replay, rules_for
+from rules import (GTP_COLUMNS, KOMI, PASS, RESUME, Position, area_score, forbidden_mode, from_stones,
+                   group, label, normalize_forbidden, replay, replay_from, rules_for)
+from sgf import decode_sgf, export_sgf as sgf_export, parse_sgf as sgf_parse, to_record_moves
 from setup_katago import ASSETS, NETWORK, ROOT, VERSION
 
 if __name__ == "__main__":
@@ -39,7 +45,10 @@ TRIAL = "实验权重（未定档）"
 HUMAN = "本地双人"
 COLORS = {1: "黑", -1: "白", 0: "和"}
 SAVES = ROOT / "games"
+TRAINING = ROOT / "training"
+PUZZLES = ROOT / "puzzles"
 RECENT_LIMIT = 6
+VARIATION_LIMIT = 6
 RECORD_GAMES = {"go": "围棋", "gomoku": "五子棋"}
 RECORD_STATES = {"playing": "进行中", "scoring": "待数子", "finished": "已结束"}
 SWITCH_SAVE_ERROR = "当前对局无法保存。请检查棋谱目录后重试。"
@@ -61,6 +70,30 @@ class Practice:
     reference_steps: int = 0
     replies: dict[str, int | None] = field(default_factory=dict)
     saved: bool = False
+    mistake_id: str | None = None
+    mistake_bad_move: int | None = None
+    mistake_passed: bool | None = None
+    mistake_recorded: bool = False
+    mistake_source_title: str = ""
+    mistake_status: str = ""
+    mistake_streak: int = 0
+    mistake_hint: str = ""
+    mistake_detail: str = ""
+    puzzle_id: str | None = None
+    puzzle_title: str = ""
+    puzzle_goal: str = ""
+    puzzle_hint: str = ""
+    puzzle_category: str = ""
+    puzzle_difficulty: str = ""
+    puzzle_black: tuple[int, ...] = ()
+    puzzle_white: tuple[int, ...] = ()
+    puzzle_turn: int = 1
+    puzzle_moves: list[int] = field(default_factory=list)
+    puzzle_status: str = "playing"
+    puzzle_hint_shown: bool = False
+    puzzle_solution_mode: bool = False
+    puzzle_next_id: str | None = None
+    puzzle_had_mistake: bool = False
 
 
 def new_record_id():
@@ -68,6 +101,16 @@ def new_record_id():
 
 
 class Desk:
+    # 供只构造部分状态的测试对象和早期调用读取的默认值。
+    variation_key = None
+    variation_options = ()
+    variation_selected = None
+    variation_pending = None
+    variation_count = VARIATION_LIMIT
+    variation_hover = None
+    _variation_preview_key = None
+    _variation_preview_cache = None
+
     def __init__(self, root, game="围棋"):
         self.root = root
         root.title("棋习 · 对局室")
@@ -93,6 +136,8 @@ class Desk:
         self.game_var = tk.StringVar(value=game)
         self.opponent = tk.StringVar(value="KataGo")
         self.side = tk.StringVar(value="执黑")
+        self.forbidden_var = tk.StringVar(value="off")
+        self.undo_limit_var = tk.IntVar(value=3)
         self.status = tk.StringVar()
         self.title = tk.StringVar()
         self.notes = tk.StringVar()
@@ -110,7 +155,19 @@ class Desk:
         self.recent_continue_button = None
         self.review_curve = []
         self.review_candidates = {}
+        self.mistake_book = MistakeBook(TRAINING)
+        self.puzzle_bank = PuzzleBank(PUZZLES, TRAINING)
+        self.last_mistake_notice = ""
+        self._mistake_return = None
         self._policy_cache = (None, [])
+        self.variation_key = None
+        self.variation_options = []
+        self.variation_selected = None
+        self.variation_pending = None
+        self.variation_count = VARIATION_LIMIT
+        self.variation_hover = None
+        self._variation_preview_key = None
+        self._variation_preview_cache = {}
         self.layout()
         self.new_game()
         self.refresh_recent_records()
@@ -178,15 +235,21 @@ class Desk:
         self.library_button = ttk.Button(header, text="打开棋谱", command=self.show_record_library,
                                          style="Header.TButton")
         self.library_button.pack(side="right")
+        self.mistakes_button = ttk.Button(header, text="错题本", command=self.show_mistake_book,
+                                        style="Header.TButton")
+        self.mistakes_button.pack(side="right", padx=6)
+        self.puzzles_button = ttk.Button(header, text="残局练习", command=self.show_puzzle_bank,
+                                         style="Header.TButton")
+        self.puzzles_button.pack(side="right", padx=(0, 6))
         self.recent_continue_button = ttk.Button(
             header, text="继续上局", command=lambda: self.open_recent_record(self.continue_record_id),
             style="Header.TButton")
 
-        table = tk.Frame(root, bg=paper, padx=16, pady=14)
+        table = self.table = tk.Frame(root, bg=paper, padx=16, pady=14)
         table.pack(fill="both", expand=True)
         table.columnconfigure(0, weight=1)
         table.rowconfigure(0, weight=1)
-        board = tk.Frame(table, bg=white, padx=12, pady=10, highlightthickness=1, highlightbackground="#ced5ca")
+        board = self.board_frame = tk.Frame(table, bg=white, padx=12, pady=10, highlightthickness=1, highlightbackground="#ced5ca")
         board.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
         caption = tk.Frame(board, bg=white)
         caption.pack(fill="x", pady=(0, 8))
@@ -194,6 +257,9 @@ class Desk:
                  font=("Microsoft YaHei UI", -21, "bold")).pack(side="left")
         self.summary = tk.Label(caption, bg=white, fg=muted, font=small_font)
         self.summary.pack(side="right")
+        self.immersive = False
+        self.immersive_button = ttk.Button(caption, text="沉浸模式", command=self.toggle_immersive)
+        self.immersive_button.pack(side="right", padx=(0, 8))
         # 先为状态文字保留底部空间，让棋盘使用剩余高度。
         footer = tk.Frame(board, bg="#e9f0e7", padx=10, pady=6)
         footer.pack(side="bottom", fill="x", pady=(8, 0))
@@ -212,15 +278,15 @@ class Desk:
         self.canvas.bind("<Configure>", lambda _: self.draw())
         self.canvas.bind("<Button-1>", self.click)
         self.canvas.bind("<Motion>", self.hover)
-        self.canvas.bind("<Leave>", lambda _: self.set_target(None))
-        self.canvas.bind("<FocusOut>", lambda _: self.set_target(None))
+        self.canvas.bind("<Leave>", self.leave_board)
+        self.canvas.bind("<FocusOut>", self.leave_board)
         for key, direction in {"Left": (-1, 0), "Right": (1, 0), "Up": (0, -1), "Down": (0, 1)}.items():
             self.canvas.bind("<"+key+">", lambda e, d=direction: self.move_target(*d))
         for key in ("space", "Return"):
             self.canvas.bind("<"+key+">", self.play_target)
 
-        panel = tk.Frame(table, bg=white, width=310, padx=14, pady=12,
-                         highlightthickness=1, highlightbackground="#ced5ca")
+        panel = self.side_panel = tk.Frame(table, bg=white, width=310, padx=14, pady=12,
+                                           highlightthickness=1, highlightbackground="#ced5ca")
         panel.grid(row=0, column=1, sticky="nsew")
         panel.grid_propagate(False)
         panel.columnconfigure(0, weight=1)
@@ -245,18 +311,20 @@ class Desk:
             combo.bind("<<ComboboxSelected>>", lambda _, selected=var: self.new_game(prefer_debug=selected is self.game_var))
             if var is self.opponent:
                 self.opp_box = combo
-        ttk.Button(self.setup_tab, text="导入三档权重", command=self.import_models).grid(row=4, column=0, columnspan=2, sticky="ew", pady=2)
+        self.forbidden_chk = ttk.Checkbutton(self.setup_tab, text="启用禁手规则（仅五子棋）", variable=self.forbidden_var, onvalue="black", offvalue="off", command=self.new_game)
+        self.forbidden_chk.grid(row=4, column=0, columnspan=2, sticky="w", pady=(0, 6))
+        ttk.Button(self.setup_tab, text="导入三档权重", command=self.import_models).grid(row=5, column=0, columnspan=2, sticky="ew", pady=2)
         ttk.Button(header, text="模型调试", command=self.show_model_debug, style="Header.TButton").pack(side="right", padx=6)
         self.pass_btn = ttk.Button(self.setup_tab, text="停着", command=lambda: self.place(PASS))
-        self.pass_btn.grid(row=5, column=0, columnspan=2, sticky="ew", pady=2)
+        self.pass_btn.grid(row=6, column=0, columnspan=2, sticky="ew", pady=2)
         self.score_btn = ttk.Button(self.setup_tab, text="确认数子", command=self.confirm_score)
         self.resume_btn = ttk.Button(self.setup_tab, text="恢复对弈", command=self.resume_go)
         for col, btn in enumerate((self.score_btn, self.resume_btn)):
-            btn.grid(row=6, column=col, sticky="ew", padx=2, pady=2)
-        ttk.Separator(self.setup_tab).grid(row=7, column=0, columnspan=2, sticky="ew", pady=(10, 6))
-        ttk.Label(self.setup_tab, text="最近落子", font=small_font, foreground=muted).grid(row=8, column=0, sticky="w")
+            btn.grid(row=7, column=col, sticky="ew", padx=2, pady=2)
+        ttk.Separator(self.setup_tab).grid(row=8, column=0, columnspan=2, sticky="ew", pady=(10, 6))
+        ttk.Label(self.setup_tab, text="最近落子", font=small_font, foreground=muted).grid(row=9, column=0, sticky="w")
         self.recent = ttk.Label(self.setup_tab, font=body_font, foreground=ink)
-        self.recent.grid(row=9, column=0, columnspan=2, sticky="w", pady=(3, 0))
+        self.recent.grid(row=10, column=0, columnspan=2, sticky="w", pady=(3, 0))
         self.review_btn = ttk.Button(self.review_tab, text="分析关键手", command=self.review, style="Accent.TButton")
         self.review_btn.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 4))
         self.quiz = tk.Listbox(self.review_tab, height=3, exportselection=False, font=small_font, bg="#f5f6f0",
@@ -285,12 +353,36 @@ class Desk:
             ("trial", "我的走法", lambda: self.show_practice_line("trial")),
             ("reference", "参考变化", lambda: self.show_practice_line("reference")),
             ("reset", "再试一次", self.practice_reset), ("save", "保存为分支", self.practice_save),
+            ("puzzle_hint", "提示", self.puzzle_hint),
+            ("puzzle_solution", "查看正解", self.puzzle_solution),
+            ("puzzle_next", "下一题", self.puzzle_next),
             ("exit", "退出练习", self.practice_exit),
         )):
             self.practice_panel.columnconfigure(i % 2, weight=1, uniform="practice")
             button = ttk.Button(self.practice_panel, text=name, command=action)
             button.grid(row=i//2, column=i%2, sticky="ew", padx=1, pady=1)
             self.practice_buttons[key] = button
+        for key in ("puzzle_hint", "puzzle_solution", "puzzle_next"):
+            self.practice_buttons[key].grid_remove()
+
+        self.variation_button = ttk.Button(self.review_tab, text="分析当前局面", command=self.analyze_variations)
+        self.variation_button.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(6, 3))
+        self.variation_count_var = tk.StringVar(value=str(self.variation_count))
+        count_row = ttk.Frame(self.review_tab)
+        count_row.grid(row=8, column=0, columnspan=2, sticky="ew", pady=(0, 3))
+        ttk.Label(count_row, text="显示推荐点数", font=small_font).pack(side="left")
+        count_box = ttk.Combobox(count_row, textvariable=self.variation_count_var,
+                                 values=tuple(str(n) for n in range(1, VARIATION_LIMIT + 1)),
+                                 width=3, state="readonly", font=small_font)
+        count_box.pack(side="right")
+        count_box.bind("<<ComboboxSelected>>", lambda _: self.set_variation_count(int(self.variation_count_var.get())))
+        self.variation_list = tk.Listbox(self.review_tab, height=3, exportselection=False, font=small_font,
+                                         bg="#f5f6f0", fg=ink, selectbackground=green,
+                                         selectforeground="white", relief="flat")
+        self.variation_list.grid(row=9, column=0, columnspan=2, sticky="ew")
+        self.variation_list.bind("<<ListboxSelect>>", self.pick_variation)
+        ttk.Button(self.review_tab, text="返回当前局面", command=lambda: self.select_variation(None)).grid(
+            row=10, column=0, columnspan=2, sticky="ew", pady=(3, 0))
 
         coach_head = tk.Frame(panel, bg=white)
         coach_head.grid(row=1, column=0, sticky="ew", pady=(10, 6))
@@ -340,6 +432,7 @@ class Desk:
         done = step == 3 or (step == 0 and hasattr(self, "state") and self.state.ended)
         practice = self.practice_controls()
         self.hint_btn.state(["disabled" if done or self.active or practice else "!disabled"])
+        self.present_variations()
         if not practice:
             self.practice_panel.grid_remove()
             for button in self.review_buttons:
@@ -351,6 +444,24 @@ class Desk:
         self.review_buttons[3].state(["!disabled" if practice["canCompare"] else "disabled"])
         self.practice_buttons["step"].configure(
             text="下一步" if practice["line"] == "reference" else "看对手应手")
+        is_puzzle = practice.get("kind") == "puzzle"
+        if is_puzzle:
+            for key in ("pass", "trial", "reference", "save"):
+                self.practice_buttons[key].grid_remove()
+            for key in ("puzzle_hint", "puzzle_solution", "puzzle_next"):
+                self.practice_buttons[key].grid()
+            for key, enabled in (
+                ("step", practice["canStep"]),
+                ("puzzle_hint", not practice["puzzleHintShown"]),
+                ("puzzle_solution", not practice["puzzleSolutionMode"]),
+                ("puzzle_next", bool(practice["puzzleNextId"])),
+            ):
+                self.practice_buttons[key].state(["!disabled" if enabled else "disabled"])
+            return
+        for key in ("puzzle_hint", "puzzle_solution", "puzzle_next"):
+            self.practice_buttons[key].grid_remove()
+        for key in ("trial", "reference", "save"):
+            self.practice_buttons[key].grid()
         if self.state.game == "go":
             self.practice_buttons["pass"].grid()
         else:
@@ -438,6 +549,8 @@ class Desk:
             self.review_curve = []
             self.review_candidates = {}
             self._policy_cache = (None, [])
+            self.variation_key, self.variation_options, self.variation_selected = None, [], None
+            self.variation_hover = None
             if self.mode != "practice":
                 self.cards, self.card, self.stage, self.lesson_index = [], None, 0, None
             else:
@@ -768,6 +881,9 @@ class Desk:
         self.ticket += 1
         self.active = False
         self.active_kind = self.active_analysis_game = None
+        self.variation_pending = None
+        self.variation_selected = None
+        self.variation_hover = None
         self.update_model_analysis_controls()
         self.update_analysis_shortcut()
 
@@ -785,7 +901,7 @@ class Desk:
         if record is None:
             record = self.record
         source = self.record_source if record is self.record else None
-        if not record or not (source or record["moves"] or record["branches"]):
+        if not record or record.get("_mistakeTemp") or not (source or record["moves"] or record["branches"]):
             return None
         path, previous = source or (self.record_library.directory / (record["id"] + ".json"), None)
         if previous == record:
@@ -798,6 +914,271 @@ class Desk:
         if record is self.record:
             self.record_source = saved
         self.refresh_recent_records(clear_error=False)
+        return saved
+
+    def _build_mistake_candidate(self, ply, *, source="manual", lesson=None) -> dict | None:
+        if not self.record or not isinstance(self.record, dict):
+            return None
+        moves = self.record.get("moves", [])
+        cursor = 0
+        counted = 0
+        for i, m in enumerate(moves):
+            if m != RESUME:
+                if counted == ply:
+                    break
+                counted += 1
+            cursor = i + 1
+        if counted < ply and ply == len([p for p in moves if p != RESUME]):
+            cursor = len(moves)
+
+        moves_prefix = moves[:cursor]
+        move_index = cursor
+        bad_move = None
+        if move_index < len(moves) and moves[move_index] != RESUME:
+            bad_move = moves[move_index]
+        elif move_index > 0 and moves[move_index - 1] != RESUME:
+            bad_move = moves[move_index - 1]
+
+        forbidden = normalize_forbidden(self.record.get("forbidden", forbidden_mode(self.record.get("rules", ""))))
+        states = replay(self.record["game"], moves_prefix, self.record["size"], forbidden=forbidden)
+        if not states:
+            return None
+        state_at_ply = states[-1]
+        player = state_at_ply.turn
+
+        best_move = None
+        pv = []
+        priority = 0.0
+        hint = ""
+        detail = ""
+
+        if lesson is not None:
+            pv = [int(p) for p in lesson.pv]
+            if pv:
+                best_move = pv[0]
+            priority = float(lesson.priority)
+            hint = lesson.hint
+            detail = lesson.detail
+        else:
+            for c in getattr(self, "cards", []):
+                if c.ply == cursor:
+                    pv = [int(p) for p in c.pv]
+                    if pv:
+                        best_move = pv[0]
+                    priority = float(c.priority)
+                    hint = c.hint
+                    detail = c.detail
+                    break
+
+        return {
+            "source": source,
+            "sourceRecordId": str(self.record.get("id", "")),
+            "sourceTitle": normalize_record_title(self.record.get("title", "")) if self.record.get("title") else "",
+            "ply": int(ply),
+            "game": str(self.record["game"]),
+            "size": int(self.record["size"]),
+            "rules": str(self.record.get("rules", "")),
+            "player": int(player),
+            "movesPrefix": [int(m) for m in moves_prefix],
+            "badMove": bad_move,
+            "bestMove": best_move,
+            "pv": pv,
+            "priority": priority,
+            "hint": hint,
+            "detail": detail,
+        }
+
+    def _auto_collect_mistakes(self) -> int:
+        if not self.record or self.record.get("_mistakeTemp") or not self.mistake_book.get_settings().get("autoCollect", True):
+            return 0
+        candidates = []
+        for card in getattr(self, "cards", []):
+            if card.priority < 0.15:
+                continue
+            moves = self.record.get("moves", [])
+            cursor = 0
+            counted = 0
+            for i, m in enumerate(moves):
+                if m != RESUME:
+                    if counted == card.ply:
+                        break
+                    counted += 1
+                cursor = i + 1
+            forbidden = normalize_forbidden(self.record.get("forbidden", forbidden_mode(self.record.get("rules", ""))))
+            states = replay(self.record["game"], moves[:cursor], self.record["size"], forbidden=forbidden)
+            if not states:
+                continue
+            st = states[-1]
+            if st.turn != self.record.get("player"):
+                continue
+
+            cand = self._build_mistake_candidate(card.ply, source="auto", lesson=card)
+            if cand and cand["badMove"] is not None and cand["bestMove"] is not None and cand["badMove"] != cand["bestMove"]:
+                candidates.append(cand)
+
+        if not candidates:
+            return 0
+        added = self.mistake_book.add_auto_mistakes(candidates)
+        if added > 0:
+            self.last_mistake_notice = f"已自动收录 {added} 道错题"
+        return added
+
+    def collect_lesson_mistake(self, index: int) -> tuple[bool, str]:
+        cards = getattr(self, "cards", [])
+        if not 0 <= index < len(cards):
+            return False, "无效的棋局知识点"
+        card = cards[index]
+        cand = self._build_mistake_candidate(card.ply, source="manual", lesson=card)
+        if not cand:
+            return False, "无法构造错题候选"
+        _, created = self.mistake_book.add_manual_mistake(cand)
+        return created, ("已加入错题本" if created else "已更新错题本中的该局面")
+
+    def collect_current_mistake(self) -> tuple[bool, str]:
+        if not self.record or self.record.get("_mistakeTemp"):
+            return False, "当前棋局暂无可收录的落子"
+        moves = self.record.get("moves", [])
+        if not moves:
+            return False, "当前棋局暂无可收录的落子"
+
+        cursor = self.cursor
+        if cursor >= len(moves):
+            cursor = max(0, len(moves) - 1)
+
+        counted = 0
+        for i in range(min(cursor, len(moves))):
+            if moves[i] != RESUME:
+                counted += 1
+
+        lesson = None
+        target_cursor = cursor
+        for card in getattr(self, "cards", []):
+            if card.ply == target_cursor:
+                lesson = card
+                break
+
+        cand = self._build_mistake_candidate(counted, source="manual", lesson=lesson)
+        if not cand:
+            return False, "当前棋局暂无可收录的落子"
+        _, created = self.mistake_book.add_manual_mistake(cand)
+        return created, ("已加入错题本" if created else "已更新错题本中的该局面")
+
+    def collect_puzzle_mistake(self) -> tuple[bool, str]:
+        if self.mode != "practice" or not getattr(self, "practice", None) or not self.practice.puzzle_id:
+            return False, "当前未进入残局练习"
+        bank = getattr(self, "puzzle_bank", None)
+        puzzle = bank.get_puzzle(self.practice.puzzle_id) if bank is not None else None
+        if not puzzle:
+            return False, "关联残局不存在或已删除"
+        book = getattr(self, "mistake_book", None)
+        if book is None:
+            return False, "错题本未初始化"
+        created, result = book.add_puzzle_mistake(puzzle, source="manual")
+        message = "已加入错题本" if created else str(result)
+        self.last_mistake_notice = message
+        return created, message
+
+    def list_mistakes(self):
+        return self.mistake_book.list_mistakes()
+
+    def mistake_summary(self):
+        book = getattr(self, "mistake_book", None)
+        if book is None:
+            return {"total": 0, "unmastered": 0, "reviewing": 0, "mastered": 0, "autoCollect": True}
+        return book.summary()
+
+    def set_auto_collect_mistakes(self, enabled: bool):
+        return self.mistake_book.set_auto_collect(enabled)
+
+    def delete_mistake(self, mistake_id: str):
+        return self.mistake_book.delete_mistake(mistake_id)
+
+    def reset_mistake(self, mistake_id: str):
+        return self.mistake_book.reset_mistake(mistake_id)
+
+    def list_puzzles(self):
+        bank = getattr(self, "puzzle_bank", None)
+        if bank is None:
+            return []
+        return bank.list_puzzles()
+
+    def puzzle_summary(self):
+        bank = getattr(self, "puzzle_bank", None)
+        if bank is None:
+            return {"total": 0, "solved": 0, "attempted": 0}
+        return bank.summary()
+
+    def import_puzzles_from_path(self, path: str | Path) -> dict:
+        target = Path(path)
+        text = target.read_text(encoding="utf-8-sig")
+        if target.suffix.lower() == ".sgf":
+            return self.puzzle_bank.import_sgf_text(text, default_title=target.stem or "导入死活题")
+        return self.puzzle_bank.import_json_text(text)
+
+    def select_puzzles_open_file(self, *, parent=None):
+        return filedialog.askopenfilename(
+            title="导入残局题包",
+            initialdir=SAVES,
+            filetypes=[("残局题包", "*.json;*.sgf"), ("JSON 题包", "*.json"), ("SGF 围棋死活题", "*.sgf"), ("所有文件", "*.*")],
+            parent=self.root if parent is None else parent,
+        )
+
+    def import_puzzles_dialog(self, *, parent=None):
+        name = self.select_puzzles_open_file() if parent is None else self.select_puzzles_open_file(parent=parent)
+        if not name:
+            return None
+        return self.import_puzzles_from_path(name)
+
+    def export_puzzles_to_path(self, path: str | Path, *, custom_only: bool = False) -> int:
+        text = self.puzzle_bank.export_json_text(custom_only=custom_only)
+        data = json.loads(text)
+        count = len(data.get("puzzles", []))
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd, temp_path = tempfile.mkstemp(dir=str(target.parent), text=True)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(temp_path, target)
+        except Exception:
+            try:
+                os.unlink(temp_path)
+            except OSError:
+                pass
+            raise
+        return count
+
+    def select_puzzles_save_file(self, *, parent=None):
+        return filedialog.asksaveasfilename(
+            title="导出残局题包",
+            initialdir=SAVES,
+            initialfile="qixi-puzzles.json",
+            defaultextension=".json",
+            filetypes=[("JSON 题包", "*.json")],
+            parent=self.root if parent is None else parent,
+        )
+
+    def export_puzzles_dialog(self, *, custom_only: bool = False, parent=None):
+        name = self.select_puzzles_save_file() if parent is None else self.select_puzzles_save_file(parent=parent)
+        if not name:
+            return None
+        count = self.export_puzzles_to_path(name, custom_only=custom_only)
+        return {"count": count, "path": str(name)}
+
+    def delete_custom_puzzle(self, puzzle_id: str) -> bool:
+        bank = getattr(self, "puzzle_bank", None)
+        if bank is None:
+            return False
+        return bank.delete_custom_puzzle(puzzle_id)
+
+    def collected_lesson_plies(self) -> list[int]:
+        book = getattr(self, "mistake_book", None)
+        if not self.record or book is None:
+            return []
+        record_id = str(self.record.get("id", ""))
+        return book.collected_plies_for_record(record_id)
         return saved
 
     def saved_model_version(self, game, opponent):
@@ -1134,10 +1515,13 @@ class Desk:
         if prefer_debug and preferred != FOLLOW_OPPONENT and preferred in self.model_weight_options(game):
             self.opponent.set(preferred)
         self.choices(game)
+        forbidden = normalize_forbidden(self.forbidden_var.get()) if hasattr(self, "forbidden_var") and game == "gomoku" else "off"
+        undo_limit = int(self.undo_limit_var.get()) if hasattr(self, "undo_limit_var") else 3
+        rules = rules_for(game, size, forbidden)
         self.record = dict(id=new_record_id(),
-                           game=game, size=size, rules=rules_for(game, size), opponent=self.opponent.get(),
+                           game=game, size=size, rules=rules, opponent=self.opponent.get(),
                            player=1 if self.side.get() == "执黑" else -1, moves=[], branches=[], dead=[],
-                           scored=False, model=None)
+                           scored=False, model=None, undo_limit=undo_limit, undo_used=0)
         self.record_source = None
         self.reset_view()
 
@@ -1152,7 +1536,10 @@ class Desk:
         self.cards, self.card, self.stage = [], None, 0
         self.review_curve = []
         self.review_candidates = {}
+        self.mistake_book = MistakeBook(TRAINING)
+        self._mistake_return = None
         self._policy_cache = (None, [])
+        self.variation_key, self.variation_options, self.variation_selected, self.variation_pending = None, [], None, None
         self.clear_lessons()
         self.notes.set("")
         if reviewing:
@@ -1166,8 +1553,12 @@ class Desk:
             self.status.set("这盘棋使用导入权重。可导入原权重，或用内置三档新开一局。")
         self.maybe_ai()
 
+    def select_models_folder(self, *, parent=None):
+        return filedialog.askdirectory(title="选择含 manifest.json 的正式权重目录",
+                                       parent=self.root if parent is None else parent)
+
     def import_models(self):
-        folder = filedialog.askdirectory(title="选择含 manifest.json 的正式权重目录")
+        folder = self.select_models_folder()
         if not folder:
             return
         candidate = Engines(folder)
@@ -1206,8 +1597,109 @@ class Desk:
 
     def select_record_file(self, *, parent=None):
         return filedialog.askopenfilename(title="打开棋谱", initialdir=SAVES,
-                                          filetypes=[("棋习棋谱", "*.json")],
+                                          filetypes=[("棋习棋谱与 SGF", "*.json *.sgf"),
+                                                     ("棋习 JSON 棋谱", "*.json"),
+                                                     ("SGF 棋谱", "*.sgf"),
+                                                     ("所有文件", "*.*")],
                                           parent=self.root if parent is None else parent)
+
+    def select_sgf_open_file(self, *, parent=None):
+        return filedialog.askopenfilename(title="导入 SGF 棋谱", initialdir=SAVES,
+                                          filetypes=[("SGF 棋谱", "*.sgf"), ("所有文件", "*.*")],
+                                          parent=self.root if parent is None else parent)
+
+    def select_sgf_save_file(self, *, parent=None):
+        record = self.record or {}
+        stem = str(record.get("title") or record.get("id") or "qixi").strip()
+        stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", stem).strip(" .")[:60] or "qixi"
+        return filedialog.asksaveasfilename(title="导出 SGF 棋谱", initialdir=SAVES,
+                                            initialfile=stem + ".sgf", defaultextension=".sgf",
+                                            filetypes=[("SGF 棋谱", "*.sgf")],
+                                            parent=self.root if parent is None else parent)
+
+    def import_sgf_file(self, path):
+        """把 SGF 主线导入为棋习棋谱并打开复盘；围棋与五子棋共用。"""
+        parsed = sgf_parse(decode_sgf(Path(path).read_bytes()))
+        game, size = parsed["game"], parsed["size"]
+        moves = to_record_moves(game, size, parsed["moves"])
+        record = {
+            "id": new_record_id(),
+            "game": game,
+            "size": size,
+            "rules": rules_for(game, size),
+            "player": 1,
+            "opponent": HUMAN,
+            "moves": moves,
+            "branches": [],
+            "dead": [],
+            "scored": False,
+            "model": None,
+            "undo_limit": 0,
+            "undo_used": 0,
+        }
+        if game == "go" and parsed["komi"] is not None:
+            record["komi"] = parsed["komi"]
+        title = (parsed["title"] or "").strip()
+        if title:
+            try:
+                record["title"] = normalize_record_title(title[:80])
+            except ValueError:
+                pass
+        meta = {key: parsed[key].strip()[:80] for key in ("black", "white", "result", "date") if parsed[key]}
+        if meta:
+            record["sgf"] = meta
+        if not self.load_record(record, notify=False):
+            raise OSError(SWITCH_SAVE_ERROR)
+        self.cancel()
+        self.mode, self.cursor, self.branch = "review", len(self.record["moves"]), None
+        self.practice, self.lesson_index = None, None
+        self.cards, self.card, self.stage = [], None, 0
+        self.notes.set("")
+        self.show_review()
+        self.update_board()
+        self.save()
+        self.refresh_recent_records()
+        return True
+
+    def import_sgf(self, *, parent=None, notify=True):
+        """从独立入口选择并导入 SGF 棋谱。"""
+        def fail(message):
+            if notify:
+                self.show_error("无法导入 SGF", message)
+            return False, message
+
+        try:
+            name = self.select_sgf_open_file() if parent is None else self.select_sgf_open_file(parent=parent)
+            if not name:
+                return False, ""
+            self.import_sgf_file(name)
+            return True, ""
+        except (OSError, ValueError, KeyError, TypeError, tk.TclError) as exc:
+            return fail(str(exc) or "无法读取所选 SGF 文件。")
+
+    def export_sgf_file(self, path):
+        content = sgf_export(self.record)
+        Path(path).write_text(content + "\n", encoding="utf-8")
+        return True
+
+    def export_sgf(self, *, parent=None, notify=True):
+        """把当前棋谱主线导出为 SGF，围棋与五子棋共用同一入口。"""
+        def fail(message):
+            if notify:
+                self.show_error("无法导出 SGF", message)
+            return False, message
+
+        if not self.record or not any(move != RESUME for move in self.record["moves"]):
+            return fail("当前棋谱没有可导出的着手。")
+        try:
+            name = self.select_sgf_save_file() if parent is None else self.select_sgf_save_file(parent=parent)
+            if not name:
+                return False, ""
+            self.export_sgf_file(name)
+            self.status.set(f"已导出 SGF：{Path(name).name}")
+            return True, ""
+        except (OSError, ValueError, tk.TclError) as exc:
+            return fail(str(exc) or "导出 SGF 失败。")
 
     def open_game(self, *, parent=None, notify=True):
         def fail(message):
@@ -1220,10 +1712,15 @@ class Desk:
             if not name:
                 return False, ""
             path = Path(name).absolute()
+            if path.suffix.lower() == ".sgf":
+                self.import_sgf_file(path)
+                if notify:
+                    self.status.set(f"已导入 SGF：{path.name}")
+                return True, ""
             local = path.parent == self.record_library.directory.absolute()
             record = self.record_library.read_local(path) if local else read_record(path)
         except (OSError, ValueError, KeyError, TypeError, tk.TclError):
-            return fail("无法读取所选文件，请选择有效的棋习 JSON 棋谱。")
+            return fail("无法读取所选文件，请选择有效的棋习 JSON 或 SGF 棋谱。")
         if not local:
             self.refresh_recent_records(clear_error=False)
             if (any(row["id"] == record["id"] for row in self.library_records)
@@ -1267,6 +1764,8 @@ class Desk:
             status = summarize_record(record)["status"]
             review_only = not self.can_continue_record(status, availability)
         self.record = record
+        if hasattr(self, "forbidden_var"):
+            self.forbidden_var.set(forbidden_mode(record.get("rules", "")) if record["game"] == "gomoku" else "off")
         self.record_source = (path, deepcopy(record)) if path is not None else None
         self.game_var.set(GAME_LABELS[record["game"], record["size"]])
         self.opponent.set(record["opponent"])
@@ -1299,15 +1798,66 @@ class Desk:
             return False
         if self.ai_turn():
             return False
+        if self.mode == "practice" and getattr(self.practice, "puzzle_id", None):
+            return False
         return self.mode != "practice" or self.practice.move is None
 
     def update_board(self):
+        if self.mode == "practice" and getattr(self, "practice", None) and self.practice.puzzle_id:
+            seq = (list(self.practice.reference[:self.practice.reference_steps])
+                   if self.practice.puzzle_solution_mode else list(self.practice.puzzle_moves))
+            self.state = replay_from(self.practice.start, seq)[-1]
+            s = self.state
+            self.title.set(f"{self.practice.puzzle_title}  /  {sum(p != RESUME for p in seq)} 手")
+            desc = (f"{s.size} 路 · 面积计分 · 白贴 7.5 点" if s.game == "go"
+                    else f"{s.size} × {s.size} · {'连珠禁手规则' if normalize_forbidden(getattr(s, 'forbidden', 'off')) != 'off' else '自由规则'} · 五连及以上获胜")
+            self.summary.config(text="残局练习   ·   " + desc)
+            turns = [p for p in seq if p != RESUME]
+            first_turn = self.practice.puzzle_turn
+            self.recent.configure(
+                text="   ".join(COLORS[first_turn if i % 2 == 0 else -first_turn] + " " + label(p, s.size)
+                                for i, p in list(enumerate(turns))[-3:]) or self.practice.puzzle_goal
+            )
+            self.review_btn.state(["disabled"])
+            for btn in (self.pass_btn, self.score_btn, self.resume_btn):
+                btn.grid_remove()
+            self.present_branch()
+            if self.practice.puzzle_solution_mode:
+                self.status.set(f"正解演示 · {self.practice.reference_steps} / {len(self.practice.reference)} 手")
+            elif self.practice.puzzle_status == "solved":
+                self.status.set("解题成功！")
+            elif self.practice.puzzle_status == "failed":
+                self.status.set("走法有误，可点击「再试一次」或「看对手应手」。")
+            elif s.result is not None:
+                self.status.set("和棋" if s.result == 0 else COLORS[s.result] + "方连五获胜")
+            else:
+                self.status.set(f"残局练习 · 轮到{COLORS[s.turn]}方落子")
+            self.turn_stone.delete("all")
+            if not s.ended:
+                self.turn_stone.create_oval(3, 3, 19, 19, fill="#252923" if s.turn == 1 else "#fffefa", outline="#67796d")
+            else:
+                self.turn_stone.create_text(11, 11, text="终", fill="#27573e", font=("Microsoft YaHei UI", -13, "bold"))
+            self.target = None
+            self.update_hint_button()
+            if self.fit_job is None:
+                self.fit_job = self.root.after_idle(self.fit_tab)
+            self.draw()
+            return
         moves = self.history()
-        self.state = replay(self.record["game"], moves, self.record["size"])[-1]
+        forbidden = normalize_forbidden(self.record.get("forbidden", forbidden_mode(self.record.get("rules", ""))))
+        self.state = replay(self.record["game"], moves, self.record["size"], forbidden=forbidden)[-1]
+        self.variation_hover = None
+        if self.mode != "play" and self.immersive:
+            self.set_immersive(False)
+        if self.mode == "play":
+            self.immersive_button.pack(side="right", padx=(0, 8))
+        else:
+            self.immersive_button.pack_forget()
         s = self.state
         self.title.set(f"{self.game_var.get()}  /  {sum(p != RESUME for p in moves)} 手")
-        desc = (f"{s.size} 路 · 面积计分 · 白贴 7.5 点" if s.game == "go"
-                else f"{s.size} × {s.size} · 自由规则 · 五连及以上获胜")
+        komi = self.record.get("komi", KOMI)
+        desc = (f"{s.size} 路 · 面积计分 · 白贴 {komi:g} 点" if s.game == "go"
+                else f"{s.size} × {s.size} · {'连珠禁手规则' if getattr(s, 'forbidden', False) else '自由规则'} · 五连及以上获胜")
         fmt = {"play": "对局", "review": "回放", "branch": "重下分支", "practice": "关键手练习"}[self.mode]
         self.summary.config(text=fmt + "   ·   " + desc)
         turns = [p for p in moves if p != RESUME]
@@ -1345,6 +1895,46 @@ class Desk:
         self.draw()
         self.update_analysis_shortcut()
 
+    def set_immersive(self, enabled):
+        immersive = bool(enabled and self.mode == "play")
+        if immersive == self.immersive and self.side_panel.winfo_manager():
+            if not immersive:
+                self.immersive_button.configure(text="沉浸模式")
+                return
+        changed = immersive != self.immersive
+        self.immersive = immersive
+        if immersive:
+            self.side_panel.grid_remove()
+            if changed:
+                self.board_frame.grid_configure(padx=0)
+                self.board_frame.configure(padx=28, pady=24)
+                self.table.configure(padx=12, pady=12)
+                self._immersive_window = (self.root.state(), self.root.geometry())
+                if self._immersive_window[0] != "withdrawn":
+                    try:
+                        self.root.state("zoomed")
+                    except tk.TclError:
+                        pass
+        else:
+            self.side_panel.grid()
+            if changed:
+                self.board_frame.grid_configure(padx=(0, 12))
+                self.board_frame.configure(padx=12, pady=10)
+                self.table.configure(padx=16, pady=14)
+                window = getattr(self, "_immersive_window", None)
+                if window and window[0] != "withdrawn":
+                    try:
+                        self.root.state(window[0] if window[0] == "zoomed" else "normal")
+                        if window[0] != "zoomed":
+                            self.root.geometry(window[1])
+                    except tk.TclError:
+                        pass
+                self._immersive_window = None
+        self.immersive_button.configure(text="退出沉浸" if immersive else "沉浸模式")
+
+    def toggle_immersive(self):
+        self.set_immersive(not self.immersive)
+
     def draw(self):
         if not hasattr(self, "state"):
             return
@@ -1380,13 +1970,33 @@ class Desk:
             x, y = x0+col*step, y0+row*step
             r = max(2, step*.052)
             c.create_oval(x-r, y-r, x+r, y+r, fill="#634831", outline="")
-        marked = set(self.state.winning)
+        variations = self.variation_snapshot()
+        preview = variations["preview"]
+        if self.variation_hover is not None and 0 <= self.variation_hover < len(variations["options"]):
+            preview = variations["options"][self.variation_hover]["preview"]
+        shown_board = preview["board"] if preview else self.state.board
+        numbers = {point: i + 1 for i, point in enumerate(preview["movePoints"]) if point is not None} if preview else {}
+        marked = set() if preview else set(self.state.winning)
         if self.card and self.stage >= 2:
-            marked.update(self.card.region)
+            if not preview:
+                marked.update(point for point in self.card.region
+                              if self.mode not in ("play", "branch") or self.state.board[point] != 0
+                              or point in self.card.pv[:1])
+        if self.card and self.stage >= 3 and self.mode in ("play", "branch") and self.card.pv:
+            marked.update(point for point in self.card.pv[:1] if point != PASS)
+        if self.mode == "practice" and getattr(self, "practice", None) and getattr(self.practice, "puzzle_id", None):
+            if (self.practice.puzzle_hint_shown and not self.practice.puzzle_solution_mode
+                    and len(self.practice.puzzle_moves) < len(self.practice.reference)):
+                marked.add(self.practice.reference[len(self.practice.puzzle_moves)])
+            done_play = not self.practice.puzzle_solution_mode and self.practice.puzzle_status == "solved"
+            done_demo = (self.practice.puzzle_solution_mode
+                         and self.practice.reference_steps >= len(self.practice.reference))
+            if (done_play or done_demo) and self.state.game == "gomoku" and not self.state.winning:
+                marked.update(puzzle_threat_marks(self.state, self.practice.puzzle_turn))
         dead = self.record["dead"] if self.mode == "play" and self.state.passes == 2 else ()
         moves = self.history()
         last = moves[-1] if moves else None
-        for p, color in enumerate(self.state.board):
+        for p, color in enumerate(shown_board):
             x, y = x0+p%self.state.size*step, y0+p//self.state.size*step
             if color:
                 r = step*.425
@@ -1398,11 +2008,29 @@ class Desk:
             if p in marked:
                 r = step*.25
                 c.create_rectangle(x-r, y-r, x+r, y+r, outline="#bf5824", width=3)
-            if p == last and color:
+            if preview and p in numbers and color:
+                c.create_text(x, y, text=str(numbers[p]), fill="#fff8ef" if color == 1 else "#7c3420",
+                              font=("Segoe UI", -max(10, int(step*.38)), "bold"))
+            if not preview and p == last and color:
                 r = max(3, step*.105)
                 c.create_oval(x-r, y-r, x+r, y+r, outline="#fff0ab" if color == 1 else "#885024", width=2)
             if p in dead:
                 c.create_text(x, y, text="×", fill="#c53e25", font=("Segoe UI", -20, "bold"))
+        # 悬停预览时只保留这一条变化，其他胜率点暂时从棋盘隐藏。
+        if self.variation_hover is None:
+            for option in variations["options"]:
+                p, winrate = option["point"], option["blackWinrate"]
+                if p < 0 or p >= len(shown_board):
+                    continue
+                x, y = x0 + p % self.state.size * step, y0 + p // self.state.size * step
+                occupied = bool(shown_board[p])
+                r = step * (.20 if occupied else .40)
+                if occupied:
+                    x, y = x + step*.30, y - step*.30
+                c.create_oval(x-r, y-r, x+r, y+r, fill="#d5a080", outline="#a94729", tags="variation-candidate")
+                c.create_text(x, y, text="—" if winrate is None else f"{winrate * 100:.0f}%",
+                              fill="#662c1b", tags="variation-candidate",
+                              font=("Segoe UI", -max(6, int(step*(.16 if occupied else .30))), "bold"))
         self.draw_target()
 
     def draw_target(self):
@@ -1429,7 +2057,24 @@ class Desk:
         return y*self.state.size+x if 0 <= x < self.state.size and 0 <= y < self.state.size else None
 
     def hover(self, event):
-        self.set_target(self.point_at(event))
+        point = self.point_at(event)
+        self.set_target(point)
+        data = self.variation_snapshot()
+        hovered = next((i for i, option in enumerate(data["options"]) if option["point"] == point), None)
+        if hovered is not None:
+            x = self.x0 + (point % self.state.size) * self.step
+            y = self.y0 + (point // self.state.size) * self.step
+            if (event.x - x) ** 2 + (event.y - y) ** 2 > (self.step * .45) ** 2:
+                hovered = None
+        if hovered != self.variation_hover:
+            self.variation_hover = hovered
+            self.draw()
+
+    def leave_board(self, event=None):
+        self.set_target(None)
+        if self.variation_hover is not None:
+            self.variation_hover = None
+            self.draw()
 
     def move_target(self, dx, dy):
         p = self.target if self.target is not None else (self.state.size*self.state.size)//2
@@ -1454,6 +2099,14 @@ class Desk:
             self.practice_place(point)
             return
         if self.mode == "review":
+            options = self.variation_snapshot()["options"]
+            selected = next((i for i, option in enumerate(options) if option["point"] == point), None)
+            if selected is not None:
+                try:
+                    self.select_variation(selected)
+                except ValueError:
+                    pass
+                return
             self.status.set("点击「从此处重下」可以尝试自己的走法。")
             return
         if self.mode == "play" and s.passes == 2 and point >= 0 and s.board[point] and not self.record["scored"]:
@@ -1469,6 +2122,47 @@ class Desk:
                                 else "AI 已关闭。开启 AI 后可从当前局面继续。")
             return
         self.append_move(point)
+
+    def undo_steps_available(self):
+        if not getattr(self, "record", None) or self.mode != "play" or self.active or self.state.ended:
+            return 0
+        limit = int(self.record.get("undo_limit", 0))
+        used = int(self.record.get("undo_used", 0))
+        if limit <= 0 or used >= limit:
+            return 0
+        moves = self.record["moves"]
+        if not moves:
+            return 0
+        if self.record["opponent"] == HUMAN:
+            return 1
+        # 人机对弈：若当前轮到玩家，撤回 AI 应手 + 玩家上一手（2 手）；若轮到 AI，撤回玩家刚落的一手（1 手）
+        if self.state.turn == self.record["player"]:
+            return 2 if len(moves) >= 2 else 0
+        return 1
+
+    def can_undo(self):
+        return self.undo_steps_available() > 0
+
+    def undo_move(self):
+        steps = self.undo_steps_available()
+        if steps <= 0:
+            limit = int(self.record.get("undo_limit", 0))
+            if limit <= 0:
+                raise ValueError("本局不允许悔棋")
+            if int(self.record.get("undo_used", 0)) >= limit:
+                raise ValueError("本局悔棋次数已用完")
+            raise ValueError("当前局面无法悔棋")
+        self.cancel()
+        del self.record["moves"][-steps:]
+        self.record["undo_used"] = int(self.record.get("undo_used", 0)) + 1
+        self.record["dead"] = []
+        self.cursor = len(self.record["moves"])
+        self.stage, self.card = 0, None
+        self.notes.set("")
+        self.save()
+        self.update_board()
+        remaining = max(0, int(self.record.get("undo_limit", 0)) - int(self.record.get("undo_used", 0)))
+        self.status.set(f"已悔棋，本局剩余 {remaining} 次。")
 
     def append_move(self, point):
         try:
@@ -1530,7 +2224,8 @@ class Desk:
                 self._policy_cache = (None, [])
                 return
             if full or len(self.review_curve) < total_ply - 1:
-                self.review_curve = gomoku_curve(net, moves, self.record["size"])
+                forbidden = normalize_forbidden(self.record.get("forbidden", forbidden_mode(self.record.get("rules", ""))))
+                self.review_curve = gomoku_curve(net, moves, self.record["size"], forbidden=forbidden)
             else:
                 wr = eval_gomoku_winrate(net, self.state)
                 self.review_curve = [pt for pt in self.review_curve if pt["ply"] != total_ply]
@@ -1559,7 +2254,7 @@ class Desk:
             return []
 
     def show_score(self):
-        b,w = area_score(self.state.board, self.record["dead"])
+        b,w = area_score(self.state.board, self.record["dead"], self.record.get("komi", KOMI))
         result = f"黑 {b} · 白 {w:g}（含贴点），{'黑' if b>w else '白'}胜 {abs(b-w):g} 点"
         self.status.set(result if self.record["scored"] else "待确认 · "+result+"。点击棋块标记死子，或恢复对弈。")
 
@@ -1673,8 +2368,9 @@ class Desk:
 
     def original(self):
         record = self.record
+        forbidden = normalize_forbidden(record.get("forbidden", forbidden_mode(record.get("rules", ""))))
         opponent = LEGACY_OPPONENTS.get(record["opponent"]) if record["game"] == "gomoku" else None
-        if opponent and not replay(record["game"], record["moves"], record["size"])[-1].ended:
+        if opponent and not replay(record["game"], record["moves"], record["size"], forbidden=forbidden)[-1].ended:
             if opponent not in self.opponent_choices("gomoku"):
                 self.status.set("新版五子棋权重未就绪。")
                 return
@@ -1829,26 +2525,72 @@ class Desk:
         self.update_board()
 
     def practice_controls(self):
-        if getattr(self, "mode", None) != "practice":
+        if getattr(self, "mode", None) != "practice" or not getattr(self, "practice", None):
             return None
         practice = self.practice
-        compare = "trial" in practice.replies and not self.active
+        if getattr(practice, "puzzle_id", None):
+            can_step = (
+                practice.reference_steps < len(practice.reference)
+                if practice.puzzle_solution_mode
+                else (
+                    practice.puzzle_status == "failed"
+                    and "trial" not in practice.replies
+                    and not self.state.ended
+                )
+            ) and not self.active
+            book = getattr(self, "mistake_book", None)
+            in_mistakes = bool(book.has_puzzle_mistake(practice.puzzle_id)) if book is not None else False
+            return {
+                "kind": "puzzle",
+                "line": "reference" if practice.puzzle_solution_mode else "trial",
+                "awaitingMove": practice.puzzle_status == "playing" and not practice.puzzle_solution_mode,
+                "canStep": can_step,
+                "canCompare": False,
+                "canSave": False,
+                "puzzleId": practice.puzzle_id,
+                "puzzleTitle": practice.puzzle_title,
+                "puzzleGoal": practice.puzzle_goal,
+                "puzzleCategory": practice.puzzle_category,
+                "puzzleDifficulty": practice.puzzle_difficulty,
+                "puzzleStatus": practice.puzzle_status,
+                "puzzleHintShown": practice.puzzle_hint_shown,
+                "puzzleSolutionMode": practice.puzzle_solution_mode,
+                "puzzleNextId": practice.puzzle_next_id,
+                "puzzleInMistakes": in_mistakes,
+                "canCollectPuzzle": not in_mistakes,
+                "mistakeId": practice.mistake_id,
+                "mistakeStatus": practice.mistake_status,
+                "mistakePassed": practice.mistake_passed,
+                "mistakeStreak": practice.mistake_streak,
+            }
+        compare = ("trial" in practice.replies or (practice.mistake_id is not None and practice.move is not None)) and not self.active
         if practice.line == "reference":
             can_step = practice.reference_steps < len(practice.reference)
         else:
             can_step = practice.move is not None and practice.line not in practice.replies and not self.state.ended
+        can_save = compare and not practice.saved and not practice.mistake_id
         return {
             "line": practice.line, "awaitingMove": practice.move is None,
             "canStep": can_step and not self.active, "canCompare": compare,
-            "canSave": compare and not practice.saved,
+            "canSave": can_save,
+            "kind": "mistake" if practice.mistake_id else "review",
+            "mistakeId": practice.mistake_id,
+            "mistakeStatus": practice.mistake_status,
+            "mistakePassed": practice.mistake_passed,
+            "mistakeStreak": practice.mistake_streak,
+            "mistakeTitle": practice.mistake_source_title,
         }
 
     def practice_moves(self, line=None):
         practice = self.practice
+        if getattr(practice, "puzzle_id", None):
+            if line == "reference" or practice.puzzle_solution_mode:
+                return list(practice.reference[:practice.reference_steps])
+            return list(practice.puzzle_moves)
         line = practice.line if line is None else line
         if line == "reference":
             return list(practice.reference[:practice.reference_steps])
-        first = practice.move if line == "trial" else self.record["moves"][self.cursor]
+        first = practice.move if line == "trial" else (self.record["moves"][self.cursor] if self.cursor < len(self.record["moves"]) else None)
         if first is None:
             return []
         reply = practice.replies.get(line)
@@ -1856,7 +2598,40 @@ class Desk:
 
     def practice_reset(self):
         self.cancel()
-        start = replay(self.record["game"], self.record["moves"][:self.cursor], self.record["size"])[-1]
+        if getattr(self, "practice", None) and getattr(self.practice, "puzzle_id", None):
+            self.mode, self.stage = "practice", 0
+            self.practice.puzzle_moves = []
+            self.practice.puzzle_status = "playing"
+            self.practice.puzzle_hint_shown = False
+            self.practice.puzzle_solution_mode = False
+            self.practice.puzzle_had_mistake = False
+            self.practice.mistake_passed = None
+            self.practice.mistake_recorded = False
+            self.practice.line = "trial"
+            self.practice.move = None
+            self.practice.replies = {}
+            self.practice.reference_steps = 0
+            self.notes.set("")
+            self.update_board()
+            return
+        if getattr(self, "practice", None) and getattr(self.practice, "mistake_id", None):
+            self.practice.mistake_passed = None
+            self.practice.mistake_recorded = False
+            forbidden = normalize_forbidden(self.record.get("forbidden", forbidden_mode(self.record.get("rules", ""))))
+            moves_prefix = self.record["moves"][:-1] if len(self.record["moves"]) > self.cursor else self.record["moves"]
+            start = replay(self.record["game"], moves_prefix, self.record["size"], forbidden=forbidden)[-1]
+            self.mode, self.stage = "practice", 0
+            self.practice.start = start
+            self.practice.move = None
+            self.practice.replies = {}
+            self.update_board()
+            self.notes.set(f"错题复习 · 请重新思考本手最佳着法。\n提示：{self.practice.mistake_hint or '无特殊提示'}")
+            return
+        if self.card is None:
+            return
+
+        forbidden = normalize_forbidden(self.record.get("forbidden", forbidden_mode(self.record.get("rules", ""))))
+        start = replay(self.record["game"], self.record["moves"][:self.cursor], self.record["size"], forbidden=forbidden)[-1]
         reference, position = [], start
         for point in self.card.pv:
             if point == RESUME or position.ended:
@@ -1871,9 +2646,105 @@ class Desk:
         self.present_practice()
 
     def practice_exit(self):
+        if self.practice and (self.practice.mistake_id or self.practice.puzzle_id):
+            is_puzzle = bool(self.practice.puzzle_id)
+            self.cancel()
+            self.practice = None
+            ret = self._mistake_return
+            self._mistake_return = None
+            if ret:
+                self.record = ret["record"]
+                self.record_source = ret["record_source"]
+                self.mode = ret["mode"]
+                self.cursor = ret["cursor"]
+                self.cards = ret["cards"]
+                self.selected_lesson = ret["selected_lesson"]
+                self.review_curve = ret["review_curve"]
+                self.review_candidates = ret["review_candidates"]
+                self.card = ret.get("card")
+                self.stage = ret.get("stage", 0)
+                self.lesson_index = ret.get("lesson_index")
+                if is_puzzle:
+                    self.notes.set("")
+                if self.mode == "review":
+                    self.show_review()
+                elif self.mode == "play":
+                    self.show_setup()
+                self.update_board()
+                self.status.set("已退出残局练习。" if is_puzzle else "已退出错题复习。")
+                return
+            else:
+                self.new_game()
+                return
         self.select_lesson(self.lesson_index)
 
     def practice_place(self, point):
+        if getattr(self.practice, "puzzle_id", None):
+            if self.practice.puzzle_solution_mode or self.practice.puzzle_status != "playing":
+                return
+            try:
+                self.state.play(point)
+            except ValueError as exc:
+                self.status.set(str(exc))
+                return
+            puzzle = self.puzzle_bank.get_puzzle(self.practice.puzzle_id)
+            if not puzzle:
+                return
+            ev = self.puzzle_bank.evaluate_move(puzzle, self.practice.puzzle_moves, point)
+            outcome = ev.get("outcome")
+            if outcome == "solved":
+                self.practice.puzzle_moves.append(point)
+                self.practice.puzzle_status = "solved"
+                self.puzzle_bank.record_attempt(self.practice.puzzle_id, True)
+                self.practice.puzzle_next_id = self.puzzle_bank.next_puzzle_id(self.practice.puzzle_id)
+                book = getattr(self, "mistake_book", None)
+                if book is not None and not self.practice.mistake_recorded:
+                    mid = self.practice.mistake_id or book.get_puzzle_mistake_id(self.practice.puzzle_id)
+                    if mid:
+                        passed = not self.practice.puzzle_had_mistake
+                        updated = book.record_attempt(mid, passed)
+                        if updated:
+                            self.practice.mistake_id = mid
+                            self.practice.mistake_passed = passed
+                            self.practice.mistake_recorded = True
+                            self.practice.mistake_status = updated.get("status", self.practice.mistake_status)
+                            self.practice.mistake_streak = updated.get("streak", self.practice.mistake_streak)
+                self.notes.set(ev.get("comment") or "")
+                self.update_board()
+            elif outcome == "continue":
+                self.practice.puzzle_moves.append(point)
+                if ev.get("reply") is not None:
+                    self.practice.puzzle_moves.append(ev["reply"])
+                self.notes.set("")
+                self.update_board()
+            elif outcome == "refuted":
+                self.practice.puzzle_moves.append(point)
+                if ev.get("reply") is not None:
+                    self.practice.puzzle_moves.append(ev["reply"])
+                self.practice.puzzle_status = "failed"
+                self.practice.puzzle_had_mistake = True
+                self.puzzle_bank.record_attempt(self.practice.puzzle_id, False)
+                book = getattr(self, "mistake_book", None)
+                if book is not None:
+                    created, _ = book.add_puzzle_mistake(puzzle, source="auto", bad_move=point)
+                    if created:
+                        self.last_mistake_notice = "已自动收录至错题本"
+                self.notes.set(ev.get("comment") or "")
+                self.update_board()
+            elif outcome == "wrong":
+                self.practice.puzzle_moves.append(point)
+                self.practice.move = point
+                self.practice.puzzle_status = "failed"
+                self.practice.puzzle_had_mistake = True
+                self.puzzle_bank.record_attempt(self.practice.puzzle_id, False)
+                book = getattr(self, "mistake_book", None)
+                if book is not None:
+                    created, _ = book.add_puzzle_mistake(puzzle, source="auto", bad_move=point)
+                    if created:
+                        self.last_mistake_notice = "已自动收录至错题本"
+                self.notes.set("")
+                self.update_board()
+            return
         if self.practice.move is not None:
             return
         try:
@@ -1884,6 +2755,26 @@ class Desk:
         self.practice.move = point
         if after.ended:
             self.practice.replies["trial"] = None
+
+        if self.practice.mistake_id and not self.practice.mistake_recorded:
+            passed = True
+            if self.practice.reference:
+                passed = (point == self.practice.reference[0])
+            elif self.practice.mistake_bad_move is not None:
+                passed = (point != self.practice.mistake_bad_move)
+
+            updated = self.mistake_book.record_attempt(self.practice.mistake_id, passed)
+            if updated:
+                self.practice.mistake_passed = passed
+                self.practice.mistake_recorded = True
+                self.practice.mistake_status = updated.get("status", self.practice.mistake_status)
+                self.practice.mistake_streak = updated.get("streak", self.practice.mistake_streak)
+
+            if passed:
+                self.notes.set(f"答对！命中参考正解，连续答对 {self.practice.mistake_streak}/2 次。")
+            else:
+                self.notes.set(f"走法与参考正解不同，可点击「下一步」查看应手，或切换「对照实战 / 参考变化」。\n详细分析：{self.practice.mistake_detail or '无'}")
+
         self.present_practice()
 
     def show_practice_line(self, line):
@@ -1905,6 +2796,47 @@ class Desk:
         if not controls or not controls["canStep"]:
             return
         practice = self.practice
+        if practice.puzzle_id:
+            if practice.puzzle_solution_mode:
+                if practice.reference_steps < len(practice.reference):
+                    practice.reference_steps += 1
+                    self.update_board()
+                return
+            if practice.puzzle_status == "failed" and "trial" not in practice.replies and not self.state.ended:
+                history = list(practice.puzzle_moves)
+                state = self.state
+                opponent = self.record["opponent"]
+                initial_stones = [(1, p) for p in practice.puzzle_black] + [(-1, p) for p in practice.puzzle_white]
+                initial_player = practice.puzzle_turn
+
+                def load_gomoku():
+                    model = self.analysis_override(opponent)
+                    return self.engines.gomoku("高级")[0] if model is None else model
+
+                def analyze():
+                    try:
+                        point = practice_reply(
+                            self.engines,
+                            history,
+                            state,
+                            load_gomoku,
+                            initial_stones=initial_stones,
+                            initial_player=initial_player,
+                        )
+                        if point is not None:
+                            state.play(point)
+                        return point
+                    except (ValueError, KeyError, IndexError, RuntimeError, OSError):
+                        return None
+
+                def done(point):
+                    practice.replies["trial"] = point
+                    if point is not None:
+                        practice.puzzle_moves.append(point)
+                    self.update_board()
+
+                self.submit(analyze, done, "正在分析对手应手…")
+            return
         line = practice.line
         if line == "reference":
             practice.reference_steps += 1
@@ -1964,7 +2896,7 @@ class Desk:
             practice.replies.setdefault(line, None)
         if line not in practice.replies:
             self.status.set("我的走法 · " + first_label if line == "trial" else "实战落点 · " + first_label)
-            self.notes.set("点击「看对手应手」，查看这手之后对方可以怎么走。")
+            self.notes.set("")
             return
         reply = practice.replies[line]
         if reply is not None:
@@ -1978,7 +2910,8 @@ class Desk:
         else:
             self.status.set("模型分析已关闭，暂时无法给出对手应手。" if not self.model_analysis_enabled[self.state.game]
                             else "暂时无法给出对手应手。")
-        detail = self.card.detail if line == "actual" else ""
+        card_detail = self.card.detail if self.card else ""
+        detail = (card_detail or practice.mistake_detail) if line == "actual" else ""
         reference = practice.reference[0] if line == "actual" and practice.reference else None
         explanation = practice_commentary(practice.start, first, reply, detail, reference_move=reference)
         prefix = "实战落点" if line == "actual" else "我的走法"
@@ -2002,6 +2935,194 @@ class Desk:
         self.update_hint_button()
         self.status.set(f"已保存为分支 {len(branches)}。")
 
+    def start_mistake(self, mistake_id: str) -> bool:
+        item = self.mistake_book.get_mistake(mistake_id)
+        if not item:
+            raise ValueError("错题不存在")
+        if item.get("kind") == "puzzle" and item.get("puzzleId"):
+            bank = getattr(self, "puzzle_bank", None)
+            puzzle = bank.get_puzzle(item["puzzleId"]) if bank is not None else None
+            if not puzzle:
+                self.show_error("无法打开错题", "关联残局不存在或已删除")
+                return False
+            return self.start_puzzle(item["puzzleId"], mistake_id=mistake_id)
+        self.cancel()
+        if self.record and not self.record.get("_mistakeTemp") and (self.record["moves"] or self.record["branches"]):
+            try:
+                self.save()
+            except OSError:
+                pass
+
+        if not getattr(self.record, "get", lambda *_: False)("_mistakeTemp"):
+            self._mistake_return = {
+                "record": deepcopy(self.record),
+                "record_source": self.record_source,
+                "mode": self.mode,
+                "cursor": self.cursor,
+                "cards": list(getattr(self, "cards", [])),
+                "selected_lesson": getattr(self, "selected_lesson", None),
+                "review_curve": list(self.review_curve),
+                "review_candidates": dict(self.review_candidates),
+            }
+
+        temp_record = {
+            "id": "mistake-" + item["id"],
+            "game": item["game"],
+            "size": item["size"],
+            "rules": item["rules"],
+            "player": item["player"],
+            "moves": list(item["movesPrefix"]) + ([item["badMove"]] if item["badMove"] is not None else []),
+            "branches": [],
+            "dead": [],
+            "scored": False,
+            "title": item.get("sourceTitle") or "错题复习",
+            "opponent": self.default_opponent_for(item["game"]),
+            "_mistakeTemp": True,
+        }
+        self.record = temp_record
+        self.record_source = None
+        self.mode = "practice"
+        self.cursor = len(item["movesPrefix"])
+        self.cards = []
+        self.selected_lesson = None
+
+        forbidden = normalize_forbidden(temp_record.get("forbidden", forbidden_mode(temp_record.get("rules", ""))))
+        states = replay(temp_record["game"], temp_record["moves"][:self.cursor], temp_record["size"], forbidden=forbidden)
+        start_state = states[-1] if states else Position(temp_record["size"], game=temp_record["game"], rules=temp_record["rules"])
+
+        self.practice = Practice(
+            start=start_state,
+            reference=tuple(item["pv"]),
+            mistake_id=item["id"],
+            mistake_bad_move=item["badMove"],
+            mistake_source_title=item.get("sourceTitle", ""),
+            mistake_status=item["status"],
+            mistake_streak=item["streak"],
+            mistake_hint=item.get("hint", ""),
+            mistake_detail=item.get("detail", ""),
+        )
+        self.show_review()
+        self.update_board()
+        self.notes.set(f"错题复习 · 请思考本手最佳着法。\n提示：{item.get('hint') or '无特殊提示'}")
+        return True
+
+    def start_puzzle(self, puzzle_id: str, *, mistake_id: str | None = None) -> bool:
+        bank = getattr(self, "puzzle_bank", None)
+        item = bank.get_puzzle(puzzle_id) if bank is not None else None
+        if not item:
+            raise ValueError("残局不存在")
+        self.cancel()
+        if self.record and not self.record.get("_mistakeTemp"):
+            if self.record["moves"] or self.record["branches"]:
+                try:
+                    self.save()
+                except OSError:
+                    pass
+            self._mistake_return = {
+                "record": deepcopy(self.record),
+                "record_source": self.record_source,
+                "mode": self.mode,
+                "cursor": self.cursor,
+                "cards": list(getattr(self, "cards", [])),
+                "selected_lesson": getattr(self, "selected_lesson", None),
+                "review_curve": list(self.review_curve),
+                "review_candidates": dict(self.review_candidates),
+                "card": getattr(self, "card", None),
+                "stage": getattr(self, "stage", 0),
+                "lesson_index": getattr(self, "lesson_index", None),
+            }
+
+        temp_record = {
+            "id": "puzzle-" + item["id"],
+            "game": item["game"],
+            "size": item["size"],
+            "rules": item["rules"],
+            "player": item["turn"],
+            "moves": [],
+            "branches": [],
+            "dead": [],
+            "scored": False,
+            "title": item["title"],
+            "opponent": self.default_opponent_for(item["game"]),
+            "_mistakeTemp": True,
+            "_puzzleTemp": True,
+        }
+        start_state = from_stones(
+            item["game"],
+            item["size"],
+            item["black"],
+            item["white"],
+            turn=item["turn"],
+            forbidden=forbidden_mode(item["rules"]),
+        )
+        self.record = temp_record
+        self.record_source = None
+        self.mode = "practice"
+        self.cursor = 0
+        self.cards = []
+        self.selected_lesson = None
+        self.card = None
+        self.stage = 0
+        self.lesson_index = None
+
+        mistake_status = ""
+        mistake_streak = 0
+        book = getattr(self, "mistake_book", None)
+        if mistake_id and book is not None:
+            m_item = book.get_mistake(mistake_id)
+            if m_item:
+                mistake_status = m_item.get("status", "")
+                mistake_streak = m_item.get("streak", 0)
+
+        self.practice = Practice(
+            start=start_state,
+            reference=tuple(item["solutions"][0]["moves"]),
+            mistake_id=mistake_id,
+            mistake_status=mistake_status,
+            mistake_streak=mistake_streak,
+            puzzle_id=item["id"],
+            puzzle_title=item["title"],
+            puzzle_goal=item["goal"],
+            puzzle_hint=item["hint"],
+            puzzle_category=item["category"],
+            puzzle_difficulty=item["difficulty"],
+            puzzle_black=tuple(item["black"]),
+            puzzle_white=tuple(item["white"]),
+            puzzle_turn=item["turn"],
+            puzzle_next_id=bank.next_puzzle_id(item["id"]),
+        )
+        self.show_review()
+        self.update_board()
+        self.notes.set("")
+        return True
+
+    def puzzle_hint(self):
+        if self.mode == "practice" and getattr(self, "practice", None) and self.practice.puzzle_id:
+            self.practice.puzzle_hint_shown = True
+            self.notes.set(self.practice.puzzle_hint)
+            self.update_board()
+
+    def puzzle_solution(self):
+        if self.mode == "practice" and getattr(self, "practice", None) and self.practice.puzzle_id:
+            self.cancel()
+            self.practice.puzzle_solution_mode = True
+            self.practice.puzzle_had_mistake = True
+            self.practice.line = "reference"
+            self.practice.reference_steps = 1 if self.practice.reference else 0
+            item = self.puzzle_bank.get_puzzle(self.practice.puzzle_id)
+            comment = ""
+            if item and item.get("solutions"):
+                comment = item["solutions"][0].get("comment") or ""
+            self.notes.set(comment)
+            self.update_board()
+
+    def puzzle_next(self):
+        if self.mode == "practice" and getattr(self, "practice", None) and self.practice.puzzle_id and self.practice.puzzle_next_id:
+            self.start_puzzle(self.practice.puzzle_next_id)
+
+    def default_opponent_for(self, game):
+        return "KataGo" if game == "go" else TRIAL
+
     def analysis_override(self, opponent, *, effective=False):
         level = opponent if effective else self.selected_model("gomoku", opponent)
         return self.trial() if level == TRIAL else self.engines.gomoku(level)[0]
@@ -2014,6 +3135,7 @@ class Desk:
         opponent = self.record["opponent"]
         use_model = self.model_analysis_enabled[game]
         selected = self.selected_model(game, opponent) if use_model else None
+        forbidden = normalize_forbidden(self.record.get("forbidden", forbidden_mode(self.record.get("rules", ""))))
         ticket = self.ticket + 1
         def analyze():
             cancelled = lambda: self.ticket != ticket
@@ -2030,8 +3152,10 @@ class Desk:
                 import coach as _coach
                 if lessons is _coach.lessons:
                     return _coach.analyze_review(self.engines, game, moves, player,
-                                                 trial=model, cancelled=cancelled, size=size, **options)
-            return lessons(self.engines, game, moves, player, live, model, cancelled, size=size, **options)
+                                                 trial=model, cancelled=cancelled, size=size,
+                                                 **options, forbidden=forbidden)
+            return lessons(self.engines, game, moves, player, live, model, cancelled, size=size,
+                           **options, forbidden=forbidden)
         def finish(result):
             if not live and isinstance(result, tuple) and len(result) == 3:
                 cards, curve, candidates_by_ply = result
@@ -2057,6 +3181,7 @@ class Desk:
         self.update_board()
         def done(cards):
             self.cards = cards
+            self._auto_collect_mistakes()
             self.present_lessons()
             if cards:
                 self.select_lesson(0)
@@ -2081,6 +3206,113 @@ class Desk:
         self.notes.set(self.card.hint)
         self.update_board()
 
+    def current_variation_key(self):
+        if (not getattr(self, "record", None) or getattr(self, "mode", None) != "review"
+                or not hasattr(self, "state") or self.state.ended
+                or not self.model_analysis_enabled[self.state.game]):
+            return None
+        return (self.record["id"], self.state.game, self.state.size, tuple(self.history()),
+                self.selected_model(self.state.game, self.record["opponent"]))
+
+    def variation_snapshot(self):
+        key = self.current_variation_key()
+        options = self.variation_options[:self.variation_count] if key is not None and key == self.variation_key else []
+        if key != getattr(self, "_variation_preview_key", None) or self._variation_preview_cache is None:
+            self._variation_preview_key, self._variation_preview_cache = key, {}
+        from coach import variation_preview
+        entries = []
+        black = self.state.turn == 1
+        for item in options:
+            moves = tuple(item["pv"])
+            if moves not in self._variation_preview_cache:
+                self._variation_preview_cache[moves] = variation_preview(self.state, moves)
+            rate = item["winrate"]
+            black_rate = None if rate is None else (rate if black else round(1 - rate, 3))
+            entries.append({"point": item["point"], "label": label(item["point"], self.state.size),
+                            "winrate": rate, "blackWinrate": black_rate,
+                            "preview": self._variation_preview_cache[moves]})
+        selected = self.variation_selected if self.variation_selected is not None and 0 <= self.variation_selected < len(entries) else None
+        preview = entries[selected]["preview"] if selected is not None else None
+        return {
+            "canAnalyze": key is not None and not self.active,
+            "busy": bool(self.active and self.variation_pending == key and key is not None),
+            "color": self.state.turn if hasattr(self, "state") else 1,
+            "count": self.variation_count, "options": entries,
+            "selected": selected, "preview": preview,
+        }
+
+    def set_variation_count(self, count):
+        if type(count) is not int or not 1 <= count <= VARIATION_LIMIT:
+            raise ValueError("推荐点数必须在 1 到 6 之间")
+        self.variation_count = count
+        if self.variation_selected is not None and self.variation_selected >= count:
+            self.variation_selected = None
+        if self.variation_hover is not None and self.variation_hover >= count:
+            self.variation_hover = None
+        if hasattr(self, "variation_count_var"):
+            self.variation_count_var.set(str(count))
+        self.present_variations()
+        self.draw()
+
+    def present_variations(self):
+        if not hasattr(self, "variation_list") or not hasattr(self, "state"):
+            return
+        data = self.variation_snapshot()
+        self.variation_button.state(["!disabled" if data["canAnalyze"] else "disabled"])
+        self.variation_list.delete(0, "end")
+        for item in data["options"]:
+            value = "暂无" if item["blackWinrate"] is None else f"{item['blackWinrate'] * 100:.1f}%"
+            self.variation_list.insert("end", f"{item['label']}   黑胜率 {value}")
+        if data["selected"] is not None:
+            self.variation_list.selection_set(data["selected"])
+
+    def analyze_variations(self):
+        key = self.current_variation_key()
+        if key is None or self.active:
+            raise ValueError("当前局面不能分析推荐变化")
+        state, history = self.state, list(self.history())
+        game, selected = state.game, key[-1]
+        ticket = self.ticket + 1
+        self.variation_key, self.variation_options, self.variation_selected = None, [], None
+        self.variation_hover = None
+
+        def analyze():
+            from coach import position_variations
+            cancelled = lambda: self.ticket != ticket
+            net = self.analysis_override(selected, effective=True) if game == "gomoku" else None
+            model_path = self.engines.go_model(selected)[0] if game == "go" and selected != "KataGo" else None
+            return position_variations(self.engines, state, history, net=net,
+                                       go_model_path=model_path, cancelled=cancelled)
+
+        def finish(options):
+            self.variation_pending = None
+            if self.current_variation_key() != key:
+                return
+            self.variation_key, self.variation_options, self.variation_selected = key, options, None
+            self.variation_hover = None
+            self._variation_preview_key, self._variation_preview_cache = None, {}
+            self.status.set("选择一个推荐点查看变化。" if options else "当前局面没有可显示的推荐变化。")
+            self.present_variations()
+            self.draw()
+
+        self.submit(analyze, finish, "正在分析当前局面的推荐变化…", kind="analysis", analysis_game=game)
+        self.variation_pending = key
+
+    def select_variation(self, index):
+        data = self.variation_snapshot()
+        if self.active or (index is not None and (type(index) is not int or not 0 <= index < len(data["options"]))):
+            raise ValueError("推荐变化索引无效")
+        if index is not None and self.current_variation_key() != self.variation_key:
+            raise ValueError("当前局面的推荐变化已失效")
+        self.variation_selected = index
+        self.present_variations()
+        self.draw()
+
+    def pick_variation(self, event=None):
+        selection = self.variation_list.curselection()
+        if selection:
+            self.select_variation(selection[0])
+
     def hint(self):
         if self.mode == "practice":
             return
@@ -2090,7 +3322,10 @@ class Desk:
             if self.stage == 2:
                 text += "\n观察棋盘上标出的区域。"
             if self.stage == 3:
-                text += "\n" + self.card.detail + "\n参考变化：" + " → ".join(label(p, self.state.size) for p in self.card.pv)
+                playing = self.mode in ("play", "branch")
+                pv = self.card.pv[:1] if playing else self.card.pv
+                title = "推荐落点：" if playing else "参考变化："
+                text += "\n" + self.card.detail + "\n" + title + " → ".join(label(p, self.state.size) for p in pv)
             self.notes.set(text)
             self.draw()
         elif not self.state.ended and not self.active:
@@ -2205,6 +3440,157 @@ class Desk:
         self.engines.stop()
         self.thread.join(timeout=3)
         self.root.destroy()
+
+    def show_mistake_book(self):
+        dialog = tk.Toplevel(self.root)
+        dialog.title("个人错题本")
+        dialog.geometry("680x520")
+        dialog.transient(self.root)
+        dialog.grab_set()
+
+        top_frame = tk.Frame(dialog, padx=15, pady=10)
+        top_frame.pack(fill="x")
+        summary = self.mistake_summary()
+        summary_text = f"总错题: {summary['total']} | 未掌握: {summary['unmastered']} | 复习中: {summary['reviewing']} | 已掌握: {summary['mastered']}"
+        tk.Label(top_frame, text=summary_text, font=("Microsoft YaHei UI", -14, "bold")).pack(side="left")
+
+        auto_var = tk.BooleanVar(value=summary["autoCollect"])
+        def toggle_auto():
+            self.set_auto_collect_mistakes(auto_var.get())
+        ttk.Checkbutton(top_frame, text="自动收录错题", variable=auto_var, command=toggle_auto).pack(side="right")
+
+        list_frame = tk.Frame(dialog, padx=15, pady=5)
+        list_frame.pack(fill="both", expand=True)
+
+        columns = ("id", "title", "game", "status", "streak", "updatedAt")
+        tree = ttk.Treeview(list_frame, columns=columns, show="headings", height=14)
+        tree.heading("id", text="编号ID")
+        tree.heading("title", text="对局/标题")
+        tree.heading("game", text="棋种")
+        tree.heading("status", text="掌握状态")
+        tree.heading("streak", text="连续正确")
+        tree.heading("updatedAt", text="更新时间")
+
+        tree.column("id", width=120, anchor="w")
+        tree.column("title", width=180, anchor="w")
+        tree.column("game", width=70, anchor="center")
+        tree.column("status", width=80, anchor="center")
+        tree.column("streak", width=70, anchor="center")
+        tree.column("updatedAt", width=110, anchor="center")
+
+        scrollbar = ttk.Scrollbar(list_frame, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=scrollbar.set)
+        tree.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="ns")
+
+        def refresh_tree():
+            for row in tree.get_children():
+                tree.delete(row)
+            items = self.list_mistakes()
+            for it in items:
+                dt_str = datetime.fromtimestamp(it["updatedAt"]).strftime("%Y-%m-%d %H:%M") if it.get("updatedAt") else ""
+                game_label = GAME_LABELS.get(it["game"], it["game"])
+                status_map = {"unmastered": "未掌握", "reviewing": "复习中", "mastered": "已掌握"}
+                status_str = status_map.get(it["status"], it["status"])
+                tree.insert("", "end", values=(it["id"], it.get("sourceTitle") or "无标题", game_label, status_str, f"{it.get('streak', 0)}/2", dt_str), tags=(it["id"],))
+
+        refresh_tree()
+
+        btn_frame = tk.Frame(dialog, padx=15, pady=10)
+        btn_frame.pack(fill="x")
+
+        def on_redo():
+            sel = tree.selection()
+            if not sel:
+                messagebox.showwarning("提示", "请先选择一道错题", parent=dialog)
+                return
+            item_values = tree.item(sel[0], "values")
+            mistake_id = item_values[0]
+            try:
+                self.start_mistake(mistake_id)
+                dialog.destroy()
+            except Exception as exc:
+                messagebox.showerror("错误", str(exc), parent=dialog)
+
+        def on_delete():
+            sel = tree.selection()
+            if not sel:
+                messagebox.showwarning("提示", "请先选择一道错题", parent=dialog)
+                return
+            item_values = tree.item(sel[0], "values")
+            mistake_id = item_values[0]
+            if messagebox.askyesno("确认删除", f"确定删除错题 {mistake_id} 吗？", parent=dialog):
+                self.delete_mistake(mistake_id)
+                refresh_tree()
+
+        ttk.Button(btn_frame, text="重做错题", command=on_redo, style="Accent.TButton").pack(side="left", padx=5)
+        ttk.Button(btn_frame, text="删除错题", command=on_delete).pack(side="left", padx=5)
+        ttk.Button(btn_frame, text="关闭", command=dialog.destroy).pack(side="right", padx=5)
+
+    def show_puzzle_bank(self):
+        dialog = tk.Toplevel(self.root)
+        dialog.title("残局练习题库")
+        dialog.geometry("720x520")
+        dialog.transient(self.root)
+        dialog.grab_set()
+
+        top_frame = tk.Frame(dialog, padx=15, pady=10)
+        top_frame.pack(fill="x")
+        summary = self.puzzle_summary()
+        summary_text = f"题库总数: {summary['total']} | 已解答: {summary['solved']} | 尝试中: {summary['attempted']}"
+        tk.Label(top_frame, text=summary_text, font=("Microsoft YaHei UI", -14, "bold")).pack(side="left")
+
+        list_frame = tk.Frame(dialog, padx=15, pady=5)
+        list_frame.pack(fill="both", expand=True)
+
+        columns = ("id", "title", "game", "category", "difficulty", "status")
+        tree = ttk.Treeview(list_frame, columns=columns, show="headings", height=14)
+        tree.heading("id", text="编号")
+        tree.heading("title", text="题目")
+        tree.heading("game", text="棋种")
+        tree.heading("category", text="分类")
+        tree.heading("difficulty", text="难度")
+        tree.heading("status", text="状态")
+
+        tree.column("id", width=110, anchor="w")
+        tree.column("title", width=170, anchor="w")
+        tree.column("game", width=95, anchor="center")
+        tree.column("category", width=100, anchor="center")
+        tree.column("difficulty", width=70, anchor="center")
+        tree.column("status", width=80, anchor="center")
+
+        scrollbar = ttk.Scrollbar(list_frame, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=scrollbar.set)
+        tree.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="ns")
+
+        diff_map = {"beginner": "入门", "intermediate": "进阶", "advanced": "挑战"}
+        status_map = {"unsolved": "未做", "attempted": "尝试中", "solved": "已解"}
+        for it in self.list_puzzles():
+            game_label = f"{RECORD_GAMES.get(it['game'], it['game'])} {it['size']}路"
+            diff_str = diff_map.get(it.get("difficulty", ""), it.get("difficulty", ""))
+            status_str = status_map.get(it.get("status", "unsolved"), it.get("status", ""))
+            tree.insert("", "end", values=(it["id"], it["title"], game_label, it.get("category", ""), diff_str, status_str))
+
+        btn_frame = tk.Frame(dialog, padx=15, pady=10)
+        btn_frame.pack(fill="x")
+
+        def on_start(_event=None):
+            sel = tree.selection()
+            if not sel:
+                messagebox.showwarning("提示", "请先选择一道残局", parent=dialog)
+                return
+            puzzle_id = tree.item(sel[0], "values")[0]
+            try:
+                self.start_puzzle(puzzle_id)
+                dialog.destroy()
+            except Exception as exc:
+                messagebox.showerror("错误", str(exc), parent=dialog)
+
+        tree.bind("<Double-1>", on_start)
+        dialog.bind("<Escape>", lambda _event: dialog.destroy())
+        ttk.Button(btn_frame, text="开始练习", command=on_start, style="Accent.TButton").pack(side="left", padx=5)
+        ttk.Button(btn_frame, text="关闭", command=dialog.destroy).pack(side="right", padx=5)
 
 
 if __name__ == "__main__":

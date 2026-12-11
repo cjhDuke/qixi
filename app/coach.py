@@ -1,10 +1,12 @@
 """提示先给观察方向，再显示可验证的棋盘事实和参考着法。"""
 from dataclasses import dataclass
+from math import isfinite
 
 from az import best, searches, variation
 from engines import go_point
 from evaluation import wins
-from rules import PASS, RESUME, Position, group, label, liberties, line, replay
+from rules import (PASS, RESUME, Position, applies_forbidden, forbidden_reason, group, label,
+                   liberties, line, replay)
 
 
 @dataclass
@@ -18,16 +20,23 @@ class Lesson:
     candidates: tuple = ()
 
 
+def _legal_for(state, color, points):
+    """按 color 过滤本方禁手点；无禁手规则时原样返回。"""
+    if state.game == "gomoku" and applies_forbidden(state.forbidden, color):
+        return [p for p in points if forbidden_reason(state.board, p, state.size, color) is None]
+    return list(points)
+
+
 def practice_reply(engines, history, state, load_gomoku, *, use_model=True, go_model_path=None,
-                   cancelled=None) -> int | None:
+                   cancelled=None, initial_stones=None, initial_player=None) -> int | None:
     """为练习首手生成一手合法应手；确定性五子棋战术优先于搜索。"""
     if state.ended:
         return None
     if state.game == "gomoku":
-        own_wins = wins(state, state.turn)
+        own_wins = _legal_for(state, state.turn, wins(state, state.turn))
         if own_wins:
             return own_wins[0]
-        enemy_wins = wins(state, -state.turn)
+        enemy_wins = _legal_for(state, -state.turn, wins(state, -state.turn))
         if len(enemy_wins) == 1:
             return enemy_wins[0]
         if not use_model:
@@ -49,6 +58,10 @@ def practice_reply(engines, history, state, load_gomoku, *, use_model=True, go_m
     options = {"model_path": go_model_path} if go_model_path is not None else {}
     if cancelled:
         options["cancelled"] = cancelled
+    if initial_stones is not None:
+        options["initial_stones"] = initial_stones
+    if initial_player is not None:
+        options["initial_player"] = initial_player
     analysis = engines.go.analyze(history, 120, size=state.size, **options)
     candidates = analysis.get("moveInfos") or []
     try:
@@ -112,8 +125,8 @@ def practice_commentary(start, first_move, reply, detail="", *, reference_move=N
 
 
 def gomoku_lesson(net, state, ply, actual, *, cancelled=None):
-    attack = wins(state, state.turn)
-    threats = wins(state, -state.turn)
+    attack = _legal_for(state, state.turn, wins(state, state.turn))
+    threats = _legal_for(state, -state.turn, wins(state, -state.turn))
     if attack and actual not in attack:
         p = attack[0]
         cands = tuple({"point": q, "weight": 1.0} for q in attack[:6])
@@ -185,8 +198,8 @@ def go_lesson(engine, states, moves, ply, actual, cache, *, model_path=None, can
 
 
 def lessons(engines, game, moves, player, live=False, trial=None, cancelled=None, *, size=None,
-            use_model=True, go_model_path=None):
-    states = replay(game, moves, size)
+            use_model=True, go_model_path=None, forbidden=False):
+    states = replay(game, moves, size, forbidden=forbidden)
     if game == "go" and not use_model:
         return []
     net = None
@@ -234,6 +247,134 @@ def _extract_go_candidates(analysis_dict, size, top_k=6):
     return cands
 
 
+def _legal_variation(state, moves, limit=8):
+    """按棋规截取合法变化，停着也计入手数。"""
+    legal = []
+    for move in moves[:limit]:
+        if state.ended:
+            break
+        try:
+            state = state.play(move)
+        except (TypeError, ValueError):
+            break
+        legal.append(move)
+    return legal
+
+
+def variation_preview(state, moves):
+    """返回变化终局和仍留在棋盘上的变化手数，不修改原始局面。"""
+    numbered = {}
+    for number, move in enumerate(moves, 1):
+        color = state.turn
+        state = state.play(move)
+        numbered = {point: item for point, item in numbered.items() if state.board[point] == item[1]}
+        if move != PASS:
+            numbered[move] = (number, color)
+    move_points = [None] * len(moves)
+    for point, (number, _) in numbered.items():
+        move_points[number - 1] = point
+    return {"board": list(state.board), "movePoints": move_points,
+            "sequence": [label(point, state.size) for point in moves]}
+
+
+def position_variations(engines, state, history, *, net=None, go_model_path=None, cancelled=None, top_k=6):
+    """分析当前行棋方的候选着法、估计胜率和各自的合法变化。"""
+    if state.ended:
+        return []
+    options = {"cancelled": cancelled} if cancelled else {}
+    if state.game == "go":
+        if go_model_path is not None:
+            options["model_path"] = go_model_path
+        analysis = engines.go.analyze(history, 160, size=state.size, **options)
+        infos = analysis.get("moveInfos") or []
+        infos = sorted(infos, key=lambda item: (item.get("order", 9999), -item.get("visits", 0)))
+        result, seen = [], set()
+        for info in infos:
+            try:
+                first = str(info["move"]).upper()
+                point = go_point(first, state.size)
+                if point != PASS and (not 0 <= point < len(state.board) or label(point, state.size) != first):
+                    continue
+                raw_pv = info.get("pv") or []
+                names = [first] + ([str(item).upper() for item in raw_pv[1:]]
+                                   if raw_pv and str(raw_pv[0]).upper() == first
+                                   else [str(item).upper() for item in raw_pv])
+                moves = []
+                for name in names:
+                    try:
+                        candidate = go_point(name, state.size)
+                    except (TypeError, ValueError, IndexError, AttributeError):
+                        break
+                    if candidate != PASS and (not 0 <= candidate < len(state.board)
+                                              or label(candidate, state.size) != name):
+                        break
+                    moves.append(candidate)
+                pv = _legal_variation(state, moves)
+                winrate = info.get("winrate")
+                if type(winrate) not in (int, float) or not isfinite(winrate) or not 0 <= winrate <= 1:
+                    winrate = None
+                elif state.turn == -1:
+                    winrate = 1 - winrate
+                if pv and point not in seen:
+                    result.append({"point": point, "winrate": None if winrate is None else round(winrate, 3), "pv": pv})
+                    seen.add(point)
+            except (TypeError, ValueError, KeyError, IndexError, AttributeError):
+                continue
+            if len(result) >= top_k:
+                break
+        return result
+
+    if net is None:
+        return []
+    root = searches(net, [state], 128, **options)[0]
+    ranked = sorted(root.children.items(), key=lambda item: (item[1].count, item[1].prior), reverse=True)
+    points = [point for point, _ in ranked[:top_k]]
+    if len(points) < top_k:
+        for item in eval_gomoku_policy(net, state, top_k=top_k, tactical=False):
+            if item["point"] not in points:
+                points.append(item["point"])
+                if len(points) >= top_k:
+                    break
+    after = [state.play(point) for point in points]
+    pending = [position for position in after if not position.ended]
+    roots = iter(searches(net, pending, 48, **options) if pending else [])
+    result = []
+    for point, position in zip(points, after):
+        if position.ended:
+            winrate = 0.5 if position.result == 0 else float(position.result == state.turn)
+            pv = [point]
+        else:
+            child = next(roots)
+            winrate = max(0.0, min(1.0, (1 - child.value) / 2))
+            pv = _legal_variation(state, [point, *variation(child, limit=7)])
+        result.append({"point": point, "winrate": round(winrate, 3), "pv": pv})
+    # 较浅的搜索树可能只含一手应对；从各条变化末尾继续批量搜索，
+    # 让有后续的候选也能展示多手，同时在终局或引擎无结果时停止。
+    while True:
+        pending = []
+        for item in result:
+            if len(item["pv"]) >= 5:
+                continue
+            position = state
+            for move in item["pv"]:
+                position = position.play(move)
+            if not position.ended:
+                pending.append((item, position))
+        if not pending:
+            break
+        next_roots = searches(net, [position for _, position in pending], 24, **options)
+        progress = False
+        for (item, position), child in zip(pending, next_roots):
+            more = _legal_variation(position, variation(child, limit=5 - len(item["pv"])))
+            if more:
+                item["pv"].extend(more)
+                progress = True
+        if not progress:
+            break
+    result.sort(key=lambda item: item["winrate"], reverse=True)
+    return result
+
+
 def _batch_gomoku_winrates(net, states, *, cancelled=None):
     """用可取消的分批推理计算多个五子棋盘面的黑方胜率（0.0 ~ 1.0）。"""
     import numpy as np
@@ -275,16 +416,17 @@ def eval_gomoku_winrate(net, state) -> float:
     return _batch_gomoku_winrates(net, [state])[0]
 
 
-def eval_gomoku_policy(net, state, top_k=6):
+def eval_gomoku_policy(net, state, top_k=6, *, tactical=True):
     """用单次神经网络前向推理返回五子棋当前盘面的 Top-K 候选点及归一化权重（~3-4ms）。"""
     if net is None or state.ended:
         return []
-    attack = wins(state, state.turn)
-    if attack:
-        return [{"point": int(q), "weight": 1.0} for q in attack[:top_k]]
-    threats = wins(state, -state.turn)
-    if len(threats) == 1:
-        return [{"point": int(threats[0]), "weight": 1.0}]
+    if tactical:
+        attack = _legal_for(state, state.turn, wins(state, state.turn))
+        if attack:
+            return [{"point": int(q), "weight": 1.0} for q in attack[:top_k]]
+        threats = _legal_for(state, -state.turn, wins(state, -state.turn))
+        if len(threats) == 1:
+            return [{"point": int(threats[0]), "weight": 1.0}]
 
     import numpy as np
     import torch
@@ -304,6 +446,11 @@ def eval_gomoku_policy(net, state, top_k=6):
         logits, _ = predict_15(net, planes) if size == 15 else net(planes)
     scores = logits[0].cpu().numpy()
     legal = np.flatnonzero(board == 0)
+    if applies_forbidden(state.forbidden, state.turn):
+        allowed = np.asarray(
+            [p for p in legal.tolist() if forbidden_reason(state.board, int(p), size, state.turn) is None],
+            dtype=np.int64)
+        legal = allowed
     if legal.size == 0:
         return []
     legal_scores = scores[legal]
@@ -326,11 +473,11 @@ def eval_gomoku_policy(net, state, top_k=6):
     return out
 
 
-def gomoku_curve(net, moves, size):
+def gomoku_curve(net, moves, size, forbidden=False):
     """用单次批量推理计算五子棋历史着法（1..N 手）的黑方胜率曲线。"""
     if net is None or not moves:
         return []
-    states = replay("gomoku", moves, size)
+    states = replay("gomoku", moves, size, forbidden=forbidden)
     ply_states, ply_nums = [], []
     move_num = 0
     for ply in range(1, len(states)):
@@ -346,8 +493,8 @@ def gomoku_curve(net, moves, size):
 
 
 def analyze_review(engines, game, moves, player, *, trial=None, cancelled=None, size=None,
-                   use_model=True, go_model_path=None):
-    states = replay(game, moves, size)
+                   use_model=True, go_model_path=None, forbidden=False):
+    states = replay(game, moves, size, forbidden=forbidden)
     if game == "go" and not use_model:
         return [], [], {}
     net = None

@@ -103,8 +103,8 @@ class KataGo:
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         self.model_key = model_key
 
-    def analyze(self, history, visits, ownership=False, *, size=19, max_time=0, policy_temperature=0,
-                model_path=None, cancelled=None):
+    def analyze(self, history, visits, ownership=False, *, size=19, initial_stones=None, initial_player=None,
+                max_time=0, policy_temperature=0, model_path=None, cancelled=None):
         if cancelled is not None:
             self.start(model_path, cancelled=cancelled)
         elif model_path is None:
@@ -115,15 +115,33 @@ class KataGo:
             raise RuntimeError("模型任务已停止")
         self.serial += 1
         turns = []
-        for point in history:
+        if initial_player is not None:
+            if initial_player in (1, -1):
+                p_color = "B" if initial_player == 1 else "W"
+            else:
+                p_color = str(initial_player).upper()
+            start_turn_idx = 0 if p_color == "B" else 1
+        else:
+            start_turn_idx = 0
+
+        for idx, point in enumerate(history):
             if point != RESUME:
-                turns.append(["BW"[len(turns) % 2], "pass" if point == PASS else label(point, size)])
+                color = "BW"[(start_turn_idx + idx) % 2]
+                turns.append([color, "pass" if point == PASS else label(point, size)])
+
         query = dict(id=str(self.serial), boardXSize=size, boardYSize=size, rules=RULES["go"],
                      komi=KOMI, moves=turns, maxVisits=visits, includeOwnership=ownership)
         if max_time:
             query["overrideSettings"] = {"maxTime": max_time}
         if policy_temperature:
             query["rootPolicyTemperature"] = policy_temperature
+        if initial_stones is not None:
+            query["initialStones"] = [["B" if c == 1 else "W", "pass" if p == PASS else label(p, size)] for c, p in initial_stones]
+        if initial_player is not None:
+            if initial_player in (1, -1):
+                query["initialPlayer"] = "B" if initial_player == 1 else "W"
+            else:
+                query["initialPlayer"] = str(initial_player).upper()
         process = self.process
         process.stdin.write(json.dumps(query) + "\n")
         process.stdin.flush()

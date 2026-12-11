@@ -7,6 +7,7 @@
 <!-- QIXI_SESSION -->
 <link rel="stylesheet" href="/ui/layout.css">
 <link rel="stylesheet" href="/ui/glass.css">
+<script src="/ui/sound.js"></script>
 </head>
 <body class="liquid-controls">
 <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" style="position:absolute">
@@ -109,6 +110,7 @@
       <h1 id="screen-title">围棋对局</h1>
       <div class="page-head-actions">
         <span class="sample-label glass-chip" id="mode-label" hidden></span>
+        <button type="button" class="glass-control immersive-toggle" id="immersive-toggle" aria-pressed="false" hidden>进入沉浸</button>
         <div id="glass-model-debug"></div>
       </div>
     </div>
@@ -125,7 +127,7 @@
           <div class="board-tools" id="board-tools" hidden></div>
         </div>
       </section>
-      <aside class="side-rail qixi-dialog-scope" aria-label="对局工具">
+      <aside class="side-rail qixi-dialog-scope" id="side-rail" aria-label="对局工具">
         <div class="sidebar-glass-host" id="glass-sidebar-surface" aria-hidden="true"></div>
         <div class="tablist" id="glass-side-tabs"></div>
         <div class="panel-content" id="coach" role="region" aria-label="教练提示">
@@ -141,21 +143,47 @@
           <p class="note" id="review-empty" hidden>这盘棋还没有落子。</p>
           <div id="review-content">
             <div class="review-nav" id="review-nav">
+              <div id="glass-first"></div>
               <div id="glass-previous"></div>
               <p class="glass-chip" id="review-step" aria-live="polite"></p>
               <div id="glass-next"></div>
+              <div id="glass-last"></div>
             </div>
             <section class="review-group practice-panel" id="practice-panel" hidden aria-labelledby="practice-title">
               <div class="glass-layer-host" aria-hidden="true"></div>
-              <header class="review-head"><h2 id="practice-title">关键手练习</h2><span class="glass-chip" id="practice-line" aria-live="polite"></span></header>
-              <p class="note" id="practice-instruction" aria-live="polite">请在棋盘上落下一手。</p>
+              <header class="practice-head">
+                <div class="practice-head-top">
+                  <h2 id="practice-title">关键手练习</h2>
+                  <span id="practice-badge" class="glass-chip" hidden></span>
+                </div>
+                <div class="practice-head-sub">
+                  <span class="glass-chip" id="practice-line" aria-live="polite"></span>
+                </div>
+              </header>
+              <p class="note" id="practice-instruction" aria-live="polite" hidden></p>
               <div class="practice-actions" id="glass-practice-actions"></div>
             </section>
             <section class="review-group" id="key-moves">
               <div class="glass-layer-host" id="glass-key-moves-surface" aria-hidden="true"></div>
-              <header class="review-head"><h2>关键手</h2><div id="glass-analyze"></div></header>
+              <header class="review-head"><h2>关键手</h2><div class="key-moves-head-actions"><div id="glass-collect-current"></div><div id="glass-analyze"></div></div></header>
+              <div id="mistake-notice" class="mistake-notice" role="status" hidden></div>
               <div id="winrate-chart-review" class="winrate-chart" hidden></div>
               <div class="lessons" aria-label="关键手" id="lessons"></div>
+            </section>
+            <section class="review-group" id="variation-review" aria-labelledby="variation-title">
+              <header class="review-head"><h2 id="variation-title">推荐变化</h2><button type="button" class="glass-control variation-button" id="variation-analyze">分析当前局面</button></header>
+              <div class="variation-count-row">
+                <label for="variation-count">显示选点</label>
+                <select id="variation-count" class="glass-control" aria-describedby="variation-count-status">
+                  <option value="1">1 个</option><option value="2">2 个</option><option value="3">3 个</option>
+                  <option value="4">4 个</option><option value="5">5 个</option><option value="6" selected>6 个</option>
+                </select>
+                <span class="note" id="variation-count-status" aria-live="polite"></span>
+              </div>
+              <p class="note variation-note" id="variation-status" aria-live="polite"></p>
+              <div class="lessons" id="variation-list" aria-label="推荐选点"></div>
+              <p class="note variation-sequence" id="variation-sequence" hidden></p>
+              <button type="button" class="glass-control variation-reset" id="variation-reset" hidden>返回当前局面</button>
             </section>
             <section class="review-group review-coach" id="review-coach">
               <h2>教练提示</h2>
@@ -174,7 +202,9 @@
           <div class="glass-layer-host" id="glass-summary-surface" aria-hidden="true"></div>
           <span id="summary-game">19 路围棋</span><span class="summary-separator" aria-hidden="true">·</span>
           <span id="summary-opponent">KataGo</span><span class="summary-separator" aria-hidden="true">·</span>
-          <span class="stone" id="side-stone"></span><span id="summary-side">执黑</span>
+          <span class="stone" id="side-stone"></span><span id="summary-side">执黑</span><span class="summary-separator" aria-hidden="true">·</span>
+          <div id="glass-sound-toggle" style="display:inline-block"></div>
+          <div id="glass-theme-toggle" style="flex:1 1 100%;margin-top:6px"></div>
         </footer>
       </aside>
     </div>
@@ -191,22 +221,73 @@
       <div class="recent-records-footer" id="glass-open-record-library"></div>
     </section>
   </section>
-<section id="contribution-view" class="view report-view" hidden>
-  <div class="report-shell">
-    <header class="report-heading"><div>
-      <h1 class="report-title">远程贡献</h1>
-      <p>执行 KataGo 官方分布式任务，实时查看跑谱与贡献统计。</p>
-    </div></header>
+<section id="training-room" class="view report-view training-room" aria-labelledby="training-room-title" hidden>
+  <header class="training-room-intro">
+    <div>
+      <h1 class="report-title" id="training-room-title">训练室</h1>
+    </div>
+    <div class="training-room-actions">
+      <button class="glass-control dashboard-jump" id="training-room-control" type="button">训练控制</button>
+      <button class="room-gear" id="training-room-compute" type="button" title="算力设置" aria-label="算力设置" aria-haspopup="dialog">⚙</button>
+      <button class="glass-control dashboard-jump" id="training-open-report" type="button">查看训练报告</button>
+    </div>
+  </header>
+  <nav class="training-room-modes" aria-label="训练项目">
+    <button type="button" data-room-mode="go" aria-pressed="false" aria-controls="contribution-view">
+      <strong>围棋 · 远程贡献</strong>
+      <span id="room-go-state" class="training-mode-status">等待数据</span>
+    </button>
+    <button type="button" data-room-mode="gomoku" aria-pressed="true" aria-controls="training-view">
+      <strong>五子棋 · 本地训练</strong>
+      <span id="room-gomoku-state" class="training-mode-status">等待数据</span>
+    </button>
+  </nav>
+  <div class="training-room-workspace">
+    <aside class="training-room-sidebar" aria-label="训练室导航">
+      <p class="training-sidebar-title" id="training-sidebar-title">五子棋 / 训练阶段</p>
+      <div id="training-room-tabs" role="tablist" aria-labelledby="training-sidebar-title" aria-orientation="vertical"></div>
+    </aside>
+    <div class="training-room-body">
+      <div id="room-live-overview" class="dashboard-stack" role="tabpanel" tabindex="0">
+        <dl id="room-kpis" class="room-kpis" aria-label="关键指标"></dl>
+        <section class="report-panel">
+          <h2 class="report-panel-title">强化学习流水线</h2>
+          <ol id="room-stage-list" class="room-stage-list"></ol>
+        </section>
+        <section class="report-panel" id="room-trend-panel"></section>
+      </div>
+      <section id="room-compute-pane" class="report-panel" role="tabpanel" tabindex="0" hidden>
+        <h2 class="report-panel-title">算力监控</h2>
+        <dl id="room-compute-metrics" class="room-kpis"></dl>
+        <p class="dashboard-note">上方是任务自身的设备与吞吐；下方是这台电脑的系统负载，不是 SSH 主机或棋习独占用量。</p>
+        <h3 class="room-monitor-title">本机 CPU / GPU 利用率</h3>
+        <dl id="room-host-metrics" class="room-kpis"></dl>
+        <div id="room-host-trend"></div>
+      </section>
+      <section id="room-samples-pane" class="report-panel" role="tabpanel" aria-labelledby="room-gomoku-tab-samples" tabindex="0" hidden>
+        <h2 class="report-panel-title">训练样本</h2>
+        <dl id="room-sample-metrics" class="room-kpis"></dl>
+        <p class="dashboard-note">样本来自自对弈。搜索访问比例给出策略目标，终局结果给出价值目标；已计入和本轮生成分别统计。</p>
+      </section>
+      <section id="room-evaluation-pane" class="report-panel" role="tabpanel" aria-labelledby="room-gomoku-tab-evaluation" tabindex="0" hidden>
+        <h2 class="report-panel-title">模型评估</h2>
+        <div id="room-eval-mount"></div>
+        <p class="dashboard-note">内置模型之间的完整换色对局保留在训练报告里。</p>
+        <button class="glass-control dashboard-jump" id="room-open-evaluation" type="button">查看内置模型评测</button>
+      </section>
+      <section id="room-history-pane" class="report-panel" role="tabpanel" aria-labelledby="room-gomoku-tab-history" tabindex="0" hidden>
+        <h2 class="report-panel-title">训练历史</h2>
+        <p class="dashboard-note">点击任务跳到对应报告，查看逐轮结果和保存位置。</p>
+        <div id="room-history-list">正在读取训练历史…</div>
+      </section>
+  <section id="contribution-view" aria-label="围棋 · 远程贡献" hidden>
     <div id="glass-contribution-page"></div>
-  </div>
-</section>
-  <section id="training-view" class="view report-view" hidden>
-    <div class="report-shell training-shell">
-      <header class="report-heading">
-        <div><h1 class="report-title">训练</h1><p>9 路五子棋 · 自对弈 · 从头训练独立权重</p></div>
-      </header>
+  </section>
+  <section id="training-view" aria-label="五子棋 · 自对弈训练">
+    <div class="training-room-local">
+      <div id="training-overview" class="dashboard-stack">
       <section class="report-panel training-control" aria-labelledby="training-control-title">
-        <h2 id="training-control-title" class="report-panel-title">训练控制</h2>
+        <h2 id="training-control-title" class="report-panel-title" tabindex="-1">训练控制</h2>
         <div class="training-actions">
           <label for="training-rounds">训练轮数</label>
           <input id="training-rounds" type="number" min="1" max="20" step="1" value="3" required>
@@ -219,12 +300,19 @@
         <p id="training-details">每轮进行 4 局自对弈；不会覆盖或切换现有对局权重。</p>
         <p id="training-checkpoint" hidden></p>
       </section>
-      <div class="training-grid">
+      </div>
+      <div class="training-grid" id="training-search" role="tabpanel" aria-labelledby="room-gomoku-tab-search" tabindex="0" hidden>
         <section class="report-panel training-board-panel" aria-labelledby="training-board-title">
           <h2 id="training-board-title" class="report-panel-title">自对弈棋盘</h2>
           <p>显示本轮第 1 局，圆点标记最后一手。</p>
           <div id="training-board"></div>
         </section>
+      </div>
+      <div id="training-inference" role="tabpanel" aria-labelledby="room-gomoku-tab-searchDetail" tabindex="0" hidden>
+        <section class="report-panel" id="training-trace" aria-label="搜索快照"></section>
+      </div>
+      <div id="training-optimization" class="dashboard-stack" role="tabpanel" aria-labelledby="room-gomoku-tab-update" tabindex="0" hidden>
+        <section class="report-panel" id="training-update" aria-label="更新进度"></section>
         <section class="report-panel training-charts" aria-labelledby="training-charts-title">
           <h2 id="training-charts-title" class="report-panel-title">逐轮损失</h2>
           <p id="training-empty">完成第 1 轮后显示实际训练数据。</p>
@@ -233,11 +321,40 @@
       </div>
     </div>
   </section>
+    </div>
+  </div>
+</section>
 <section id="report-view" class="view report-view" hidden>
   <div class="report-shell">
     <header class="report-heading">
-      <div><h1 class="report-title">训练报告</h1></div>
+      <div><h1 class="report-title">训练报告</h1><p>自对弈任务结果、保存位置与模型评测</p></div>
+      <button class="glass-control dashboard-jump" id="report-open-training" type="button">返回训练现场</button>
     </header>
+    <nav class="dashboard-subnav" id="report-subnav" aria-label="报告二级导航">
+      <button type="button" data-panel="report-runs" aria-pressed="true">训练结果</button>
+      <button type="button" data-panel="report-models" aria-pressed="false">内置模型评测</button>
+      <button type="button" data-panel="report-archive" aria-pressed="false">历史实验</button>
+    </nav>
+    <div id="report-runs" class="dashboard-stack">
+      <section class="report-panel" aria-labelledby="run-report-title">
+        <div class="report-panel-head run-report-head">
+          <div><h2 id="run-report-title" class="report-panel-title">自对弈任务结果</h2><p id="run-report-state" role="status">正在读取训练结果…</p></div>
+          <label>任务 <select id="run-report-select" aria-label="选择训练任务" disabled><option value="live">当前任务</option></select></label>
+        </div>
+        <div id="run-report-summary" class="dashboard-metrics"></div>
+        <dl id="run-report-files" class="dashboard-files" hidden></dl>
+      </section>
+      <section class="report-panel run-report-metrics" id="run-report-metrics" aria-labelledby="run-round-title" hidden>
+        <div class="report-panel-head">
+          <h2 id="run-round-title" class="report-panel-title">逐轮结果</h2>
+          <label>轮次 <select id="run-report-round" aria-label="选择训练轮次"><option value="">最新</option></select></label>
+        </div>
+        <div id="run-report-losses"></div>
+        <p class="dashboard-note">损失用于观察训练过程，不等于棋力评测结果。</p>
+      </section>
+      <div id="report-eval-mount"></div>
+    </div>
+    <div id="report-models" hidden>
     <section class="report-panel v2-report" aria-labelledby="v2-title">
       <div class="report-panel-head"><div><h2 id="v2-title" class="report-panel-title">新版权重对局</h2></div></div>
       <div class="report-size-block"><div class="report-size-head"><h3>9 路棋盘</h3><a class="v2-data-link" href="/training-report/head-to-head-50-125-200.json" aria-label="9 路棋盘原始对局">原始对局</a></div><div class="report-table-wrap"><table class="report-table"><thead><tr><th>轮次</th><th>对手轮次</th><th>战绩</th><th>执黑得分率</th><th>执白得分率</th><th>总得分率</th></tr></thead><tbody>
@@ -251,6 +368,8 @@
         <tr><td>200</td><td>125</td><td>50 胜 · 0 和 · 30 负</td><td>65%</td><td>60%</td><td><strong>62.50%</strong></td></tr>
       </tbody></table></div></div>
     </section>
+    </div>
+    <div id="report-archive" hidden>
     <h2 class="legacy-report-title" id="legacy-report">旧版训练档案</h2>
     <div class="report-meta" aria-label="训练概要">
       <div class="report-glass-host" id="glass-report-meta-surface" aria-hidden="true"></div>
@@ -289,13 +408,33 @@
       </article>
     </div>
     <nav class="report-links" aria-label="报告原始资料"><a class="glass-control" target="_blank" rel="noopener" href="/report-data/metrics.csv">逐轮训练日志 CSV</a><a class="glass-control" target="_blank" rel="noopener" href="/report-data/evaluation-1.html">换色对局与战术题详情</a><a class="glass-control" target="_blank" rel="noopener" href="/report-data/evaluation-1.json">原始评测 JSON</a><a class="glass-control" target="_blank" rel="noopener" href="/report-data/gpu-samples.csv">GPU 采样 CSV</a></nav>
+    </div>
   </div>
 </section>
+  <section class="report-panel checkpoint-eval" id="checkpoint-eval" aria-labelledby="checkpoint-eval-title" hidden>
+    <div class="report-panel-head">
+      <h2 class="report-panel-title" id="checkpoint-eval-title">新权重评估与对弈</h2>
+      <label id="checkpoint-eval-picker">训练任务 <select id="checkpoint-eval-run" aria-label="选择要评估的训练任务"></select></label>
+    </div>
+    <p id="checkpoint-eval-source" class="dashboard-note"></p>
+    <div class="training-actions">
+      <button class="glass-control dashboard-jump" id="checkpoint-eval-start" type="button" disabled>开始换色评估</button>
+      <button class="glass-control dashboard-jump" id="checkpoint-eval-stop" type="button" hidden>停止评估</button>
+      <button class="glass-control dashboard-jump" id="checkpoint-eval-play" type="button" disabled>用此权重开新局</button>
+      <button class="glass-control dashboard-jump" id="checkpoint-eval-report" type="button" hidden>查看这次训练报告</button>
+    </div>
+    <p class="dashboard-note" id="checkpoint-eval-note">用同一开局交换黑白，与内置第 200 轮模型比较。小样本得分率不是 Elo，也不代表总体棋力。</p>
+    <p class="dashboard-note" id="checkpoint-eval-status" role="status"></p>
+    <dl class="room-kpis" id="checkpoint-eval-results"></dl>
+    <div class="report-table-wrap" id="checkpoint-eval-games"></div>
+  </section>
 </main>
 <div id="glisse-root"></div>
 <script src="/ui/glisse-controls.js" defer></script>
 <script src="/ui/board.js" defer></script>
+<script src="/ui/training-room.js" defer></script>
 <script src="/ui/training.js" defer></script>
+<script src="/ui/training-eval.js" defer></script>
 <script src="/ui/desk.js" defer></script>
 </body>
 </html>

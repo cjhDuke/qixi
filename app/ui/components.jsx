@@ -6,8 +6,7 @@ import { animateReveal } from "./reveal.js";
 
 const navItems = [
   { value: "play", label: "对局室" },
-  { value: "training", label: "本地训练" },
-  { value: "contribute", label: "远程贡献" },
+  { value: "training", label: "训练室" },
   { value: "report", label: "训练报告" },
 ];
 const tools = [
@@ -25,6 +24,20 @@ const recordGames = { go: "围棋", gomoku: "五子棋" };
 const recordStatuses = { playing: "进行中", scoring: "待数子", finished: "已结束" };
 const recordGameOptions = Object.entries({ all: "全部棋种", ...recordGames }).map(([value, label]) => ({ value, label }));
 const recordStatusOptions = Object.entries({ all: "全部状态", ...recordStatuses }).map(([value, label]) => ({ value, label }));
+const puzzleDifficulties = { beginner: "入门", intermediate: "进阶", advanced: "挑战" };
+const puzzleStatuses = { unsolved: "未通过", attempted: "尝试中", solved: "已通过" };
+const puzzleDifficultyOptions = Object.entries({ all: "全部难度", ...puzzleDifficulties }).map(([value, label]) => ({ value, label }));
+const puzzleStatusOptions = [
+  { value: "all", label: "全部状态" },
+  { value: "unsolved", label: "未通过" },
+  { value: "solved", label: "已通过" },
+];
+const puzzleGameChips = [
+  { key: "gomoku_9", label: "9路五子棋" },
+  { key: "gomoku_15", label: "15路五子棋" },
+  { key: "go_9", label: "9路围棋" },
+  { key: "go_19", label: "19路围棋" },
+];
 const templateHost = document.getElementById("component-template");
 const root = createRoot(templateHost || document.getElementById("glisse-root"));
 
@@ -225,16 +238,26 @@ function Setup({ draft, trigger, actions }) {
             onValueChange={actions.changeType} />
           <SetupChoice id="glass-side" label="执子" items={colors} value={draft.side}
             onValueChange={side => actions.changeSetting({ side })} />
-          <p className="setup-rules">{actions.rules(draft.type)}</p>
+          {draft.type.startsWith("gomoku") && (
+            <SetupChoice id="glass-forbidden" label="禁手规则" wide
+              value={draft.forbidden || "off"}
+              items={[
+                { value: "off", label: "关闭" },
+                { value: "black", label: "仅黑棋禁手（标准连珠）" },
+                { value: "both", label: "双方禁手" },
+              ]}
+              onValueChange={forbidden => actions.changeSetting({ forbidden })} />
+          )}
           <SetupChoice id="glass-opponent" label="陪练对手" wide value={draft.opponent}
             items={actions.opponents(draft.type).map(value => ({ value, label: value }))}
             onValueChange={opponent => actions.changeSetting({ opponent })} />
-          <details className="setup-advanced setup-wide">
-            <summary className="glass-control">权重管理</summary>
-            <div className="reveal-content">
-              <Button size="md" onClick={actions.importModels}>导入三档权重</Button>
-            </div>
-          </details>
+          <SetupChoice id="glass-undo-limit" label="悔棋设置" wide value={String(draft.undoLimit ?? 3)}
+            items={[
+              { value: "0", label: "不允许悔棋" },
+              { value: "3", label: "允许（每局 3 次）" },
+              { value: "5", label: "允许（每局 5 次）" },
+            ]}
+            onValueChange={value => actions.changeSetting({ undoLimit: Number(value) })} />
         </div>
       )}
     </RevealModal>
@@ -462,7 +485,7 @@ function RecordLibrary({ view, actions, onManage }) {
   return <RevealModal id="glass-record-library-dialog" open={view.recordLibraryOpen} trigger={view.recordLibraryTrigger}
     onOpenChange={actions.closeRecordLibrary} title={<span className="glass-setup-heading">棋谱库</span>}
     closeButton size="lg" className="qixi-record-library" footer={<>
-      <Button disabled={view.recordLibraryBusy} onClick={actions.openExternalRecord}>打开外部 JSON…</Button>
+      <Button disabled={view.recordLibraryBusy} onClick={actions.openExternalRecord}>打开外部棋谱…</Button>
       <Button disabled={view.recordLibraryBusy} onClick={actions.refreshRecordLibrary}>刷新</Button>
     </>}>
     <div className="record-library-content">
@@ -500,7 +523,7 @@ const contributionStatuses = {
   live: "对弈中", uploaded: "已上传", finished: "已结束，未确认上传", ended: "会话已结束",
 };
 
-function ContributionWinrate({ points }) {
+function ContributionWinrate({ points, active }) {
   if (points.length < 2) return null;
   const first = points[0][0], last = points.at(-1)[0];
   const plot = points.map(([ply, rate]) => [8 + (ply - first) * 224 / Math.max(1, last - first), 6 + (1 - rate) * 68].join(",")).join(" ");
@@ -509,6 +532,9 @@ function ContributionWinrate({ points }) {
     <svg viewBox="0 0 240 80" role="img" aria-label={"第 " + first + " 到 " + last + " 手的黑方估计胜率，虚线为 50%"}>
       <line x1="8" y1="40" x2="232" y2="40" />
       <polyline points={plot} />
+      {points.some(([ply]) => ply === active) && <circle
+        cx={8 + (active - first) * 224 / Math.max(1, last - first)}
+        cy={6 + (1 - points.find(([ply]) => ply === active)[1]) * 68} r="3.5" />}
     </svg>
     <div className="cloud-chart-axis"><span>第 {first} 手</span><span>第 {last} 手</span></div>
   </figure>;
@@ -522,19 +548,6 @@ function ContributionBoard({ games }) {
   if (!game) {
     return <p className="cloud-empty">等 KataGo 开始落子后，这里会显示实际局面。连接、下载模型或显卡自检时还没有棋盘。</p>;
   }
-  const gap = 20, margin = 20, radius = 8.8;
-  const edgeX = (game.width - 1) * gap + margin;
-  const edgeY = (game.height - 1) * gap + margin;
-  const opening = new Set(game.openingPoints);
-  const lastPoint = game.last === null ? "" : "ABCDEFGHJKLMNOPQRSTUVWXYZ"[game.last % game.width] + (game.height - Math.floor(game.last / game.width));
-  const stats = [
-    ["黑方估计胜率", typeof game.blackWinrate === "number" ? (game.blackWinrate * 100).toFixed(1) + "%" : "—"],
-    ["黑方预计领先", typeof game.blackLead === "number" ? (game.blackLead > 0 ? "+" : "") + game.blackLead.toFixed(1) + " 目" : "—"],
-    ["本手搜索访问", game.visits?.toLocaleString() ?? "—"],
-    ["盘上棋子", "黑 " + game.blackStones + " · 白 " + game.whiteStones],
-    ["提子（初始局面后）", "黑 " + game.blackCaptures + " · 白 " + game.whiteCaptures],
-    ["停着（初始局面后）", game.passes],
-  ];
   return <>
     <label className="cloud-game-picker">选择对局
       <select value={game.id} onChange={event => select(event.target.value)}>
@@ -543,25 +556,101 @@ function ContributionBoard({ games }) {
         </option>)}
       </select>
     </label>
+    <ContributionPosition key={game.id} game={game} />
+  </>;
+}
+
+function contributionPoint(point, width, height) {
+  return point === null ? "停着" : "ABCDEFGHJKLMNOPQRSTUVWXYZ"[point % width] + (height - Math.floor(point / width));
+}
+
+function rewindContribution(board, opening, move) {
+  if (move.last !== null) board[move.last] = 0;
+  for (const [point, side, initial] of move.removed) {
+    // A suicide may remove the stone just placed as well as connected stones.
+    if (point === move.last) continue;
+    board[point] = side;
+    if (initial) opening.add(point);
+  }
+}
+
+function ContributionPosition({ game: live }) {
+  const [pinned, pin] = useState(null);
+  const [before, setBefore] = useState(false);
+  const history = live.replay || [];
+  const first = history[0]?.moveNumber ?? live.moveNumber;
+  const selected = pinned === null ? live.moveNumber : Math.max(first, Math.min(pinned, live.moveNumber));
+  const frame = history.find(move => move.moveNumber === selected);
+  const board = [...live.board], opening = new Set(live.openingPoints);
+  for (const move of [...history].reverse()) {
+    if (move.moveNumber <= selected) break;
+    rewindContribution(board, opening, move);
+  }
+  const game = {
+    ...live, ...frame, board, movesSinceStart: selected - live.initialTurnNumber,
+    blackStones: board.filter(side => side === 1).length, whiteStones: board.filter(side => side === -1).length,
+  };
+  const showBefore = before && Boolean(frame);
+  let display = board;
+  if (showBefore) {
+    display = [...board];
+    rewindContribution(display, opening, frame);
+  }
+  const candidates = frame?.candidates || [];
+  const gap = 20, margin = 20, radius = 8.8;
+  const edgeX = (game.width - 1) * gap + margin;
+  const edgeY = (game.height - 1) * gap + margin;
+  const lastPoint = contributionPoint(game.last, game.width, game.height);
+  const stats = [
+    ["黑方估计胜率", typeof game.blackWinrate === "number" ? (game.blackWinrate * 100).toFixed(1) + "%" : "—"],
+    ["黑方预计领先", typeof game.blackLead === "number" ? (game.blackLead > 0 ? "+" : "") + game.blackLead.toFixed(1) + " 目" : "—"],
+    ["本手根节点访问", game.visits?.toLocaleString() ?? "—"],
+    ["落子后盘上棋子", "黑 " + game.blackStones + " · 白 " + game.whiteStones],
+    ["累计提子（落子后）", "黑 " + game.blackCaptures + " · 白 " + game.whiteCaptures],
+    ["累计停着（落子后）", game.passes],
+  ];
+  if (game.trainingRows != null) stats.push(["已上传训练样本", game.trainingRows.toLocaleString()]);
+  return <>
+    <div className="cloud-replay">
+      <Button size="md" disabled={selected === first} onClick={() => pin(selected - 1)}>上一手</Button>
+      <label>第 {selected} 手
+        <input type="range" aria-label="回看贡献棋谱手数" min={first} max={live.moveNumber} value={selected}
+          disabled={first === live.moveNumber} onChange={event => pin(Number(event.target.value))} />
+      </label>
+      <Button size="md" disabled={selected === live.moveNumber} onClick={() => pin(selected + 1)}>下一手</Button>
+      <Button size="md" disabled={pinned === null} onClick={() => pin(null)}>跟随最新</Button>
+      {frame && <Button size="md" aria-pressed={showBefore} onClick={() => setBefore(!showBefore)}>
+        {showBefore ? "看落子后" : "看落子前"}
+      </Button>}
+    </div>
+    {pinned !== null && pinned < first && <p className="cloud-note">已到保留范围的最早一手。仅保留最近连续 16 手。</p>}
     <div className="cloud-dashboard">
       <div className="cloud-board-panel">
         <div className="cloud-badges">
-          <strong>{contributionStatuses[game.status]} · 第 {game.moveNumber} 手</strong>
-          <span>{game.lastColor === 1 ? "黑" : "白"}方{game.last === null ? "停着" : "落子 " + lastPoint}</span>
+          <strong>第 {game.moveNumber} 手 · {showBefore ? "落子前" : "落子后"} · {contributionStatuses[game.status]}</strong>
+          <span>{game.taskKind === "rating" ? "评级对局 · " : game.taskKind === "training" ? "训练对局 · " : ""}
+            {game.lastColor === 1 ? "黑" : "白"}方{game.last === null ? "停着" : "落子 " + lastPoint}</span>
         </div>
         <svg className="cloud-board" viewBox={["0", "0", edgeX + margin, edgeY + margin].join(" ")}
-          role="img" aria-label={"第 " + game.moveNumber + " 手，" + game.width + " 乘 " + game.height + " 路围棋局面"}>
+          role="img" aria-label={"第 " + game.moveNumber + " 手" + (showBefore ? "落子前" : "落子后") + "围棋局面"}>
           <g className="cloud-grid-lines">
             {Array.from({ length: game.width }, (_, i) => <line key={i} x1={margin + gap * i} x2={margin + gap * i} y1={margin} y2={edgeY} />)}
             {Array.from({ length: game.height }, (_, i) => <line key={i} x1={margin} x2={edgeX} y1={margin + gap * i} y2={margin + gap * i} />)}
           </g>
-          {game.board.map((color, p) => {
+          {display.map((color, p) => {
             if (!color) return null;
             const x = margin + gap * (p % game.width), y = margin + gap * Math.floor(p / game.width);
             return <g key={p}>
               <circle cx={x} cy={y} r={radius} className={color === 1 ? "cloud-stone black" : "cloud-stone white"} />
               {opening.has(p) && <circle cx={x} cy={y} r={4} className={"cloud-opening " + (color === 1 ? "white" : "black")} />}
-              {game.last === p && <circle cx={x} cy={y} r={2.5} className={color === 1 ? "cloud-last white" : "cloud-last black"} />}
+              {!showBefore && game.last === p && <circle cx={x} cy={y} r={2.5} className={color === 1 ? "cloud-last white" : "cloud-last black"} />}
+            </g>;
+          })}
+          {showBefore && candidates.map(([point], index) => {
+            if (point === null || display[point]) return null;
+            const x = margin + gap * (point % game.width), y = margin + gap * Math.floor(point / game.width);
+            return <g className={"cloud-candidate-point" + (point === game.last ? " picked" : "")} key={point}>
+              <circle cx={x} cy={y} r={6.5} /><text x={x} y={y}>{index + 1}</text>
             </g>;
           })}
         </svg>
@@ -576,13 +665,93 @@ function ContributionBoard({ games }) {
           {stats.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
         </dl>
         <p className="cloud-note">胜率和目差是本手落子前的估计，不是终局结果。</p>
-        <ContributionWinrate points={game.winrates || []} />
+        <ContributionWinrate points={game.winrates || []} active={selected} />
+        <ContributionCandidates game={game} candidates={candidates} />
       </aside>
     </div>
   </>;
 }
 
+function ContributionCandidates({ game, candidates }) {
+  const maxVisits = Math.max(1, ...candidates.map(([, , visits]) => visits));
+  return <div className="cloud-search">
+    <h3>第 {game.moveNumber} 手的搜索快照</h3>
+    {candidates.length ? <>
+      <div className="cloud-search-legend"><span>策略先验</span><span>搜索访问</span></div>
+      <ol>
+        {candidates.map(([point, prior, visits]) => <li key={point ?? "pass"} className={point === game.last ? "picked" : undefined}><div className="cloud-search-row">
+          <strong>{contributionPoint(point, game.width, game.height)}{point === game.last && <small>实走</small>}</strong>
+          <div aria-label={"策略先验 " + (prior * 100).toFixed(1) + "%"}>
+            <span>{(prior * 100).toFixed(1)}%</span><div className="cloud-bar"><i style={{ width: (100 * prior) + "%" }} /></div>
+          </div>
+          <div aria-label={"搜索访问 " + visits}>
+            <span>{visits.toLocaleString()} 次</span><div className="cloud-bar visits"><i style={{ width: (100 * visits / maxVisits) + "%" }} /></div>
+          </div>
+        </div></li>)}
+      </ol>
+      <p className="cloud-note">最多展示 5 个候选，包含日志记录的实走候选。先验是 KataGo 报告给搜索的策略权重；访问条按所列最大访问数缩放。两者都不是上传的训练标签。</p>
+    </> : <p className="cloud-note">这手没有可用的候选遥测，不用胜率或总访问数倒推。</p>}
+  </div>;
+}
+
+function ContributionPane({ name, active, children }) {
+  return <section className="report-panel cloud-content cloud-subpane" role="tabpanel" id={"contribute-pane-" + name}
+    aria-labelledby={"room-go-tab-" + name} hidden={active !== name} tabIndex={0}>
+    {children}
+  </section>;
+}
+
+function ContributionUploads({ cloud, boards }) {
+  const records = boards.filter(game => game.status === "uploaded" || game.status === "finished");
+  const counters = [
+    ["训练对局已上传", cloud.trainingUploads || 0],
+    ["训练样本行数（已确认）", cloud.trainingRows || 0],
+    ["评级棋谱已上传", cloud.ratingUploads || 0],
+  ];
+  return <>
+    <dl className="cloud-stat-grid cloud-session-stats" aria-label="已确认上传数量">
+      {counters.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value.toLocaleString()}</dd></div>)}
+    </dl>
+    <p className="cloud-note">训练局可上传棋谱与训练样本；评级局只上传棋谱。行数仅统计日志明确报告的样本，不代表服务器已采样或用于更新模型。</p>
+    {records.length ? <div className="cloud-upload-table"><table>
+      <caption>最近已结束对局</caption>
+      <thead><tr><th scope="col">对局</th><th scope="col">任务类型</th><th scope="col">上传状态</th><th scope="col">训练样本</th></tr></thead>
+      <tbody>{records.map(game => <tr key={game.id}>
+        <th scope="row">{game.id.slice(-8)}</th>
+        <td>{game.taskKind === "training" ? "训练" : game.taskKind === "rating" ? "评级" : "未报告"}</td>
+        <td>{contributionStatuses[game.status]}</td>
+        <td>{game.taskKind === "rating" ? "不适用" : game.trainingRows?.toLocaleString() ?? "未报告"}</td>
+      </tr>)}</tbody>
+    </table></div> : <p className="cloud-empty">暂无可核对的单局上传记录。</p>}
+  </>;
+}
+
+function ContributionHistory({ cloud }) {
+  const sessions = cloud.history || [];
+  const displayDate = unix => new Date(unix * 1000).toLocaleString();
+  const displayDuration = value => value < 60 ? value + " 秒"
+    : Math.floor(value / 60) + " 分 " + value % 60 + " 秒";
+  return <>
+    <p className="cloud-note">仅保留本工作目录最近 20 个已结束贡献会话的统计；不保存账号、棋谱或日志。当前会话结束后才会写入。</p>
+    {cloud.historySaveFailed && <p className="cloud-note" role="status">无法保存历史，本次运行中仍可查看。</p>}
+    {sessions.length ? <div className="cloud-upload-table"><table>
+      <caption>已结束的贡献会话</caption>
+      <thead><tr><th scope="col">开始时间</th><th scope="col">算力</th><th scope="col">状态 / 用时</th>
+        <th scope="col">开局 / 结束</th><th scope="col">训练上传</th><th scope="col">确认样本行</th><th scope="col">评级上传</th></tr></thead>
+      <tbody>{sessions.map(entry => <tr key={entry.id}>
+        <th scope="row">{displayDate(entry.startedAt)}</th>
+        <td>{entry.execution === "remote" ? "远程" : "本机"}</td>
+        <td>{entry.phase === "error" ? "异常退出" : "已停止"} · {displayDuration(entry.duration)}</td>
+        <td>{entry.started.toLocaleString()} / {entry.completed.toLocaleString()}</td>
+        <td>{entry.trainingUploads.toLocaleString()}</td><td>{entry.trainingRows.toLocaleString()}</td>
+        <td>{entry.ratingUploads.toLocaleString()}</td>
+      </tr>)}</tbody>
+    </table></div> : <p className="cloud-empty">暂无已结束的贡献会话。</p>}
+  </>;
+}
+
 function CloudTrainingPage({ view, actions }) {
+  const pane = view.trainingRoomPane || "overview";
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [games, setGames] = useState("4");
@@ -610,20 +779,11 @@ function CloudTrainingPage({ view, actions }) {
     if (started) closeSettings();
     else setPassword("");
   };
-  const boards = cloud.boards || [], perf = cloud.performance;
-  const runningCount = Math.max(boards.filter(game => game.status === "live").length, (cloud.started || 0) - (cloud.completed || 0));
-  const totals = [
-    ["进行中", active ? runningCount : 0],
-    ["已开局", cloud.started || 0],
-    ["已结束", cloud.completed || 0],
-    ["已上传", cloud.uploaded || 0],
-    ["每秒落子", perf ? perf.movesPerSecond.toFixed(2) : "—"],
-    ["每秒神经网络评估", perf ? perf.nnEvalsPerSecond.toFixed(1) : "—"],
-  ];
+  const boards = cloud.boards || [];
   return <>
     <section className="report-panel cloud-content" aria-labelledby="cloud-live-title">
       <div className="cloud-live-header">
-        <h2 className="report-panel-title" id="cloud-live-title">实时跑谱</h2>
+        <h2 className="report-panel-title" id="cloud-live-title">贡献会话</h2>
         <div className="cloud-buttons">
           <Button size="md" aria-haspopup="dialog" onClick={event => { settingsTrigger.current = event.currentTarget; setSettingsOpen(true); }}>贡献设置</Button>
           {active && <Button disabled={view.pending || cloud.phase === "stopping"} onClick={actions.stopCloudTraining}>完成后停止</Button>}
@@ -638,13 +798,36 @@ function CloudTrainingPage({ view, actions }) {
           {Math.floor(cloud.download.received / cloud.download.total * 100)}%
         </label>}
       </div>
-      <dl className="cloud-stat-grid cloud-session-stats" aria-label="本次会话统计">
-        {totals.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
-      </dl>
-      {perf && <p className="cloud-note">速度来自 KataGo 最近一次采样（{perf.seconds.toFixed(0)} 秒内）。</p>}
-      <ContributionBoard games={boards} />
-      {cloud.logs?.length > 0 && <details className="cloud-log"><summary>运行日志</summary><pre>{cloud.logs.join("\n")}</pre></details>}
     </section>
+    <ContributionPane name="search" active={pane}>
+      <div className="cloud-pane-heading">
+        <h2 className="report-panel-title">对局现场</h2>
+        <p className="cloud-note">跟随最新棋局，或回看某一手，比较 KataGo 的候选先验与搜索访问。</p>
+      </div>
+      <ContributionBoard games={boards} />
+    </ContributionPane>
+    <ContributionPane name="uploads" active={pane}>
+      <div className="cloud-pane-heading">
+        <h2 className="report-panel-title">样本与上传</h2>
+        <p className="cloud-note">核对客户端已经确认的训练与评级上传。</p>
+      </div>
+      <ContributionUploads cloud={cloud} boards={boards} />
+    </ContributionPane>
+    <ContributionPane name="logs" active={pane}>
+      <div className="cloud-pane-heading">
+        <h2 className="report-panel-title">运行日志</h2>
+        <p className="cloud-note">查看 KataGo 最近的连接、模型和任务消息；密码不会出现在日志中。</p>
+      </div>
+      {cloud.logs?.length ? <div className="cloud-log cloud-log-panel"><pre>{cloud.logs.join("\n")}</pre></div>
+        : <p className="cloud-empty">暂无日志。安装引擎或开始贡献后，这里会显示运行消息。</p>}
+    </ContributionPane>
+    <ContributionPane name="history" active={pane}>
+      <div className="cloud-pane-heading">
+        <h2 className="report-panel-title">贡献历史</h2>
+        <p className="cloud-note">比较已结束会话的完成量和上传量。</p>
+      </div>
+      <ContributionHistory cloud={cloud} />
+    </ContributionPane>
     <RevealModal id="cloud-settings-dialog" className="cloud-settings-dialog" open={settingsOpen}
       trigger={settingsTrigger.current} onOpenChange={closeSettings} title="贡献设置" closeButton={false} size="lg"
       footer={<><Button onClick={closeSettings}>关闭</Button>{!active &&
@@ -670,6 +853,135 @@ function CloudTrainingPage({ view, actions }) {
       </div>
     </RevealModal>
   </>;
+}
+
+function PuzzleBank({ view, actions }) {
+  const puzzles = view.puzzles || [];
+  const filters = view.puzzleFilters || { game: "all", difficulty: "all", status: "all" };
+  const summary = view.puzzleSummary || { total: 0, solved: 0, attempted: 0, customCount: 0, solveRate: 0, byGame: {} };
+  const solved = summary.solved || 0;
+  const total = summary.total || 0;
+  const solveRate = summary.solveRate ?? (total > 0 ? Math.round((solved * 100) / total) : 0);
+  const customCount = summary.customCount || 0;
+  const byGame = summary.byGame || {};
+  const filtered = puzzles.filter(item =>
+    (filters.game === "all" || item.game === filters.game) &&
+    (filters.difficulty === "all" || item.difficulty === filters.difficulty) &&
+    (filters.status === "all" || (filters.status === "unsolved" ? item.status !== "solved" : item.status === filters.status))
+  );
+  return <RevealModal id="glass-puzzle-bank-dialog" open={view.puzzleBankOpen} trigger={view.puzzleBankTrigger}
+    onOpenChange={actions.closePuzzleBank} title={<span className="glass-setup-heading">残局练习</span>}
+    closeButton size="lg" className="qixi-record-library" footer={<>
+      <Button disabled={view.puzzleBankBusy} onClick={actions.refreshPuzzles}>刷新</Button>
+    </>}>
+    <div className="record-library-content">
+      <div className="modal-toolbar">
+        <div className="modal-summary-bar">
+          <span className="glass-chip modal-stat-chip">{`总题数 ${total}`}</span>
+          <span className="glass-chip modal-stat-chip">{`已通关 ${solved}`}</span>
+          <span className="glass-chip modal-stat-chip">{`通关率 ${solveRate}%`}</span>
+        </div>
+        <div className="modal-toolbar-actions">
+          <Button size="sm" disabled={view.puzzleBankBusy} onClick={actions.importPuzzles}>导入题包</Button>
+          <Button size="sm" disabled={view.puzzleBankBusy} onClick={actions.exportPuzzles}>导出题包</Button>
+        </div>
+      </div>
+      <div className="modal-sub-stats">
+        {puzzleGameChips.map(({ key, label }) => {
+          const stat = byGame[key] || { total: 0, solved: 0 };
+          return <span className="glass-chip modal-stat-chip" key={key}>{`${label} ${stat.solved || 0}/${stat.total || 0}`}</span>;
+        })}
+        {customCount > 0 && <span className="glass-chip modal-stat-chip">{`自定义 ${customCount}`}</span>}
+      </div>
+      {view.puzzleBankFeedback && <p className="recent-records-message modal-feedback" role="status">{view.puzzleBankFeedback}</p>}
+      <div className="record-library-filters">
+        <SetupChoice id="puzzle-game-filter" label="棋种" items={recordGameOptions}
+          value={filters.game} onValueChange={value => actions.changePuzzleFilter("game", value)} />
+        <SetupChoice id="puzzle-difficulty-filter" label="难度" items={puzzleDifficultyOptions}
+          value={filters.difficulty} onValueChange={value => actions.changePuzzleFilter("difficulty", value)} />
+        <SetupChoice id="puzzle-status-filter" label="进度" items={puzzleStatusOptions}
+          value={filters.status} onValueChange={value => actions.changePuzzleFilter("status", value)} />
+      </div>
+      {view.puzzleBankBusy && <p className="recent-records-message" role="status">正在读取残局题库…</p>}
+      {view.puzzleBankError && <p className="recent-records-message recent-records-error" role="alert">{view.puzzleBankError}</p>}
+      {!view.puzzleBankBusy && puzzles.length === 0 && !view.puzzleBankError && <p className="recent-records-empty">暂无残局题目。</p>}
+      {!view.puzzleBankBusy && puzzles.length > 0 && filtered.length === 0 && <p className="recent-records-empty">没有符合筛选条件的残局。</p>}
+      <ul className="record-library-list">{filtered.map(item => {
+        const title = `${item.title} · ${item.game === "go" ? "围棋" : "五子棋"} ${item.size}路`;
+        const diffLabel = puzzleDifficulties[item.difficulty] || item.difficulty;
+        const statusLabel = puzzleStatuses[item.status] || item.status;
+        const meta = `${item.category} · ${diffLabel} · ${statusLabel}`;
+        const isCustom = item.builtin === false;
+        return <li className="recent-record-row record-library-row" key={item.id} data-puzzle-id={item.id}><div className="recent-record-details"><div className="modal-card-title-row"><strong>{title}</strong>{isCustom && <span className="glass-chip modal-inline-tag">自定义</span>}</div><span>{meta}</span></div><div className="record-library-row-actions">
+          <Button variant="filled" size="sm" disabled={view.puzzleBankBusy} onClick={() => actions.startPuzzle(item.id)}>{item.status === "solved" ? "再练一次" : "开始练习"}</Button>
+          {isCustom && <Button size="sm" disabled={view.puzzleBankBusy} onClick={() => actions.deleteCustomPuzzle(item.id)}>删除</Button>}
+        </div></li>;
+      })}</ul>
+    </div>
+  </RevealModal>;
+}
+
+function MistakeBook({ view, actions }) {
+  const mistakes = view.mistakes || [];
+  const filters = view.mistakeFilters || { game: "all", status: "all" };
+  const summary = view.mistakeSummary || { total: 0, unmastered: 0, reviewing: 0, mastered: 0, autoCollect: true, puzzleCount: 0, masteryRate: 0 };
+  const autoCollect = summary.autoCollect;
+  const total = summary.total || 0;
+  const mastered = summary.mastered || 0;
+  const pendingReview = (summary.unmastered || 0) + (summary.reviewing || 0);
+  const masteryRate = summary.masteryRate ?? (total > 0 ? Math.round((mastered * 100) / total) : 0);
+  const puzzleCount = summary.puzzleCount || 0;
+  const filtered = mistakes.filter(item =>
+    (filters.game === "all" || item.game === filters.game) &&
+    (filters.status === "all" || item.status === filters.status)
+  );
+  return <RevealModal id="glass-mistake-book-dialog" open={view.mistakeBookOpen} trigger={view.mistakeBookTrigger}
+    onOpenChange={actions.closeMistakeBook} title={<span className="glass-setup-heading">错题本</span>}
+    closeButton size="lg" className="qixi-record-library" footer={<>
+      <Button variant={autoCollect ? "filled" : "default"} disabled={view.mistakeBookBusy} aria-pressed={autoCollect} onClick={() => actions.setAutoCollectMistakes(!autoCollect)}>{autoCollect ? "自动收录：开" : "自动收录：关"}</Button>
+      <Button disabled={view.mistakeBookBusy} onClick={actions.refreshMistakes}>刷新</Button>
+    </>}>
+    <div className="record-library-content">
+      <div className="modal-summary-bar">
+        <span className="glass-chip modal-stat-chip">{`总错题 ${total}`}</span>
+        <span className="glass-chip modal-stat-chip">{`待复习 ${pendingReview}`}</span>
+        <span className="glass-chip modal-stat-chip">{`已掌握 ${mastered}`}</span>
+        <span className="glass-chip modal-stat-chip">{`掌握率 ${masteryRate}%`}</span>
+        {puzzleCount > 0 && <span className="glass-chip modal-stat-chip">{`残局错题 ${puzzleCount}`}</span>}
+      </div>
+      <div className="record-library-filters">
+        <SetupChoice id="mistake-game-filter" label="棋种" items={recordGameOptions}
+          value={filters.game} onValueChange={value => actions.changeMistakeFilter("game", value)} />
+        <SetupChoice id="mistake-status-filter" label="状态" items={[
+          { value: "all", label: "全部状态" },
+          { value: "unmastered", label: "未掌握" },
+          { value: "reviewing", label: "复习中" },
+          { value: "mastered", label: "已掌握" },
+        ]} value={filters.status} onValueChange={value => actions.changeMistakeFilter("status", value)} />
+      </div>
+      {view.mistakeBookBusy && <p className="recent-records-message" role="status">正在读取错题本…</p>}
+      {view.mistakeBookError && <p className="recent-records-message recent-records-error" role="alert">{view.mistakeBookError}</p>}
+      {!view.mistakeBookBusy && mistakes.length === 0 && !view.mistakeBookError && <p className="recent-records-empty">暂无错题。</p>}
+      {!view.mistakeBookBusy && mistakes.length > 0 && filtered.length === 0 && <p className="recent-records-empty">没有符合筛选条件的错题。</p>}
+      <ul className="record-library-list">{filtered.map(item => {
+        const isPuzzle = item.kind === "puzzle";
+        const gameLabel = `${item.game === "go" ? "围棋" : "五子棋"} ${item.size}路`;
+        const title = isPuzzle
+          ? (item.sourceTitle ? `${item.sourceTitle} · ${gameLabel}` : `残局练习 · ${gameLabel}`)
+          : ((item.sourceTitle || ((item.game === "go" ? "围棋" : "五子棋") + " · " + item.size + "路")) + ` · 第 ${item.ply + 1} 手`);
+        const sourceText = isPuzzle
+          ? (item.source === "auto" ? "残局 · 自动" : "残局 · 手动")
+          : (item.source === "auto" ? "自动收录" : "手动收录");
+        const statusText = item.status === "unmastered" ? "未掌握" : item.status === "reviewing" ? `复习中 (${item.streak}/2)` : "已掌握";
+        const meta = sourceText + " · " + statusText + (item.updatedAt ? " · " + new Date(item.updatedAt).toLocaleString("zh-CN") : "");
+        return <li className="recent-record-row record-library-row" key={item.id} data-mistake-id={item.id}><div className="recent-record-details"><strong>{title}</strong><span>{meta}</span></div><div className="record-library-row-actions">
+          <Button variant="filled" size="sm" disabled={view.mistakeBookBusy} onClick={() => actions.startMistake(item.id)}>开始重做</Button>
+          {item.status !== "unmastered" && <Button size="sm" disabled={view.mistakeBookBusy} onClick={() => actions.resetMistake(item.id)}>重置</Button>}
+          <Button size="sm" disabled={view.mistakeBookBusy} onClick={() => actions.deleteMistake(item.id)}>删除</Button>
+        </div></li>;
+      })}</ul>
+    </div>
+  </RevealModal>;
 }
 
 function BranchDeletePrompt({ view, actions }) {
@@ -712,6 +1024,20 @@ function RecentRecord({ record, busy, onOpen, onManage }) {
 function DeskControls({ view, actions }) {
   const reviewing = view.route === "review";
   const [manage, setManage] = useState(null);
+  const [muted, setMuted] = useState(window.QixiSound ? window.QixiSound.isMuted() : false);
+
+  useEffect(() => {
+    const handleMuteChange = e => setMuted(e.detail.muted);
+    window.addEventListener("qixisoundmutechange", handleMuteChange);
+    return () => window.removeEventListener("qixisoundmutechange", handleMuteChange);
+  }, []);
+
+  const toggleSound = () => {
+    if (window.QixiSound) {
+      const nextMuted = window.QixiSound.toggleMuted();
+      setMuted(nextMuted);
+    }
+  };
   const managedRef = useRef({ id: "", source: "library" });
   const openManage = (kind, record, source) => {
     managedRef.current = { id: record.id, source };
@@ -728,11 +1054,30 @@ function DeskControls({ view, actions }) {
   };
   return (
     <>
+      {portal("glass-sound-toggle",
+        <Button size="sm" className="qixi-compact-action" aria-pressed={muted} onClick={toggleSound}>
+          {muted ? "音效: 已静音" : "音效: 开启"}
+        </Button>
+      )}
+      {portal("glass-theme-toggle",
+        <SetupChoice
+          id="glass-board-style"
+          label="棋盘样式"
+          items={(view.boardStyles || []).map(item => ({ value: item.key, label: item.label }))}
+          value={view.boardStyle || "kaya"}
+          onValueChange={actions.setBoardStyle}
+        />
+      )}
       {portal("glass-nav",
         <nav className="qixi-main-nav" aria-label="主导航">
           {navItems.map(({ value, label }) => <button key={value} type="button"
-            aria-current={(view.route === "review" ? "play" : view.route) === value ? "page" : undefined}
+            aria-current={(view.route === "review" ? "play" : view.route === "contribute" ? "training" : view.route) === value ? "page" : undefined}
             onClick={event => actions[value](event.currentTarget)}>{label}</button>)}
+          <span className="nav-divider" aria-hidden="true" />
+          <button type="button" className="nav-tool" onClick={event => actions.openPuzzleBank(event.currentTarget)}>残局练习</button>
+          <button type="button" className="nav-tool" onClick={event => actions.openMistakeBook(event.currentTarget)}>
+            错题本{view.mistakeSummary?.unmastered > 0 && <span className="nav-count">{view.mistakeSummary.unmastered}</span>}
+          </button>
         </nav>
       )}
       {portal("glass-main-actions",
@@ -768,11 +1113,17 @@ function DeskControls({ view, actions }) {
             ? actions.review(portalButton("glass-side-tabs", 1))
             : actions.play(portalButton("glass-side-tabs", 0))} />
       )}
+      {portal("glass-first", view.practice ? null :
+        <Button size="sm" className="qixi-compact-action" disabled={!view.canPrevious} onClick={actions.first}>开局</Button>
+      )}
       {portal("glass-previous", view.practice ? null :
-        <Button size="md" disabled={!view.canPrevious} onClick={actions.previous}>上一手</Button>
+        <Button size="sm" className="qixi-compact-action" disabled={!view.canPrevious} onClick={actions.previous}>上一手</Button>
       )}
       {portal("glass-next", view.practice ? null :
-        <Button size="md" disabled={!view.canNext} onClick={actions.next}>下一手</Button>
+        <Button size="sm" className="qixi-compact-action" disabled={!view.canNext} onClick={actions.next}>下一手</Button>
+      )}
+      {portal("glass-last", view.practice ? null :
+        <Button size="sm" className="qixi-compact-action" disabled={!view.canNext} onClick={actions.last}>末手</Button>
       )}
       {portal("glass-hint",
         <Button size="md" disabled={view.hintDisabled} onClick={actions.hint}>{view.hintLabel}</Button>
@@ -780,6 +1131,9 @@ function DeskControls({ view, actions }) {
       {portal("glass-analyze",
         <Button id="analyze" size="sm" className="qixi-compact-action" disabled={!view.canAnalyze}
           onClick={actions.analyze}>分析关键手</Button>
+      )}
+      {portal("glass-collect-current",
+        <Button size="sm" className="qixi-compact-action" disabled={!view.canCollectCurrent} onClick={actions.addCurrentMistake}>收录当前手</Button>
       )}
       {portal("glass-review-actions", view.reviewActionsHidden ? null :
         <div className="qixi-review-actions" role="toolbar" aria-label="复盘操作" onKeyDown={moveReviewActionFocus}>
@@ -797,8 +1151,10 @@ function DeskControls({ view, actions }) {
         </div>
       )))}
       {portal("board-tools", !view.practice && <>
+        {view.undoLimit > 0 && <Button id="undo-move" size="md" className="qixi-rounded-action" disabled={!view.canUndo} onClick={actions.undo}>悔棋（剩 {view.undoRemaining} 次）</Button>}
         {view.hasMoves && <Button id="toggle-move-numbers" size="md" className="qixi-rounded-action" aria-pressed={view.showMoveNumbers} onClick={actions.toggleMoveNumbers}>{view.showMoveNumbers ? "隐藏手数" : "显示手数"}</Button>}
         {view.hasCandidates && <Button id="toggle-heatmap" size="md" className="qixi-rounded-action" aria-pressed={view.showHeatmap} onClick={actions.toggleHeatmap}>{view.showHeatmap ? "隐藏热力图" : "AI 热力图"}</Button>}
+        {view.canExportSgf && <Button id="export-sgf" size="md" className="qixi-rounded-action" onClick={actions.exportSgf}>导出 SGF</Button>}
         {view.canPass && <Button id="pass" size="md" className="qixi-rounded-action" onClick={actions.pass}>停着</Button>}
         {view.canResume && <Button id="resume" size="md" className="qixi-rounded-action" onClick={actions.resume}>恢复对弈</Button>}
         {view.canScore && <Button id="score" size="md" className="qixi-rounded-action" onClick={actions.score}>确认数子</Button>}
@@ -819,9 +1175,30 @@ function DeskControls({ view, actions }) {
       <ModelDebug view={view} actions={actions} />
       {portal("glass-contribution-page", <CloudTrainingPage view={view} actions={actions} />)}
       <RecordLibrary key={view.recordLibraryInstance} view={view} actions={actions} onManage={openManage} />
+      <PuzzleBank key={view.puzzleBankInstance} view={view} actions={actions} />
+      <MistakeBook key={view.mistakeBookInstance} view={view} actions={actions} />
       <RecordManageDialog manage={manage} onClose={() => setManage(null)} onRestoreFocus={restoreManageFocus} actions={actions} />
       <BranchDeletePrompt view={view} actions={actions} />
-      {portal("glass-practice-actions", view.practice && <div className="practice-button-grid">
+      {portal("glass-practice-actions", view.practice && (view.practice.kind === "puzzle" ? (() => {
+        const p = view.practice;
+        const isSolutionStep = Boolean(p.puzzleSolutionMode && p.canStep);
+        const isSolvedNextPrimary = Boolean(!isSolutionStep && p.puzzleStatus === "solved" && p.puzzleNextId);
+        const isFailedReply = Boolean(!isSolutionStep && !isSolvedNextPrimary && p.puzzleStatus === "failed" && p.canStep);
+        const inMistakes = Boolean(p.puzzleInMistakes || p.canCollectPuzzle === false);
+        return <div className="practice-button-grid">
+          {isSolutionStep && <Button variant="filled" onClick={actions.practiceStep}>下一步</Button>}
+          {isSolvedNextPrimary && <Button variant="filled" onClick={actions.puzzleNext}>下一题</Button>}
+          {isFailedReply && <Button variant="filled" onClick={actions.practiceStep}>看对手应手</Button>}
+          {p.puzzleStatus !== "solved" && !p.puzzleSolutionMode && (
+            <Button disabled={p.puzzleHintShown} onClick={actions.puzzleHint}>{p.puzzleHintShown ? "已显示提示" : "提示"}</Button>
+          )}
+          {!p.puzzleSolutionMode && <Button onClick={actions.puzzleSolution}>看正解</Button>}
+          <Button onClick={actions.practiceReset}>再试一次</Button>
+          <Button disabled={inMistakes} onClick={actions.addPuzzleMistake}>{inMistakes ? "已在错题本" : "加入错题本"}</Button>
+          {p.puzzleNextId && !isSolvedNextPrimary && <Button onClick={actions.puzzleNext}>下一题</Button>}
+          <Button onClick={actions.practiceExit}>退出练习</Button>
+        </div>;
+      })() : <div className="practice-button-grid">
         <Button variant="filled" disabled={!view.practice.canStep} onClick={actions.practiceStep}>
           {view.practice.line === "reference" ? "下一步" : "看对手应手"}
         </Button>
@@ -830,9 +1207,9 @@ function DeskControls({ view, actions }) {
         <Button disabled={!view.practice.canCompare || view.practice.line === "reference"} onClick={() => actions.practiceLine("reference")}>参考变化</Button>
         {view.canPass && <Button onClick={actions.pass}>停着</Button>}
         <Button onClick={actions.practiceReset}>再试一次</Button>
-        <Button disabled={!view.practice.canSave} onClick={actions.practiceSave}>保存为分支</Button>
+        {view.practice.kind !== "mistake" && <Button disabled={!view.practice.canSave} onClick={actions.practiceSave}>保存为分支</Button>}
         <Button onClick={actions.practiceExit}>退出练习</Button>
-      </div>)}
+      </div>))}
       <Notice notice={view.notice} actions={actions} />
     </>
   );

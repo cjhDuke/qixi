@@ -67,21 +67,31 @@ class RemoteWorkerTests(unittest.TestCase):
         script = ("import sys; from pathlib import Path; sys.path.insert(0, 'tools'); "
                   "import remote_worker, torch; torch.set_num_threads(1); "
                   "remote_worker.APP = Path(sys.argv[1]); remote_worker.training()")
-        with tempfile.TemporaryDirectory() as folder, subprocess.Popen(
-                [sys.executable, "-B", "-u", "-c", script, folder],
-                cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+        with (tempfile.TemporaryDirectory() as folder,
+              tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr,
+              subprocess.Popen([sys.executable, "-B", "-u", "-c", script, folder],
+                               cwd=ROOT, stdin=subprocess.PIPE, stdout=stdout, stderr=stderr) as process):
             try:
                 process.stdin.write(b'{"rounds":1}\n')
                 process.stdin.flush()
-                # stdin must stay open while the worker trains; EOF is cancellation.
+                # EOF is cancellation: keep stdin open. Capture progress in files so the
+                # worker can finish even when telemetry exceeds the Windows pipe buffer.
                 process.wait(timeout=45)
-                output = process.stdout.read()
+                stdout.seek(0)
+                output = stdout.read()
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
                 self.fail("training worker timed out")
-            self.assertEqual(process.returncode, 0, process.stderr.read().decode("utf-8", "replace"))
-            final = clean_training_snapshot(output.splitlines()[-1], 1)
+            stderr.seek(0)
+            self.assertEqual(process.returncode, 0, stderr.read().decode("utf-8", "replace"))
+            snapshots = [clean_training_snapshot(line, 1) for line in output.splitlines()]
+            self.assertEqual(snapshots[0]["phase"], "running")
+            final = snapshots[-1]
+            learning = final["learning"]
+            self.assertEqual(learning["stage"], "complete")
+            self.assertEqual(sum(learning["targets"]), final["samples"])
+            self.assertEqual(learning["example"]["move"], final["last"])
             self.assertEqual((final["phase"], final["games"], len(final["metrics"])), ("finished", 4, 1))
             self.assertTrue(final["samples"] > 0)
             checkpoint = final["checkpoint"].rsplit("/", 1)[-1]
@@ -108,6 +118,38 @@ class RemoteWorkerTests(unittest.TestCase):
                 value = eval_gomoku_winrate(net, pos)
                 self.assertGreaterEqual(value, 0)
                 self.assertLessEqual(value, 1)
+            finally:
+                process = net.process
+                net.close()
+                if process is not None:
+                    process.stderr.close()
+
+    def test_remote_search_honours_renju_forbidden(self):
+        path = APP / "models" / "gomoku-checkpoints" / "round-00050.pt"
+        if not path.is_file():
+            self.skipTest("requires bundled checkpoint")
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        worker = ROOT / "tools" / "remote_worker.py"
+
+        def local(mode, **kwargs):
+            return subprocess.Popen([sys.executable, "-B", "-u", str(worker), mode],
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+        # 落 (7,7) 同时构成横向活三与纵向活三 -> 三三禁手
+        board = [0] * 225
+        for x, y in ((5, 7), (6, 7), (7, 5), (7, 6)):
+            board[y * 15 + x] = 1
+        pos = Position("gomoku", tuple(board), 1, forbidden="black")
+        forbidden_point = 7 * 15 + 7
+        with self.assertRaises(ValueError):
+            pos.play(forbidden_point)
+
+        with patch.object(RemoteCompute, "popen", side_effect=local):
+            net = RemoteGomoku(RemoteCompute("localhost-test"), digest, path.name)
+            try:
+                root = searches(net, [pos], 16)[0]
+                self.assertNotIn(forbidden_point, root.children)
+                self.assertTrue(set(root.children) <= set(pos.legal_moves))
             finally:
                 process = net.process
                 net.close()

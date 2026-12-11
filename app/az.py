@@ -131,12 +131,14 @@ def _search_same_size(net, positions, visits, rng=None, *, max_time=0, explorati
             planes = torch.from_numpy(inputs.reshape(-1, 3, size, size)).to(device)
             logits, values = predict_15(net, planes) if size == 15 else net(planes)
             for (state, node, path), scores, value in zip(pending, logits.cpu().numpy(), values.cpu().tolist()):
-                valid = state.empty
+                valid = state.legal_moves
                 if size == 15:
                     if len(valid) == cells:
                         valid = [cells // 2]
                     elif len(valid) <= cells - 7:
-                        valid = wins(state, state.turn) or wins(state, -state.turn) or valid
+                        w_self = wins(state, state.turn)
+                        w_opp = [p for p in wins(state, -state.turn) if p in state.legal_moves]
+                        valid = w_self or w_opp or valid
                 scores = scores[valid]
                 probs = np.exp(scores - scores.max())
                 probs /= probs.sum()
