@@ -48,9 +48,9 @@ Edge 首页和 Tk 共用 `Desk.refresh_recent_records` / `open_recent_record`。
 验证权重升级和旧棋谱时，可用离线版 Python 运行 `runtime\python.exe -B -m unittest discover -s tests -v`。迁移时用相同的 9×9 搜索、每手 64 次访问，对照第 200 轮与旧第 100 轮。Python `random.Random(1605)` 抽取 40 个四手开局，各换先一次，第 200 轮执黑和执白各得 40 胜。
 
 模型控制集中在 `Desk.selected_model`、`Desk.set_model_debug_settings` 和任务票号。分析、对弈和启动共用权重；关停会取消 AI 任务，KataGo 可重新启动，五子棋搜索在下一搜索批次响应取消。当前棋局不会重置。
-远程贡献的逐手局面由 `app/contribution_boards.py` 从 KataGo 官方 JSON 更新棋盘（含初始摆子、提子和停着），再通过 `cloudTraining.boards` 交给 Edge 的独立贡献页绘制。
+远程贡献的逐手局面由 `app/contribution_boards.py` 从 KataGo 官方 JSON 更新棋盘（含初始摆子、提子和停着），再通过 `cloudTraining.boards` 交给训练室的围棋贡献阶段绘制。
 
-Edge 自对弈训练由 `app/training.py` 执行，`app/ui/training.js` 只在训练页可见时轮询可视化数据；切到其他页面不暂停训练。生成的权重独立存放，且不自动激活。三个工作负载可以分别配置 SSH 远程算力；参见[远程算力](../remote-compute.md)。
+Edge 自对弈训练由 `app/training.py` 执行，`app/ui/training.js` 只在训练页可见时轮询可视化数据；切到其他页面不暂停训练。生成的权重独立存放，且不自动激活。两条强化学习观测路径与验收步骤见[强化学习可视化](../rl-visualization.md)。三个工作负载可以分别配置 SSH 远程算力；参见[远程算力](../remote-compute.md)。
 
 个人错题本由 `app/mistakes.py`（`MistakeBook`）管理，原子写入到 `app/training/mistakes.json` 与 `app/training/settings.json`。支持复盘分析完成后自动收录玩家明显恶手（带可持久化开关，删除自动错题后记入忽略键防重复弹回）、复盘关键手/当前手手动收录，以及残局错题联动（`kind="puzzle"`、`puzzleId`、`add_puzzle_mistake`、`has_puzzle_mistake`、`get_puzzle_mistake_id`，删除后以 `puzzle:<id>` 记入 `dismissedAutoKeys` 防自动重收，手动收录可解除忽略）；`summary()` 额外提供 `puzzleCount` 与 `masteryRate`。错题重做复用 `Desk` 的 `practice` 模式（`kind="mistake"`）和内存临时棋谱，残局错题则经 `Desk.start_mistake` 直接跳转对应残局练习并在无失误通关时推进掌握度（`unmastered` → `reviewing` → `mastered`，连对 2 次掌握），绝不向 `app/games/` 写入临时文件，退出时恢复原棋谱上下文。回归测试见 `tests/test_mistakes.py` 和 `tests/test_web_mistakes.py`。
 

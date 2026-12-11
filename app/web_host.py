@@ -14,8 +14,10 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 from training import Training
+from compute_metrics import ComputeMetrics
+from training_evaluation import TrainingEvaluation
 from web_desk import WebDesk
 
 APP_ROOT = Path(__file__).resolve().parent
@@ -23,7 +25,8 @@ UI_ROOT = APP_ROOT / "ui"
 REPORT_ROOT = APP_ROOT / "runs" / "local-4060"
 CHECKPOINT_REPORT_ROOT = APP_ROOT / "runs" / "gomoku-v2-50-125-200"
 STATIC_FILES = {"index.html", "layout.css", "glass.css", "desk.js", "board.js",
-                "sound.js", "glisse-controls.js", "component-template.html", "training.js"}
+                "sound.js", "glisse-controls.js", "component-template.html", "training.js",
+                "training-room.js", "training-eval.js"}
 REPORT_FILES = {"metrics.csv", "evaluation-1.html", "evaluation-1.json", "gpu-samples.csv"}
 CHECKPOINT_REPORT_FILES = {"head-to-head-50-125-200.json", "head-to-head-15x15-50-125-200.json"}
 MAX_BODY = 64 * 1024
@@ -124,6 +127,9 @@ def launch(root) -> bool:
     shutdown_lock = threading.Lock()
     closing = threading.Event()
     training = Training()
+    evaluation = TrainingEvaluation(training)
+    host_metrics = ComputeMetrics()
+    training_job_lock = threading.Lock()
     from ssh_password import ConnectionTracker, PreparedSessions
     from remote_install import InstallJobs
     remote_sessions = PreparedSessions()
@@ -180,10 +186,24 @@ def launch(root) -> bool:
                 html = html.replace("<!-- QIXI_SESSION -->", meta)
                 csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
                 return self.send(200, html.encode("utf-8"), "text/html; charset=utf-8", (("Content-Security-Policy", csp),))
-            if path == "/api/training":
+            if path in ("/api/training", "/api/training-reports", "/api/training-evaluation", "/api/host-metrics"):
                 if not self.valid_origin(False) or not secrets.compare_digest(self.headers.get("X-Qixi-Session", ""), token):
                     return self.send(403, b'{"error":"unauthorized"}')
-                return self.send(200, _safe_json(training.snapshot()))
+                if path == "/api/host-metrics":
+                    snapshot = host_metrics.snapshot()
+                elif path == "/api/training":
+                    snapshot = training.snapshot()
+                elif path == "/api/training-reports":
+                    snapshot = {"runs": training.reports()}
+                else:
+                    try:
+                        params = parse_qs(urlsplit(self.path).query, strict_parsing=True, max_num_fields=1)
+                        if set(params) != {"runId"} or not re.fullmatch(r"[a-f0-9]{12}", params["runId"][0]):
+                            raise ValueError("需要有效的训练任务编号。")
+                        snapshot = evaluation.snapshot(params["runId"][0])
+                    except ValueError as error:
+                        return self.send(400, _safe_json({"error": str(error)}))
+                return self.send(200, _safe_json(snapshot))
             if path == "/api/state":
                 if not self.valid_origin(False) or not secrets.compare_digest(self.headers.get("X-Qixi-Session", ""), token):
                     return self.send(403, b'{"error":"unauthorized"}')
@@ -349,11 +369,28 @@ def launch(root) -> bool:
             if path == "/api/training":
                 try:
                     if body.get("action") == "start" and set(body) == {"action", "rounds"}:
-                        snapshot = training.start(body["rounds"])
+                        with training_job_lock:
+                            if evaluation.snapshot().get("status") in ("running", "stopping"):
+                                raise ValueError("请等模型评估结束，或停止评估后再训练。")
+                            snapshot = training.start(body["rounds"])
                     elif body == {"action": "stop"}:
                         snapshot = training.stop()
                     else:
                         raise ValueError("训练操作无效。")
+                except ValueError as error:
+                    return self.send(400, _safe_json({"error": str(error)}))
+                return self.send(200, _safe_json(snapshot))
+            if path == "/api/training-evaluation":
+                try:
+                    if set(body) != {"action", "runId"} or type(body["runId"]) is not str:
+                        raise ValueError("需要指定训练任务。")
+                    if body["action"] == "start":
+                        with training_job_lock:
+                            snapshot = evaluation.start(body["runId"])
+                    elif body["action"] == "stop":
+                        snapshot = evaluation.stop(body["runId"])
+                    else:
+                        raise ValueError("评估操作无效。")
                 except ValueError as error:
                     return self.send(400, _safe_json({"error": str(error)}))
                 return self.send(200, _safe_json(snapshot))
@@ -415,14 +452,18 @@ def launch(root) -> bool:
             if closing.is_set():
                 return
             closing.set()
+            evaluation.close()
+            host_metrics.close()
             training.close()
             install_jobs.close()
             connection_tracker.close()
             remote_sessions.clear()
         if server is not None:
             def stop_server():
-                server.shutdown()
-                server.server_close()
+                try:
+                    server.shutdown()
+                finally:
+                    server.server_close()
             threading.Thread(target=stop_server, daemon=True).start()
         if process is not None and process.poll() is None:
             try:
