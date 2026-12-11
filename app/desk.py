@@ -20,7 +20,7 @@ from engines import CHECKPOINTS, LEGACY_OPPONENTS, Engines, LEVELS, go_point
 from evaluation import qualifies
 from game_library import RecordLibrary, normalize_record_title, read_record, summarize_record
 from recycle_bin import recycle_file
-from rules import GTP_COLUMNS, PASS, RESUME, Position, area_score, group, label, replay, rules_for
+from rules import GTP_COLUMNS, PASS, RESUME, Position, area_score, forbidden_mode, group, label, normalize_forbidden, replay, rules_for
 from setup_katago import ASSETS, NETWORK, ROOT, VERSION
 
 if __name__ == "__main__":
@@ -72,6 +72,8 @@ class Desk:
         self.game_var = tk.StringVar(value=game)
         self.opponent = tk.StringVar(value="KataGo")
         self.side = tk.StringVar(value="执黑")
+        self.forbidden_var = tk.StringVar(value="off")
+        self.undo_limit_var = tk.IntVar(value=3)
         self.status = tk.StringVar()
         self.title = tk.StringVar()
         self.notes = tk.StringVar()
@@ -210,17 +212,19 @@ class Desk:
             combo.bind("<<ComboboxSelected>>", lambda _: self.new_game())
             if var is self.opponent:
                 self.opp_box = combo
-        ttk.Button(self.setup_tab, text="导入三档权重", command=self.import_models).grid(row=4, column=0, columnspan=2, sticky="ew", pady=2)
+        self.forbidden_chk = ttk.Checkbutton(self.setup_tab, text="启用禁手规则（仅五子棋）", variable=self.forbidden_var, onvalue="black", offvalue="off", command=self.new_game)
+        self.forbidden_chk.grid(row=4, column=0, columnspan=2, sticky="w", pady=(0, 6))
+        ttk.Button(self.setup_tab, text="导入三档权重", command=self.import_models).grid(row=5, column=0, columnspan=2, sticky="ew", pady=2)
         self.pass_btn = ttk.Button(self.setup_tab, text="停着", command=lambda: self.place(PASS))
-        self.pass_btn.grid(row=5, column=0, columnspan=2, sticky="ew", pady=2)
+        self.pass_btn.grid(row=6, column=0, columnspan=2, sticky="ew", pady=2)
         self.score_btn = ttk.Button(self.setup_tab, text="确认数子", command=self.confirm_score)
         self.resume_btn = ttk.Button(self.setup_tab, text="恢复对弈", command=self.resume_go)
         for col, btn in enumerate((self.score_btn, self.resume_btn)):
-            btn.grid(row=6, column=col, sticky="ew", padx=2, pady=2)
-        ttk.Separator(self.setup_tab).grid(row=7, column=0, columnspan=2, sticky="ew", pady=(10, 6))
-        ttk.Label(self.setup_tab, text="最近落子", font=small_font, foreground=muted).grid(row=8, column=0, sticky="w")
+            btn.grid(row=7, column=col, sticky="ew", padx=2, pady=2)
+        ttk.Separator(self.setup_tab).grid(row=8, column=0, columnspan=2, sticky="ew", pady=(10, 6))
+        ttk.Label(self.setup_tab, text="最近落子", font=small_font, foreground=muted).grid(row=9, column=0, sticky="w")
         self.recent = ttk.Label(self.setup_tab, font=body_font, foreground=ink)
-        self.recent.grid(row=9, column=0, columnspan=2, sticky="w", pady=(3, 0))
+        self.recent.grid(row=10, column=0, columnspan=2, sticky="w", pady=(3, 0))
         self.review_btn = ttk.Button(self.review_tab, text="分析关键手", command=self.review, style="Accent.TButton")
         self.review_btn.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 4))
         self.quiz = tk.Listbox(self.review_tab, height=3, exportselection=False, font=small_font, bg="#f5f6f0",
@@ -710,10 +714,13 @@ class Desk:
         self.save()
         game, size = GAMES[self.game_var.get()]
         self.choices(game)
+        forbidden = normalize_forbidden(self.forbidden_var.get()) if hasattr(self, "forbidden_var") and game == "gomoku" else "off"
+        undo_limit = int(self.undo_limit_var.get()) if hasattr(self, "undo_limit_var") else 3
+        rules = rules_for(game, size, forbidden)
         self.record = dict(id=new_record_id(),
-                           game=game, size=size, rules=rules_for(game, size), opponent=self.opponent.get(),
+                           game=game, size=size, rules=rules, opponent=self.opponent.get(),
                            player=1 if self.side.get() == "执黑" else -1, moves=[], branches=[], dead=[],
-                           scored=False, model=None)
+                           scored=False, model=None, undo_limit=undo_limit, undo_used=0)
         self.record_source = None
         self.reset_view()
 
@@ -741,8 +748,12 @@ class Desk:
             self.status.set("这盘棋使用导入权重。可导入原权重，或用内置三档新开一局。")
         self.maybe_ai()
 
+    def select_models_folder(self, *, parent=None):
+        return filedialog.askdirectory(title="选择含 manifest.json 的正式权重目录",
+                                       parent=self.root if parent is None else parent)
+
     def import_models(self):
-        folder = filedialog.askdirectory(title="选择含 manifest.json 的正式权重目录")
+        folder = self.select_models_folder()
         if not folder:
             return
         candidate = Engines(folder)
@@ -783,6 +794,93 @@ class Desk:
         return filedialog.askopenfilename(title="打开棋谱", initialdir=SAVES,
                                           filetypes=[("棋习棋谱", "*.json")],
                                           parent=self.root if parent is None else parent)
+
+    def select_sgf_open_file(self, *, parent=None):
+        return filedialog.askopenfilename(title="导入围棋 SGF 棋谱", initialdir=SAVES,
+                                          filetypes=[("SGF 围棋棋谱", "*.sgf"), ("所有文件", "*.*")],
+                                          parent=self.root if parent is None else parent)
+
+    def select_sgf_save_file(self, *, parent=None):
+        default_name = (self.record.get("title") or self.record.get("id") or "qixi-go") + ".sgf"
+        return filedialog.asksaveasfilename(title="导出围棋 SGF 棋谱", initialdir=SAVES,
+                                            initialfile=default_name, defaultextension=".sgf",
+                                            filetypes=[("SGF 围棋棋谱", "*.sgf")],
+                                            parent=self.root if parent is None else parent)
+
+    def import_sgf_file(self, path):
+        from sgf import parse_sgf
+        text = Path(path).read_text(encoding="utf-8", errors="replace")
+        parsed = parse_sgf(text)
+        replay("go", parsed["moves"], parsed["size"])
+        record = {
+            "id": new_record_id(),
+            "game": "go",
+            "size": parsed["size"],
+            "rules": rules_for("go", parsed["size"]),
+            "player": 1,
+            "opponent": self.opponent_choices("go")[0],
+            "model_version": self.saved_model_version("go", self.opponent_choices("go")[0]),
+            "moves": list(parsed["moves"]),
+            "dead": [],
+            "scored": False,
+            "branches": [],
+        }
+        if parsed.get("title"):
+            record["title"] = parsed["title"]
+        opened = self.load_record(record, path=None, notify=False)
+        if not opened:
+            raise OSError(SWITCH_SAVE_ERROR)
+        self.save()
+        if hasattr(self, "enter_review"):
+            self.enter_review()
+        else:
+            self.mode = "review"
+            self.cursor = len(self.record["moves"])
+            self.show_review()
+            self.update_board()
+        self.refresh_recent_records()
+        return True
+
+    def import_sgf(self, *, parent=None, notify=True):
+        def fail(message):
+            if notify:
+                self.show_error("无法导入 SGF", message)
+            return False, message
+
+        try:
+            name = self.select_sgf_open_file() if parent is None else self.select_sgf_open_file(parent=parent)
+            if not name:
+                return False, ""
+            self.import_sgf_file(name)
+            return True, ""
+        except (OSError, ValueError, KeyError, TypeError, tk.TclError) as exc:
+            return fail(str(exc) or "无法读取所选 SGF 文件。")
+
+    def export_sgf_file(self, path):
+        from sgf import export_sgf
+        if self.record.get("game") != "go":
+            raise ValueError("仅围棋对局支持导出 SGF。")
+        content = export_sgf(self.record)
+        Path(path).write_text(content, encoding="utf-8")
+        return True
+
+    def export_sgf(self, *, parent=None, notify=True):
+        def fail(message):
+            if notify:
+                self.show_error("无法导出 SGF", message)
+            return False, message
+
+        if self.record.get("game") != "go":
+            return fail("仅围棋对局支持导出 SGF。")
+        try:
+            name = self.select_sgf_save_file() if parent is None else self.select_sgf_save_file(parent=parent)
+            if not name:
+                return False, ""
+            self.export_sgf_file(name)
+            self.status.set(f"已导出 SGF：{Path(name).name}")
+            return True, ""
+        except (OSError, ValueError, tk.TclError) as exc:
+            return fail(str(exc) or "导出 SGF 失败。")
 
     def open_game(self, *, parent=None, notify=True):
         def fail(message):
@@ -842,6 +940,8 @@ class Desk:
             status = summarize_record(record)["status"]
             review_only = not self.can_continue_record(status, availability)
         self.record = record
+        if hasattr(self, "forbidden_var"):
+            self.forbidden_var.set(forbidden_mode(record.get("rules", "")) if record["game"] == "gomoku" else "off")
         self.record_source = (path, deepcopy(record)) if path is not None else None
         self.game_var.set(GAME_LABELS[record["game"], record["size"]])
         self.opponent.set(record["opponent"])
@@ -878,11 +978,12 @@ class Desk:
 
     def update_board(self):
         moves = self.history()
-        self.state = replay(self.record["game"], moves, self.record["size"])[-1]
+        forbidden = normalize_forbidden(self.record.get("forbidden", forbidden_mode(self.record.get("rules", ""))))
+        self.state = replay(self.record["game"], moves, self.record["size"], forbidden=forbidden)[-1]
         s = self.state
         self.title.set(f"{self.game_var.get()}  /  {sum(p != RESUME for p in moves)} 手")
         desc = (f"{s.size} 路 · 面积计分 · 白贴 7.5 点" if s.game == "go"
-                else f"{s.size} × {s.size} · 自由规则 · 五连及以上获胜")
+                else f"{s.size} × {s.size} · {'连珠禁手规则' if getattr(s, 'forbidden', False) else '自由规则'} · 五连及以上获胜")
         fmt = {"play": "对局", "review": "回放", "branch": "重下分支", "practice": "关键手练习"}[self.mode]
         self.summary.config(text=fmt + "   ·   " + desc)
         turns = [p for p in moves if p != RESUME]
@@ -1043,6 +1144,47 @@ class Desk:
             return
         self.append_move(point)
 
+    def undo_steps_available(self):
+        if not getattr(self, "record", None) or self.mode != "play" or self.active or self.state.ended:
+            return 0
+        limit = int(self.record.get("undo_limit", 0))
+        used = int(self.record.get("undo_used", 0))
+        if limit <= 0 or used >= limit:
+            return 0
+        moves = self.record["moves"]
+        if not moves:
+            return 0
+        if self.record["opponent"] == HUMAN:
+            return 1
+        # 人机对弈：若当前轮到玩家，撤回 AI 应手 + 玩家上一手（2 手）；若轮到 AI，撤回玩家刚落的一手（1 手）
+        if self.state.turn == self.record["player"]:
+            return 2 if len(moves) >= 2 else 0
+        return 1
+
+    def can_undo(self):
+        return self.undo_steps_available() > 0
+
+    def undo_move(self):
+        steps = self.undo_steps_available()
+        if steps <= 0:
+            limit = int(self.record.get("undo_limit", 0))
+            if limit <= 0:
+                raise ValueError("本局不允许悔棋")
+            if int(self.record.get("undo_used", 0)) >= limit:
+                raise ValueError("本局悔棋次数已用完")
+            raise ValueError("当前局面无法悔棋")
+        self.cancel()
+        del self.record["moves"][-steps:]
+        self.record["undo_used"] = int(self.record.get("undo_used", 0)) + 1
+        self.record["dead"] = []
+        self.cursor = len(self.record["moves"])
+        self.stage, self.card = 0, None
+        self.notes.set("")
+        self.save()
+        self.update_board()
+        remaining = max(0, int(self.record.get("undo_limit", 0)) - int(self.record.get("undo_used", 0)))
+        self.status.set(f"已悔棋，本局剩余 {remaining} 次。")
+
     def append_move(self, point):
         try:
             self.state.play(point)
@@ -1103,7 +1245,8 @@ class Desk:
                 self._policy_cache = (None, [])
                 return
             if full or len(self.review_curve) < total_ply - 1:
-                self.review_curve = gomoku_curve(net, moves, self.record["size"])
+                forbidden = normalize_forbidden(self.record.get("forbidden", forbidden_mode(self.record.get("rules", ""))))
+                self.review_curve = gomoku_curve(net, moves, self.record["size"], forbidden=forbidden)
             else:
                 wr = eval_gomoku_winrate(net, self.state)
                 self.review_curve = [pt for pt in self.review_curve if pt["ply"] != total_ply]
@@ -1204,8 +1347,9 @@ class Desk:
 
     def original(self):
         record = self.record
+        forbidden = normalize_forbidden(record.get("forbidden", forbidden_mode(record.get("rules", ""))))
         opponent = LEGACY_OPPONENTS.get(record["opponent"]) if record["game"] == "gomoku" else None
-        if opponent and not replay(record["game"], record["moves"], record["size"])[-1].ended:
+        if opponent and not replay(record["game"], record["moves"], record["size"], forbidden=forbidden)[-1].ended:
             if opponent not in self.opponent_choices("gomoku"):
                 self.status.set("新版五子棋权重未就绪。")
                 return
@@ -1387,7 +1531,8 @@ class Desk:
 
     def practice_reset(self):
         self.cancel()
-        start = replay(self.record["game"], self.record["moves"][:self.cursor], self.record["size"])[-1]
+        forbidden = normalize_forbidden(self.record.get("forbidden", forbidden_mode(self.record.get("rules", ""))))
+        start = replay(self.record["game"], self.record["moves"][:self.cursor], self.record["size"], forbidden=forbidden)[-1]
         reference, position = [], start
         for point in self.card.pv:
             if point == RESUME or position.ended:
@@ -1539,6 +1684,7 @@ class Desk:
         if self.record["opponent"] == HUMAN:
             player = 0
         opponent = self.record["opponent"]
+        forbidden = normalize_forbidden(self.record.get("forbidden", forbidden_mode(self.record.get("rules", ""))))
         ticket = self.ticket + 1
         def analyze():
             model = self.analysis_override(opponent)
@@ -1547,8 +1693,8 @@ class Desk:
                 import coach as _coach
                 if lessons is _coach.lessons:
                     return _coach.analyze_review(self.engines, game, moves, player,
-                                                 trial=model, cancelled=cancelled, size=size)
-            return lessons(self.engines, game, moves, player, live, model, cancelled, size=size)
+                                                 trial=model, cancelled=cancelled, size=size, forbidden=forbidden)
+            return lessons(self.engines, game, moves, player, live, model, cancelled, size=size, forbidden=forbidden)
         def finish(result):
             if not live and isinstance(result, tuple) and len(result) == 3:
                 cards, curve, candidates_by_ply = result

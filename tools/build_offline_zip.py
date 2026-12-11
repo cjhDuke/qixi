@@ -24,6 +24,7 @@ APP_FILES = (
     "recycle_bin.py",
     "rules.py",
     "setup_katago.py",
+    "sgf.py",
     "web_desk.py",
     "web_host.py",
     "go_analysis.cfg",
@@ -37,6 +38,7 @@ UI_FILES = (
     "desk.js",
     "board.js",
     "glisse-controls.js",
+    "sound.js",
     "component-template.html",
     "THIRD-PARTY-NOTICES.txt",
 )

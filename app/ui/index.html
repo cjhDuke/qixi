@@ -7,6 +7,7 @@
 <!-- QIXI_SESSION -->
 <link rel="stylesheet" href="/ui/layout.css">
 <link rel="stylesheet" href="/ui/glass.css">
+<script src="/ui/sound.js"></script>
 </head>
 <body class="liquid-controls">
 <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" style="position:absolute">
@@ -66,9 +67,11 @@
           <p class="note" id="review-empty" hidden>这盘棋还没有落子。</p>
           <div id="review-content">
             <div class="review-nav" id="review-nav">
+              <div id="glass-first"></div>
               <div id="glass-previous"></div>
               <p class="glass-chip" id="review-step" aria-live="polite"></p>
               <div id="glass-next"></div>
+              <div id="glass-last"></div>
             </div>
             <section class="review-group practice-panel" id="practice-panel" hidden aria-labelledby="practice-title">
               <div class="glass-layer-host" aria-hidden="true"></div>
@@ -99,7 +102,9 @@
           <div class="glass-layer-host" id="glass-summary-surface" aria-hidden="true"></div>
           <span id="summary-game">19 路围棋</span><span class="summary-separator" aria-hidden="true">·</span>
           <span id="summary-opponent">KataGo</span><span class="summary-separator" aria-hidden="true">·</span>
-          <span class="stone" id="side-stone"></span><span id="summary-side">执黑</span>
+          <span class="stone" id="side-stone"></span><span id="summary-side">执黑</span><span class="summary-separator" aria-hidden="true">·</span>
+          <div id="glass-sound-toggle" style="display:inline-block"></div>
+          <div id="glass-theme-toggle" style="flex:1 1 100%;margin-top:6px"></div>
         </footer>
       </aside>
     </div>

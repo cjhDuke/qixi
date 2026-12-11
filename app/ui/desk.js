@@ -32,6 +32,38 @@ let recordLibraryOpen = false;
 let recordLibraryInstance = 0;
 let branchDeleteError = "";
 let branchDeleteTarget = null;
+let lastTrackedGameId = null;
+const BOARD_STYLE_ORDER = [
+  { key: "kaya", label: "本榧金纹" },
+  { key: "rosewood", label: "古韵红木" },
+  { key: "porcelain", label: "青花釉瓷" },
+  { key: "marble", label: "鎏金汉白玉" },
+  { key: "lacquer", label: "大漆描金" },
+];
+let boardStyle = "kaya";
+
+function loadBoardStyle() {
+  document.documentElement.dataset.theme = "light";
+  try {
+    const saved = localStorage.getItem("qixi.boardStyle");
+    if (BOARD_STYLE_ORDER.some(item => item.key === saved)) boardStyle = saved;
+  } catch {}
+}
+
+function setBoardStyle(nextKey) {
+  if (!BOARD_STYLE_ORDER.some(item => item.key === nextKey)) return;
+  boardStyle = nextKey;
+  try {
+    localStorage.setItem("qixi.boardStyle", boardStyle);
+  } catch {}
+  render();
+}
+
+function currentBoardStyleLabel() {
+  return (BOARD_STYLE_ORDER.find(item => item.key === boardStyle) || BOARD_STYLE_ORDER[0]).label;
+}
+
+loadBoardStyle();
 
 function updateText(element, value) {
   const text = String(value ?? "");
@@ -41,6 +73,51 @@ function updateText(element, value) {
 function applyState(next, origin) {
   const text = JSON.stringify(next);
   if (stateText === text && !connectionLost) return;
+  
+  // Track move / capture / game over sounds
+  if (state && next && window.QixiSound) {
+    const prevGameId = state.recordId || `${state.game}:${state.size}:${state.opponent}:${state.side}`;
+    const nextGameId = next.recordId || `${next.game}:${next.size}:${next.opponent}:${next.side}`;
+    const sameGame = prevGameId === nextGameId && lastTrackedGameId === nextGameId;
+
+    if (sameGame) {
+      const prevBoard = Array.isArray(state.board) ? state.board : [];
+      const nextBoard = Array.isArray(next.board) ? next.board : [];
+      const prevMoves = state.moves ?? 0;
+      const nextMoves = next.moves ?? 0;
+
+      if (prevBoard.length === nextBoard.length && nextBoard.length > 0 && nextMoves > prevMoves) {
+        let addedCount = 0;
+        let removedCount = 0;
+        for (let i = 0; i < nextBoard.length; i++) {
+          const p = prevBoard[i];
+          const n = nextBoard[i];
+          if (p && !n) removedCount++;
+          if (!p && n) addedCount++;
+        }
+        if (removedCount > 0 && addedCount > 0) {
+          window.QixiSound.playCapture();
+        } else if (addedCount > 0) {
+          window.QixiSound.playStone();
+        }
+      }
+
+      if (!state.ended && next.ended) {
+        setTimeout(() => {
+          window.QixiSound.playGameOver();
+        }, 160);
+      }
+      if (next.status && next.status !== state.status
+          && /禁手|不能落子|自杀|重复历史/.test(next.status)) {
+        window.QixiSound.playInvalid();
+      }
+    }
+
+    lastTrackedGameId = nextGameId;
+  } else if (next) {
+    lastTrackedGameId = next.recordId || `${next.game}:${next.size}:${next.opponent}:${next.side}`;
+  }
+
   state = next;
   stateText = text;
   connectionLost = false;
@@ -88,6 +165,9 @@ async function runAction(action, args = {}, origin) {
     applyState(await api("/api/action", { action, args }), origin);
     return true;
   } catch (error) {
+    if (action === "place" && window.QixiSound) {
+      window.QixiSound.playInvalid();
+    }
     notice = { title: "操作未完成", text: error.message };
     render();
     return false;
@@ -174,9 +254,11 @@ function showOpenedGame() {
 
 function openSetup(trigger) {
   if (!state || pending) return;
-  const { game: type, side, opponent } = state;
+  const { game: type, side, opponent, forbidden, undoLimit } = state;
   const options = currentOpponents(type);
-  draft = { type, side, opponent: options.includes(opponent) ? opponent : options[0] };
+  const mode = forbidden === "both" ? "both" : (forbidden === "black" || forbidden === true ? "black" : "off");
+  const limit = [0, 3, 5].includes(undoLimit) ? undoLimit : 3;
+  draft = { type, side, opponent: options.includes(opponent) ? opponent : options[0], forbidden: mode, undoLimit: limit };
   setupTrigger = trigger;
   render();
 }
@@ -200,8 +282,8 @@ function changeSetting(patch) {
 
 async function startGame() {
   if (!draft) return;
-  const { type, side, opponent } = draft;
-  if (await runAction("newGame", { game: type, side, opponent })) {
+  const { type, side, opponent, forbidden, undoLimit } = draft;
+  if (await runAction("newGame", { game: type, side, opponent, forbidden, undoLimit: undoLimit ?? 3 })) {
     draft = undefined;
     reportVisible = false;
     render();
@@ -283,6 +365,10 @@ const actions = {
   },
   refreshRecordLibrary: () => runLibraryAction("listRecords"),
   openExternalRecord: () => runLibraryAction("openRecord"),
+  importSgf: () => runLibraryAction("importSgf"),
+  exportSgf: () => runAction("exportSgf"),
+  undo: () => runAction("undo"),
+  setBoardStyle,
   importModels: () => runAction("importModels"),
   openSetup,
   closeSetup() {
@@ -293,7 +379,12 @@ const actions = {
   changeType,
   changeSetting,
   opponents: currentOpponents,
-  rules: type => gameRules[type],
+  rules: type => {
+    if (type.startsWith("gomoku") && draft?.forbidden) {
+      return type === "gomoku15" ? "15 × 15 连珠规则 · 禁手生效" : "9 × 9 连珠规则 · 禁手生效";
+    }
+    return gameRules[type];
+  },
   toggleMoveNumbers() {
     showMoveNumbers = !showMoveNumbers;
     render();
@@ -305,6 +396,14 @@ const actions = {
   jump(ply) {
     if (state?.mode === "practice") return;
     runAction("jump", { ply });
+  },
+  first() {
+    if (state?.mode === "practice" || !state?.total) return;
+    runAction("jump", { ply: 0 });
+  },
+  last() {
+    if (state?.mode === "practice" || !state?.total) return;
+    runAction("jump", { ply: state.total });
   },
   closeNotice() {
     notice = undefined;
@@ -378,7 +477,7 @@ function render(origin) {
     byId("last-move").hidden = !state.lastLabel;
     byId("move-separator").hidden = !state.lastLabel;
     updateText(byId("last-move"), state.lastLabel ? "末手 " + state.lastLabel : "");
-    byId("board-tools").hidden = mode === "practice" || (!state.moves && !state.canPass && !state.canScore && !state.canResume && !state.candidates?.length);
+    byId("board-tools").hidden = mode === "practice" || (!state.moves && !state.canPass && !state.canScore && !state.canResume && !state.candidates?.length && !state.undoLimit && !state.game?.startsWith("go"));
     updateText(byId("review-step"), state.moves + " / " + state.total);
     byId("review-nav").hidden = mode === "practice";
     byId("practice-panel").hidden = !practice;
@@ -390,7 +489,9 @@ function render(origin) {
       updateText(byId("practice-instruction"), state.busy ? "正在分析应手…" : state.notes);
     }
     updateText(byId("coach-message"), state.notes || "落子前可向教练获取提示。");
-    updateText(byId("summary-game"), gameLabels[state.game]);
+    const forbiddenTag = state.forbidden === "both" ? " · 双方禁手"
+      : (state.forbidden === "black" || state.forbidden === true ? " · 黑棋禁手" : "");
+    updateText(byId("summary-game"), gameLabels[state.game] + forbiddenTag);
     updateText(byId("summary-opponent"), state.opponent);
     updateText(byId("summary-side"), state.side);
     byId("side-stone").classList.toggle("light", state.side === "执白");
@@ -399,7 +500,7 @@ function render(origin) {
     renderRecentRecordMessages();
     renderWinrateChart("winrate-chart-play", reviewing ? [] : state.curve, state.moves, false);
     renderWinrateChart("winrate-chart-review", reviewing ? state.curve : [], state.moves, true);
-    boardView.render({ ...state, showMoveNumbers, showHeatmap });
+    boardView.render({ ...state, showMoveNumbers, showHeatmap, boardStyle });
   }
 
   window.renderQixiGlass({
@@ -426,6 +527,13 @@ function render(origin) {
     showHeatmap,
     hasMoves: Boolean(state?.moves),
     hasCandidates: Boolean(state?.candidates?.length),
+    canExportSgf: Boolean(state?.game?.startsWith("go")),
+    canUndo: Boolean(state?.canUndo),
+    undoLimit: state?.undoLimit ?? 0,
+    undoRemaining: state?.undoRemaining ?? 0,
+    boardStyle,
+    boardStyleLabel: currentBoardStyleLabel(),
+    boardStyles: BOARD_STYLE_ORDER,
   }, actions);
   if (origin && reveal) {
     window.qixiAnimateReveal(reveal, origin, { kind: revealingPage ? "page" : "inline" });
@@ -619,6 +727,42 @@ function renderWinrateChart(containerId, curve, currentPly, interactive) {
 document.querySelector(".brand").addEventListener("click", event => {
   event.preventDefault();
   actions.play(event.currentTarget);
+});
+
+window.addEventListener("pointerdown", () => {
+  window.QixiSound?.unlock?.();
+}, { once: true });
+
+window.addEventListener("keydown", event => {
+  window.QixiSound?.unlock?.();
+  const tag = event.target?.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || event.target?.isContentEditable) return;
+  if (draft || recordLibraryOpen || notice || branchDeleteTarget || reportVisible) return;
+  if (document.activeElement === byId("board") && (event.key === "ArrowLeft" || event.key === "ArrowRight")) return;
+  if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && (event.key === "z" || event.key === "Z")) {
+    if (state?.canUndo) {
+      event.preventDefault();
+      actions.undo();
+    }
+    return;
+  }
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.key === "ArrowLeft" && state?.canPrevious) {
+    event.preventDefault();
+    actions.previous();
+  } else if (event.key === "ArrowRight" && state?.canNext) {
+    event.preventDefault();
+    actions.next();
+  } else if (event.key === "Home" && state && state.mode !== "practice" && state.total > 0) {
+    event.preventDefault();
+    actions.jump(0);
+  } else if (event.key === "End" && state && state.mode !== "practice" && state.total > 0) {
+    event.preventDefault();
+    actions.jump(state.total);
+  } else if ((event.key === "m" || event.key === "M") && window.QixiSound) {
+    event.preventDefault();
+    window.QixiSound.toggleMuted();
+  }
 });
 
 if (session) {

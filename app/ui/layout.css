@@ -112,8 +112,8 @@ h1,h2,p { margin:0; }
 .game-summary { display:flex; align-items:center; gap:7px; flex-wrap:wrap; background:var(--soft); color:#514a3e; border-top:1px solid var(--line); border-radius:0 0 11px 11px; padding:11px var(--rail-inset); font-size:14px; }
 .game-summary .stone { width:10px; height:10px; }
 .summary-separator { margin-inline:2px; color:#827261; }
-.review-nav { display:grid; grid-template-columns:minmax(0,1fr) 52px minmax(0,1fr); align-items:center; gap:var(--control-gap); }
-.review-nav .button { padding-inline:5px; }
+.review-nav { display:grid; grid-template-columns:auto auto minmax(44px,1fr) auto auto; align-items:center; gap:6px; }
+.review-nav .button { padding-inline:6px; white-space:nowrap; }
 .review-nav p { text-align:center; color:var(--muted); font:300 14px/1 var(--serif); font-variant-numeric:tabular-nums; white-space:nowrap; }
 .review-group { margin-top:12px; padding-top:12px; border-top:1px solid var(--line); }
 .review-head { display:flex; justify-content:space-between; align-items:center; gap:var(--control-gap); }

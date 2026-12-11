@@ -3,6 +3,7 @@ import threading
 import tkinter as tk
 
 from desk import Desk, GAMES, PASS, RESUME, label, replay
+from rules import forbidden_mode, normalize_forbidden
 from game_library import is_record_id, is_record_revision
 
 
@@ -24,7 +25,7 @@ class WebDesk(Desk):
     def layout(self):
         pass
 
-    def select_record_file(self):
+    def _with_temp_owner(self, callback):
         owner = tk.Toplevel(self.root)
         try:
             owner.overrideredirect(True)
@@ -34,12 +35,24 @@ class WebDesk(Desk):
             owner.deiconify()
             owner.update_idletasks()
             owner.update()
-            return super().select_record_file(parent=owner)
+            return callback(owner)
         finally:
             try:
                 owner.attributes("-topmost", False)
             finally:
                 owner.destroy()
+
+    def select_record_file(self):
+        return self._with_temp_owner(lambda owner: super(WebDesk, self).select_record_file(parent=owner))
+
+    def select_sgf_open_file(self):
+        return self._with_temp_owner(lambda owner: super(WebDesk, self).select_sgf_open_file(parent=owner))
+
+    def select_sgf_save_file(self):
+        return self._with_temp_owner(lambda owner: super(WebDesk, self).select_sgf_save_file(parent=owner))
+
+    def select_models_folder(self):
+        return self._with_temp_owner(lambda owner: super(WebDesk, self).select_models_folder(parent=owner))
 
     def set_opponent_choices(self, options):
         self.opponent_options = list(options)
@@ -81,7 +94,8 @@ class WebDesk(Desk):
 
     def update_board(self):
         moves = self.history()
-        self.state = replay(self.record["game"], moves, self.record["size"])[-1]
+        forbidden = forbidden_mode(self.record.get("rules", ""))
+        self.state = replay(self.record["game"], moves, self.record["size"], forbidden=forbidden)[-1]
         s = self.state
         if s.result is not None:
             self.status.set("和棋" if s.result == 0 else ("黑" if s.result == 1 else "白") + "方连五获胜")
@@ -122,8 +136,12 @@ class WebDesk(Desk):
         if type(action) is not str:
             raise ValueError("action 必须是字符串")
         if action == "newGame":
-            self._args(args, ("game", "side", "opponent"))
+            self._args(args, ("game", "side", "opponent"), ("forbidden", "undoLimit"))
             game, side, opponent = args["game"], args["side"], args["opponent"]
+            forbidden = normalize_forbidden(args.get("forbidden", "off"))
+            undo_limit = args.get("undoLimit", 3)
+            if type(undo_limit) is not int or undo_limit not in (0, 3, 5):
+                raise ValueError("悔棋次数设置无效")
             if (type(game) is not str or game not in _GAME_NAMES
                     or type(side) is not str or side not in ("执黑", "执白")
                     or type(opponent) is not str):
@@ -135,11 +153,25 @@ class WebDesk(Desk):
             self.game_var.set(_GAME_NAMES[game])
             self.side.set(side)
             self.opponent.set(opponent)
+            if hasattr(self, "forbidden_var"):
+                self.forbidden_var.set(forbidden if canonical == "gomoku" else "off")
+            if hasattr(self, "undo_limit_var"):
+                self.undo_limit_var.set(undo_limit)
             self.new_game()
         elif action == "openRecord":
             self._args(args)
             opened, error = self.open_game()
             return {"recordOpened": opened, "recordOpenError": error}
+        elif action == "importSgf":
+            self._args(args)
+            opened, error = self.import_sgf()
+            return {"recordOpened": opened, "recordOpenError": error}
+        elif action == "exportSgf":
+            self._args(args)
+            exported, error = self.export_sgf()
+            if error:
+                raise ValueError(error)
+            return {"sgfExported": exported}
         elif action == "listRecords":
             self._args(args)
             return {"recordLibrary": self.list_records()}
@@ -164,6 +196,9 @@ class WebDesk(Desk):
         elif action == "importModels":
             self._args(args)
             self.import_models()
+        elif action == "undo":
+            self._args(args)
+            self.undo_move()
         elif action == "place":
             self._args(args, ("point",))
             p = args["point"]
@@ -281,8 +316,10 @@ class WebDesk(Desk):
             elif s.game == "go" and not s.ended:
                 candidates = list(getattr(self, "review_candidates", {}).get(cursor, ()))
         return {
+            "recordId": self.record.get("id", ""),
             "game": game, "size": s.size, "board": list(s.board), "mode": self.mode,
             "turn": s.turn, "ended": s.ended, "moves": len(counted), "total": len(original),
+            "forbidden": normalize_forbidden(getattr(s, "forbidden", forbidden_mode(self.record.get("rules", "")))),
             "last": last, "lastLabel": "" if last is None else label(last, s.size),
             "status": self.status.get(), "notes": self.notes.get(), "marks": sorted(marks),
             "dead": list(self.record["dead"] if scoring or self.at_final_score() else []),
@@ -296,6 +333,10 @@ class WebDesk(Desk):
             "hintLabel": ("获取提示", "标出区域", "查看变化", "已显示变化")[step],
             "hintDisabled": hint_disabled, "canAnalyze": bool(self.record["moves"]) and not self.active and practice is None,
             "canPass": self.can_pass(),
+            "canUndo": self.can_undo(),
+            "undoLimit": int(self.record.get("undo_limit", 0)),
+            "undoUsed": int(self.record.get("undo_used", 0)),
+            "undoRemaining": max(0, int(self.record.get("undo_limit", 0)) - int(self.record.get("undo_used", 0))),
             "canScore": scoring and not self.record["scored"], "canResume": scoring,
             "busy": self.active,
             "practice": practice,

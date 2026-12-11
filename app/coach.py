@@ -171,8 +171,8 @@ def go_lesson(engine, states, moves, ply, actual, cache):
     return Lesson(ply, loss, "先判断哪一片区域值得先走，再比较对手的应对。", marks, pv, detail, tuple(cands))
 
 
-def lessons(engines, game, moves, player, live=False, trial=None, cancelled=lambda: False, *, size=None):
-    states = replay(game, moves, size)
+def lessons(engines, game, moves, player, live=False, trial=None, cancelled=lambda: False, *, size=None, forbidden=False):
+    states = replay(game, moves, size, forbidden=forbidden)
     net = None
     if game == "gomoku":
         if trial is not None:
@@ -305,11 +305,11 @@ def eval_gomoku_policy(net, state, top_k=6):
     return out
 
 
-def gomoku_curve(net, moves, size):
+def gomoku_curve(net, moves, size, forbidden=False):
     """用单次批量推理计算五子棋历史着法（1..N 手）的黑方胜率曲线。"""
     if net is None or not moves:
         return []
-    states = replay("gomoku", moves, size)
+    states = replay("gomoku", moves, size, forbidden=forbidden)
     ply_states, ply_nums = [], []
     move_num = 0
     for ply in range(1, len(states)):
@@ -324,8 +324,8 @@ def gomoku_curve(net, moves, size):
     return [{"ply": num, "winrate": round(wr, 3)} for num, wr in zip(ply_nums, winrates)]
 
 
-def analyze_review(engines, game, moves, player, *, trial=None, cancelled=lambda: False, size=None):
-    states = replay(game, moves, size)
+def analyze_review(engines, game, moves, player, *, trial=None, cancelled=lambda: False, size=None, forbidden=False):
+    states = replay(game, moves, size, forbidden=forbidden)
     net = None
     if game == "gomoku":
         if trial is not None:

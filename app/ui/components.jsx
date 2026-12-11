@@ -223,16 +223,26 @@ function Setup({ draft, trigger, actions }) {
             onValueChange={actions.changeType} />
           <SetupChoice id="glass-side" label="执子" items={colors} value={draft.side}
             onValueChange={side => actions.changeSetting({ side })} />
-          <p className="setup-rules">{actions.rules(draft.type)}</p>
+          {draft.type.startsWith("gomoku") && (
+            <SetupChoice id="glass-forbidden" label="禁手规则" wide
+              value={draft.forbidden || "off"}
+              items={[
+                { value: "off", label: "关闭" },
+                { value: "black", label: "仅黑棋禁手（标准连珠）" },
+                { value: "both", label: "双方禁手" },
+              ]}
+              onValueChange={forbidden => actions.changeSetting({ forbidden })} />
+          )}
           <SetupChoice id="glass-opponent" label="陪练对手" wide value={draft.opponent}
             items={actions.opponents(draft.type).map(value => ({ value, label: value }))}
             onValueChange={opponent => actions.changeSetting({ opponent })} />
-          <details className="setup-advanced setup-wide">
-            <summary className="glass-control">权重管理</summary>
-            <div className="reveal-content">
-              <Button size="md" onClick={actions.importModels}>导入三档权重</Button>
-            </div>
-          </details>
+          <SetupChoice id="glass-undo-limit" label="悔棋设置" wide value={String(draft.undoLimit ?? 3)}
+            items={[
+              { value: "0", label: "不允许悔棋" },
+              { value: "3", label: "允许（每局 3 次）" },
+              { value: "5", label: "允许（每局 5 次）" },
+            ]}
+            onValueChange={value => actions.changeSetting({ undoLimit: Number(value) })} />
         </div>
       )}
     </RevealModal>
@@ -340,6 +350,7 @@ function RecordLibrary({ view, actions, onManage }) {
     onOpenChange={actions.closeRecordLibrary} title={<span className="glass-setup-heading">棋谱库</span>}
     closeButton size="lg" className="qixi-record-library" footer={<>
       <Button disabled={view.recordLibraryBusy} onClick={actions.openExternalRecord}>打开外部 JSON…</Button>
+      <Button disabled={view.recordLibraryBusy} onClick={actions.importSgf}>导入 SGF…</Button>
       <Button disabled={view.recordLibraryBusy} onClick={actions.refreshRecordLibrary}>刷新</Button>
     </>}>
     <div className="record-library-content">
@@ -413,6 +424,20 @@ function RecentRecord({ record, busy, onOpen, onManage }) {
 function DeskControls({ view, actions }) {
   const reviewing = view.route === "review";
   const [manage, setManage] = useState(null);
+  const [muted, setMuted] = useState(window.QixiSound ? window.QixiSound.isMuted() : false);
+
+  useEffect(() => {
+    const handleMuteChange = e => setMuted(e.detail.muted);
+    window.addEventListener("qixisoundmutechange", handleMuteChange);
+    return () => window.removeEventListener("qixisoundmutechange", handleMuteChange);
+  }, []);
+
+  const toggleSound = () => {
+    if (window.QixiSound) {
+      const nextMuted = window.QixiSound.toggleMuted();
+      setMuted(nextMuted);
+    }
+  };
   const managedRef = useRef({ id: "", source: "library" });
   const openManage = (kind, record, source) => {
     managedRef.current = { id: record.id, source };
@@ -429,6 +454,20 @@ function DeskControls({ view, actions }) {
   };
   return (
     <>
+      {portal("glass-sound-toggle",
+        <Button size="sm" className="qixi-compact-action" aria-pressed={muted} onClick={toggleSound}>
+          {muted ? "音效: 已静音" : "音效: 开启"}
+        </Button>
+      )}
+      {portal("glass-theme-toggle",
+        <SetupChoice
+          id="glass-board-style"
+          label="棋盘样式"
+          items={(view.boardStyles || []).map(item => ({ value: item.key, label: item.label }))}
+          value={view.boardStyle || "kaya"}
+          onValueChange={actions.setBoardStyle}
+        />
+      )}
       {portal("glass-nav",
         <SegmentedControl aria-label="主导航" size="lg" items={navItems} value={view.route === "report" ? "report" : "play"}
           onValueChange={value => value === "report"
@@ -449,11 +488,17 @@ function DeskControls({ view, actions }) {
             ? actions.review(portalButton("glass-side-tabs", 1))
             : actions.play(portalButton("glass-side-tabs", 0))} />
       )}
+      {portal("glass-first", view.practice ? null :
+        <Button size="sm" className="qixi-compact-action" disabled={!view.canPrevious} onClick={actions.first}>开局</Button>
+      )}
       {portal("glass-previous", view.practice ? null :
-        <Button size="md" disabled={!view.canPrevious} onClick={actions.previous}>上一手</Button>
+        <Button size="sm" className="qixi-compact-action" disabled={!view.canPrevious} onClick={actions.previous}>上一手</Button>
       )}
       {portal("glass-next", view.practice ? null :
-        <Button size="md" disabled={!view.canNext} onClick={actions.next}>下一手</Button>
+        <Button size="sm" className="qixi-compact-action" disabled={!view.canNext} onClick={actions.next}>下一手</Button>
+      )}
+      {portal("glass-last", view.practice ? null :
+        <Button size="sm" className="qixi-compact-action" disabled={!view.canNext} onClick={actions.last}>末手</Button>
       )}
       {portal("glass-hint",
         <Button size="md" disabled={view.hintDisabled} onClick={actions.hint}>{view.hintLabel}</Button>
@@ -478,8 +523,10 @@ function DeskControls({ view, actions }) {
         </div>
       )))}
       {portal("board-tools", !view.practice && <>
+        {view.undoLimit > 0 && <Button id="undo-move" size="md" className="qixi-rounded-action" disabled={!view.canUndo} onClick={actions.undo}>悔棋（剩 {view.undoRemaining} 次）</Button>}
         {view.hasMoves && <Button id="toggle-move-numbers" size="md" className="qixi-rounded-action" aria-pressed={view.showMoveNumbers} onClick={actions.toggleMoveNumbers}>{view.showMoveNumbers ? "隐藏手数" : "显示手数"}</Button>}
         {view.hasCandidates && <Button id="toggle-heatmap" size="md" className="qixi-rounded-action" aria-pressed={view.showHeatmap} onClick={actions.toggleHeatmap}>{view.showHeatmap ? "隐藏热力图" : "AI 热力图"}</Button>}
+        {view.canExportSgf && <Button id="export-sgf" size="md" className="qixi-rounded-action" onClick={actions.exportSgf}>导出 SGF</Button>}
         {view.canPass && <Button id="pass" size="md" className="qixi-rounded-action" onClick={actions.pass}>停着</Button>}
         {view.canResume && <Button id="resume" size="md" className="qixi-rounded-action" onClick={actions.resume}>恢复对弈</Button>}
         {view.canScore && <Button id="score" size="md" className="qixi-rounded-action" onClick={actions.score}>确认数子</Button>}
