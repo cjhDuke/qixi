@@ -2140,7 +2140,7 @@ class Desk:
         ttk.Label(form, text="引擎类型 / 显卡编号（可留空）").grid(row=3, column=0, sticky="w", pady=4)
         device_row = ttk.Frame(form)
         device_row.grid(row=3, column=1, sticky="ew", padx=8)
-        ttk.Combobox(device_row, textvariable=backend, values=("opencl", "cuda", "tensorrt"), state="readonly", width=12).pack(side="left")
+        ttk.Combobox(device_row, textvariable=backend, values=("opencl", "cuda", "rocm", "tensorrt"), state="readonly", width=12).pack(side="left")
         ttk.Entry(device_row, textvariable=device, width=8).pack(side="left", padx=8)
         ttk.Label(body, text="密码不会保存；OpenCL 支持多种显卡，也可选择官方 CUDA 等版本。", wraplength=650).pack(anchor="w", pady=6)
         controls = ttk.Frame(body)

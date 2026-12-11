@@ -1,6 +1,6 @@
 # 开发环境
 
-本文面向从源码开始工作的 Windows 成员。根目录 `requirements.txt` 固定 NumPy 1.26.4 和 PyTorch 2.5.0+cpu，并配置 PyTorch 官方 CPU wheel 索引。
+本文面向从源码开始工作的 Windows 成员。根目录 `requirements.txt` 固定 NumPy 1.26.4、PyTorch 2.5.0+cpu 和用于密码 SSH 的 Paramiko，并配置 PyTorch 官方 CPU wheel 索引。
 
 ## 环境与启动
 
@@ -41,7 +41,7 @@ Remove-Item Env:QIXI_LEGACY_UI
 胜率曲线的界面回归检查使用 Node.js，无需安装前端依赖：
 
 ```powershell
-node --test tests/test_winrate_chart.js
+node --test tests/test_compute_ui.js tests/test_winrate_chart.js
 ```
 
 ### 模型文件来源
@@ -60,7 +60,7 @@ node --test tests/test_winrate_chart.js
 
 该脚本会将下载的文件解压到 `app/models/katago/`。如果那里已有 CPU 包，请勿运行以免覆盖同名引擎文件。离线包要求的 CPU Eigen 官方发布链接记录在 [第三方说明](../app/第三方说明.txt)，请按该记录准备独立资源。首发素材清单见 [首发发布说明](releases/v0.1.0.md)。
 
-离线包构建器 `tools/build_offline_zip.py` 要求源码树已备齐 CPU Eigen KataGo 及 DLL、预训练网络、三档五子棋权重与 manifest、CPython runtime、Tcl/Tk、CPU PyTorch 和报告等清单文件。仅克隆 Git 仓库不代表这些第三方/运行时资源都已存在。按照 `app/第三方说明.txt`、构建器的 `_required_files()` 和 `app/models/gomoku-checkpoints/manifest.json` 核对输入，再运行：
+离线包构建器 `tools/build_offline_zip.py` 要求源码树已备齐 CPU Eigen KataGo 及 DLL、预训练网络、三档五子棋权重与 manifest、CPython runtime、Tcl/Tk、CPU PyTorch、Paramiko 及其依赖和报告等清单文件。仅克隆 Git 仓库不代表这些第三方/运行时资源都已存在。按照 `app/第三方说明.txt`、构建器的 `_required_files()` 和 `app/models/gomoku-checkpoints/manifest.json` 核对输入，再运行：
 
 ```powershell
 .\runtime\python.exe -B tools/build_offline_zip.py

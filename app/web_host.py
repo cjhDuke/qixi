@@ -124,6 +124,11 @@ def launch(root) -> bool:
     shutdown_lock = threading.Lock()
     closing = threading.Event()
     training = Training()
+    from ssh_password import ConnectionTracker, PreparedSessions
+    from remote_install import InstallJobs
+    remote_sessions = PreparedSessions()
+    install_jobs = InstallJobs(remote_sessions)
+    connection_tracker = ConnectionTracker()
     compute_checks = threading.BoundedSemaphore(3)
 
     class Handler(BaseHTTPRequestHandler):
@@ -253,6 +258,80 @@ def launch(root) -> bool:
             except (UnicodeDecodeError, ValueError, json.JSONDecodeError):
                 return self.send(400, b'{"error":"invalid_json"}')
             path = urlsplit(self.path).path
+            if path in ("/api/compute-connect-progress", "/api/compute-connect-cancel"):
+                if (set(body) != {"progressId"} or type(body["progressId"]) is not str
+                        or not re.fullmatch(r"[a-f0-9]{32}", body["progressId"])):
+                    return self.send(400, _safe_json({"error": "连接请求无效。"}))
+                if path.endswith("-cancel"):
+                    connection_tracker.cancel(body["progressId"])
+                    return self.send(200, _safe_json({"ok": True}))
+                return self.send(200, _safe_json(connection_tracker.status(body["progressId"])))
+            if path == "/api/compute-connect":
+                if (set(body) not in ({"command", "password", "fingerprint"},
+                                      {"command", "password", "fingerprint", "progressId"})
+                        or any(type(body[key]) is not str for key in body)):
+                    return self.send(400, _safe_json({"error": "请输入 SSH 命令和密码。"}))
+                progress_id = body.get("progressId")
+                if progress_id is not None and not re.fullmatch(r"[a-f0-9]{32}", progress_id):
+                    return self.send(400, _safe_json({"error": "连接请求无效。"}))
+                from ssh_password import HostKeyRequired, connect_and_prepare
+                if not compute_checks.acquire(blocking=False):
+                    return self.send(429, _safe_json({"error": "连接测试繁忙，请稍后重试。"}))
+                started_progress = False
+                try:
+                    cancel_event = connection_tracker.begin(progress_id) if progress_id else None
+                    started_progress = bool(progress_id)
+                    target, capabilities = connect_and_prepare(
+                        body["command"], body["password"], body["fingerprint"] or None,
+                        progress=(lambda message: connection_tracker.update(progress_id, message)) if progress_id else None,
+                        cancelled=cancel_event,
+                        attach=(lambda client: connection_tracker.attach(progress_id, client)) if progress_id else None)
+                    token_id = remote_sessions.add(target)
+                    return self.send(200, _safe_json({"sessionId": token_id, "host": target.alias,
+                                                     "capabilities": capabilities}))
+                except HostKeyRequired as error:
+                    return self.send(409, _safe_json({"error": str(error), "fingerprint": error.fingerprint}))
+                except ImportError:
+                    return self.send(503, _safe_json({"error": "缺少 SSH 密码连接组件，请检查棋习运行环境。"}))
+                except (OSError, RuntimeError, ValueError) as error:
+                    return self.send(400, _safe_json({"error": str(error)}))
+                except Exception:
+                    return self.send(400, _safe_json({"error": "SSH 连接或远程组件准备失败，请检查远程环境。"}))
+                finally:
+                    if started_progress:
+                        connection_tracker.finish(progress_id)
+                    compute_checks.release()
+            if path == "/api/compute-install":
+                if (set(body) != {"sessionId", "component", "variant"}
+                        or any(type(body[key]) is not str for key in body)):
+                    return self.send(400, _safe_json({"error": "安装参数无效。"}))
+                try:
+                    target = remote_sessions.get(body["sessionId"])
+                    job = install_jobs.start(target, body["component"], body["variant"])
+                    return self.send(200, _safe_json({"jobId": job}))
+                except (ValueError, RuntimeError) as error:
+                    return self.send(400, _safe_json({"error": str(error)}))
+            if path == "/api/compute-install-status":
+                if set(body) != {"jobId"} or type(body["jobId"]) is not str:
+                    return self.send(400, _safe_json({"error": "安装任务无效。"}))
+                try:
+                    return self.send(200, _safe_json(install_jobs.status(body["jobId"])))
+                except ValueError as error:
+                    return self.send(400, _safe_json({"error": str(error)}))
+            if path == "/api/compute-refresh":
+                if set(body) != {"sessionId"} or type(body["sessionId"]) is not str:
+                    return self.send(400, _safe_json({"error": "连接信息无效。"}))
+                try:
+                    from remote_install import recheck
+                    target, capabilities = recheck(remote_sessions.get(body["sessionId"]))
+                    token_id = remote_sessions.add(target)
+                    remote_sessions.discard(body["sessionId"])
+                    return self.send(200, _safe_json({"sessionId": token_id, "host": target.alias,
+                                                     "capabilities": capabilities}))
+                except (OSError, RuntimeError, ValueError) as error:
+                    return self.send(400, _safe_json({"error": str(error)}))
+                except Exception:
+                    return self.send(400, _safe_json({"error": "重新检查失败，请检查服务器连接。"}))
             if path == "/api/compute-check":
                 if set(body) != {"alias"} or type(body["alias"]) is not str:
                     return self.send(400, _safe_json({"error": "需要一个 SSH 主机别名。"}))
@@ -337,8 +416,14 @@ def launch(root) -> bool:
                 return
             closing.set()
             training.close()
+            install_jobs.close()
+            connection_tracker.close()
+            remote_sessions.clear()
         if server is not None:
-            threading.Thread(target=server.shutdown, daemon=True).start()
+            def stop_server():
+                server.shutdown()
+                server.server_close()
+            threading.Thread(target=stop_server, daemon=True).start()
         if process is not None and process.poll() is None:
             try:
                 process.terminate()
@@ -406,7 +491,7 @@ def launch(root) -> bool:
                 state_bytes = _safe_json(snapshot)
                 return snapshot
 
-        desk = WebDesk(root, publish, training=training)
+        desk = WebDesk(root, publish, training=training, remote_sessions=remote_sessions)
         publish()  # Initial immutable snapshot, created only on the Tk thread.
         root.after(POLL_MS, drain_requests)
 

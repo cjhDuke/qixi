@@ -1,5 +1,7 @@
 CPython 3.12.6（含 Tcl/Tk），https://www.python.org/。许可在 runtime/LICENSE.txt 和 runtime/tcl。
 PyTorch 2.5.0+cpu，https://pytorch.org/。NumPy 与其余 Python 组件的版本、许可证存放在 runtime/Lib/site-packages 下的 dist-info 目录。
+远程密码 SSH 使用 Paramiko 5.1.0，https://www.paramiko.org/；其依赖和许可证随运行环境的 dist-info 目录提供。
+远端按需安装的 Python 使用 Astral Python Build Standalone，https://github.com/astral-sh/python-build-standalone/；CPython 和其内含组件的许可证见下载包。
 KataGo v1.16.3（CPU / Eigen） https://github.com/lightvector/KataGo/releases/download/v1.16.3/katago-v1.16.3-eigen-windows-x64.zip
 围棋预训练模型 https://github.com/lightvector/KataGo/releases/tag/v1.4.5
 五子棋三个权重来自本项目 9×9 自我对弈训练，实测成绩见训练报告。
