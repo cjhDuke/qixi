@@ -355,7 +355,7 @@ def replay(game, moves, size=None, forbidden=False):
     return states
 
 
-def area_score(board, dead=()):
+def area_score(board, dead=(), komi=KOMI):
     pieces = list(board)
     for point in dead:
         pieces[point] = 0
@@ -370,4 +370,4 @@ def area_score(board, dead=()):
                 black += len(region)
             elif owners == {-1}:
                 white += len(region)
-    return black, white + KOMI
+    return black, white + komi

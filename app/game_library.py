@@ -92,6 +92,14 @@ def _read_record(path, *, ignore_unrelated=False):
         raise ValueError("陪练对手字段无效")
     if (model := data.setdefault("model", None)) is not None and not isinstance(model, str):
         raise ValueError("陪练权重字段无效")
+    if (komi := data.get("komi")) is not None:
+        if type(komi) not in (int, float) or not 0 <= komi <= 100:
+            raise ValueError("贴点字段无效")
+    if (sgf_meta := data.get("sgf")) is not None:
+        if not isinstance(sgf_meta, dict):
+            raise ValueError("SGF 元数据字段无效")
+        if any(not isinstance(value, str) for value in sgf_meta.values()):
+            raise ValueError("SGF 元数据字段无效")
     return data, position
 
 

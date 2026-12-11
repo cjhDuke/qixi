@@ -708,7 +708,6 @@ const actions = {
   },
   refreshRecordLibrary: () => runLibraryAction("listRecords"),
   openExternalRecord: () => runLibraryAction("openRecord"),
-  importSgf: () => runLibraryAction("importSgf"),
   exportSgf: () => runAction("exportSgf"),
   undo: () => runAction("undo"),
   setBoardStyle,
@@ -881,7 +880,7 @@ function render(origin) {
     byId("last-move").hidden = !state.lastLabel;
     byId("move-separator").hidden = !state.lastLabel;
     updateText(byId("last-move"), state.lastLabel ? "末手 " + state.lastLabel : "");
-    byId("board-tools").hidden = mode === "practice" || (!state.moves && !state.canPass && !state.canScore && !state.canResume && !state.candidates?.length && !state.undoLimit && !state.game?.startsWith("go"));
+    byId("board-tools").hidden = mode === "practice" || (!state.moves && !state.canPass && !state.canScore && !state.canResume && !state.candidates?.length && !state.canExportSgf);
     updateText(byId("review-step"), state.moves + " / " + state.total);
     byId("review-nav").hidden = mode === "practice";
     byId("practice-panel").hidden = !practice;
@@ -979,8 +978,8 @@ function render(origin) {
     showMoveNumbers,
     showHeatmap,
     hasMoves: Boolean(state?.moves),
+    canExportSgf: Boolean(state?.canExportSgf),
     hasCandidates: Boolean(state?.candidates?.length),
-    canExportSgf: Boolean(state?.game?.startsWith("go")),
     canUndo: Boolean(state?.canUndo),
     undoLimit: state?.undoLimit ?? 0,
     undoRemaining: state?.undoRemaining ?? 0,

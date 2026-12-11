@@ -486,8 +486,7 @@ function RecordLibrary({ view, actions, onManage }) {
   return <RevealModal id="glass-record-library-dialog" open={view.recordLibraryOpen} trigger={view.recordLibraryTrigger}
     onOpenChange={actions.closeRecordLibrary} title={<span className="glass-setup-heading">棋谱库</span>}
     closeButton size="lg" className="qixi-record-library" footer={<>
-      <Button disabled={view.recordLibraryBusy} onClick={actions.openExternalRecord}>打开外部 JSON…</Button>
-      <Button disabled={view.recordLibraryBusy} onClick={actions.importSgf}>导入 SGF…</Button>
+      <Button disabled={view.recordLibraryBusy} onClick={actions.openExternalRecord}>打开外部棋谱…</Button>
       <Button disabled={view.recordLibraryBusy} onClick={actions.refreshRecordLibrary}>刷新</Button>
     </>}>
     <div className="record-library-content">

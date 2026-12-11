@@ -3,6 +3,7 @@ import json
 import math
 import os
 import queue
+import re
 import sys
 import tempfile
 import threading
@@ -28,7 +29,9 @@ from game_library import RecordLibrary, normalize_record_title, read_record, sum
 from mistakes import MistakeBook
 from puzzles import PuzzleBank, puzzle_threat_marks
 from recycle_bin import recycle_file
-from rules import GTP_COLUMNS, PASS, RESUME, Position, area_score, forbidden_mode, from_stones, group, label, normalize_forbidden, replay, replay_from, rules_for
+from rules import (GTP_COLUMNS, KOMI, PASS, RESUME, Position, area_score, forbidden_mode, from_stones,
+                   group, label, normalize_forbidden, replay, replay_from, rules_for)
+from sgf import decode_sgf, export_sgf as sgf_export, parse_sgf as sgf_parse, to_record_moves
 from setup_katago import ASSETS, NETWORK, ROOT, VERSION
 
 if __name__ == "__main__":
@@ -1546,56 +1549,72 @@ class Desk:
 
     def select_record_file(self, *, parent=None):
         return filedialog.askopenfilename(title="打开棋谱", initialdir=SAVES,
-                                          filetypes=[("棋习棋谱", "*.json")],
+                                          filetypes=[("棋习棋谱与 SGF", "*.json *.sgf"),
+                                                     ("棋习 JSON 棋谱", "*.json"),
+                                                     ("SGF 棋谱", "*.sgf"),
+                                                     ("所有文件", "*.*")],
                                           parent=self.root if parent is None else parent)
 
     def select_sgf_open_file(self, *, parent=None):
-        return filedialog.askopenfilename(title="导入围棋 SGF 棋谱", initialdir=SAVES,
-                                          filetypes=[("SGF 围棋棋谱", "*.sgf"), ("所有文件", "*.*")],
+        return filedialog.askopenfilename(title="导入 SGF 棋谱", initialdir=SAVES,
+                                          filetypes=[("SGF 棋谱", "*.sgf"), ("所有文件", "*.*")],
                                           parent=self.root if parent is None else parent)
 
     def select_sgf_save_file(self, *, parent=None):
-        default_name = (self.record.get("title") or self.record.get("id") or "qixi-go") + ".sgf"
-        return filedialog.asksaveasfilename(title="导出围棋 SGF 棋谱", initialdir=SAVES,
-                                            initialfile=default_name, defaultextension=".sgf",
-                                            filetypes=[("SGF 围棋棋谱", "*.sgf")],
+        record = self.record or {}
+        stem = str(record.get("title") or record.get("id") or "qixi").strip()
+        stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", stem).strip(" .")[:60] or "qixi"
+        return filedialog.asksaveasfilename(title="导出 SGF 棋谱", initialdir=SAVES,
+                                            initialfile=stem + ".sgf", defaultextension=".sgf",
+                                            filetypes=[("SGF 棋谱", "*.sgf")],
                                             parent=self.root if parent is None else parent)
 
     def import_sgf_file(self, path):
-        from sgf import parse_sgf
-        text = Path(path).read_text(encoding="utf-8", errors="replace")
-        parsed = parse_sgf(text)
-        replay("go", parsed["moves"], parsed["size"])
+        """把 SGF 主线导入为棋习棋谱并打开复盘；围棋与五子棋共用。"""
+        parsed = sgf_parse(decode_sgf(Path(path).read_bytes()))
+        game, size = parsed["game"], parsed["size"]
+        moves = to_record_moves(game, size, parsed["moves"])
         record = {
             "id": new_record_id(),
-            "game": "go",
-            "size": parsed["size"],
-            "rules": rules_for("go", parsed["size"]),
+            "game": game,
+            "size": size,
+            "rules": rules_for(game, size),
             "player": 1,
-            "opponent": self.opponent_choices("go")[0],
-            "model_version": self.saved_model_version("go", self.opponent_choices("go")[0]),
-            "moves": list(parsed["moves"]),
+            "opponent": HUMAN,
+            "moves": moves,
+            "branches": [],
             "dead": [],
             "scored": False,
-            "branches": [],
+            "model": None,
+            "undo_limit": 0,
+            "undo_used": 0,
         }
-        if parsed.get("title"):
-            record["title"] = parsed["title"]
-        opened = self.load_record(record, path=None, notify=False)
-        if not opened:
+        if game == "go" and parsed["komi"] is not None:
+            record["komi"] = parsed["komi"]
+        title = (parsed["title"] or "").strip()
+        if title:
+            try:
+                record["title"] = normalize_record_title(title[:80])
+            except ValueError:
+                pass
+        meta = {key: parsed[key].strip()[:80] for key in ("black", "white", "result", "date") if parsed[key]}
+        if meta:
+            record["sgf"] = meta
+        if not self.load_record(record, notify=False):
             raise OSError(SWITCH_SAVE_ERROR)
+        self.cancel()
+        self.mode, self.cursor, self.branch = "review", len(self.record["moves"]), None
+        self.practice, self.lesson_index = None, None
+        self.cards, self.card, self.stage = [], None, 0
+        self.notes.set("")
+        self.show_review()
+        self.update_board()
         self.save()
-        if hasattr(self, "enter_review"):
-            self.enter_review()
-        else:
-            self.mode = "review"
-            self.cursor = len(self.record["moves"])
-            self.show_review()
-            self.update_board()
         self.refresh_recent_records()
         return True
 
     def import_sgf(self, *, parent=None, notify=True):
+        """从独立入口选择并导入 SGF 棋谱。"""
         def fail(message):
             if notify:
                 self.show_error("无法导入 SGF", message)
@@ -1611,21 +1630,19 @@ class Desk:
             return fail(str(exc) or "无法读取所选 SGF 文件。")
 
     def export_sgf_file(self, path):
-        from sgf import export_sgf
-        if self.record.get("game") != "go":
-            raise ValueError("仅围棋对局支持导出 SGF。")
-        content = export_sgf(self.record)
-        Path(path).write_text(content, encoding="utf-8")
+        content = sgf_export(self.record)
+        Path(path).write_text(content + "\n", encoding="utf-8")
         return True
 
     def export_sgf(self, *, parent=None, notify=True):
+        """把当前棋谱主线导出为 SGF，围棋与五子棋共用同一入口。"""
         def fail(message):
             if notify:
                 self.show_error("无法导出 SGF", message)
             return False, message
 
-        if self.record.get("game") != "go":
-            return fail("仅围棋对局支持导出 SGF。")
+        if not self.record or not any(move != RESUME for move in self.record["moves"]):
+            return fail("当前棋谱没有可导出的着手。")
         try:
             name = self.select_sgf_save_file() if parent is None else self.select_sgf_save_file(parent=parent)
             if not name:
@@ -1647,10 +1664,15 @@ class Desk:
             if not name:
                 return False, ""
             path = Path(name).absolute()
+            if path.suffix.lower() == ".sgf":
+                self.import_sgf_file(path)
+                if notify:
+                    self.status.set(f"已导入 SGF：{path.name}")
+                return True, ""
             local = path.parent == self.record_library.directory.absolute()
             record = self.record_library.read_local(path) if local else read_record(path)
         except (OSError, ValueError, KeyError, TypeError, tk.TclError):
-            return fail("无法读取所选文件，请选择有效的棋习 JSON 棋谱。")
+            return fail("无法读取所选文件，请选择有效的棋习 JSON 或 SGF 棋谱。")
         if not local:
             self.refresh_recent_records(clear_error=False)
             if (any(row["id"] == record["id"] for row in self.library_records)
@@ -1778,7 +1800,8 @@ class Desk:
         self.state = replay(self.record["game"], moves, self.record["size"], forbidden=forbidden)[-1]
         s = self.state
         self.title.set(f"{self.game_var.get()}  /  {sum(p != RESUME for p in moves)} 手")
-        desc = (f"{s.size} 路 · 面积计分 · 白贴 7.5 点" if s.game == "go"
+        komi = self.record.get("komi", KOMI)
+        desc = (f"{s.size} 路 · 面积计分 · 白贴 {komi:g} 点" if s.game == "go"
                 else f"{s.size} × {s.size} · {'连珠禁手规则' if getattr(s, 'forbidden', False) else '自由规则'} · 五连及以上获胜")
         fmt = {"play": "对局", "review": "回放", "branch": "重下分支", "practice": "关键手练习"}[self.mode]
         self.summary.config(text=fmt + "   ·   " + desc)
@@ -2082,7 +2105,7 @@ class Desk:
             return []
 
     def show_score(self):
-        b,w = area_score(self.state.board, self.record["dead"])
+        b,w = area_score(self.state.board, self.record["dead"], self.record.get("komi", KOMI))
         result = f"黑 {b} · 白 {w:g}（含贴点），{'黑' if b>w else '白'}胜 {abs(b-w):g} 点"
         self.status.set(result if self.record["scored"] else "待确认 · "+result+"。点击棋块标记死子，或恢复对弈。")
 
