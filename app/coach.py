@@ -599,6 +599,7 @@ def analyze_review(engines, game, moves, player, *, trial=None, cancelled=None, 
                 wr = max(0.0, min(1.0, float(root_info["winrate"])))
             except (TypeError, ValueError):
                 return None
+            # go_analysis.cfg 请求 reportAnalysisWinratesAs=BLACK。
             return {"ply": move_numbers[ply], "winrate": round(wr, 3)}
         if states[ply].ended:
             wr = 1.0 if states[ply].result == 1 else (0.0 if states[ply].result == -1 else 0.5)

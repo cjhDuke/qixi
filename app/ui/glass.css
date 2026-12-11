@@ -17,18 +17,24 @@ body { isolation:isolate; background:#f8f7f3; }
 .top-inner { position:relative; min-height:62px; height:auto; padding:8px var(--rail-inset); }
 .brand-mark { background:rgb(243 240 233 / .82); }
 .nav { border:0; padding-left:0; }
-.top-actions { width:calc(var(--rail-width) - 2 * var(--rail-inset)); padding:0; }
+.top-actions { width:calc(var(--rail-width) - 2 * var(--rail-inset)); padding:0; margin-left:0; }
 .top-actions > button { width:100%; }
 .top-actions .lg-button[data-variant="filled"] { isolation:isolate; }
-#glass-analysis-shortcut { flex:0 1 150px; min-width:0; }
-.analysis-shortcut-control { display:grid; justify-items:center; gap:2px; }
-.analysis-shortcut-row { display:flex; align-items:center; justify-content:center; gap:7px; }
-.analysis-indicator { width:11px; height:11px; flex:none; border-radius:50%; background:#f23d38;
-  box-shadow:0 0 0 1px #a62623, 0 0 7px #ef4d4999; }
-.analysis-indicator.is-ready { background:#27e66b; box-shadow:0 0 0 1px #169744, 0 0 8px #30e975a6; }
-.analysis-indicator.is-loading { background:#f0af35; box-shadow:0 0 0 1px #ac701c, 0 0 7px #f0af3570; }
-.analysis-shortcut-note { max-width:170px; color:#65594e; font-size:12px; line-height:1.25; text-align:center;
-  overflow-wrap:anywhere; }
+#glass-analysis-shortcut { flex:0 0 auto; min-width:0; margin-left:auto; }
+.analysis-shortcut-control { display:flex; align-items:center; }
+.analysis-shortcut-button.lg-button { min-width:152px; height:40px; justify-content:flex-start; gap:8px;
+  padding:0 14px 0 13px; border-radius:20px; color:#40352b;
+  background:rgb(255 253 248 / .76); }
+.analysis-shortcut-action { font-size:14px; line-height:1; white-space:nowrap; }
+.analysis-shortcut-note { padding-left:8px; border-left:1px solid rgb(91 69 51 / .2);
+  color:#75675b; font-size:11px; line-height:1; white-space:nowrap; }
+.analysis-shortcut-button.lg-button:disabled { opacity:.62; }
+.analysis-indicator { width:9px; height:9px; flex:none; border-radius:50%; background:#e5423d;
+  box-shadow:0 0 0 3px rgb(229 66 61 / .12), 0 0 7px #ef4d4970; }
+.analysis-indicator.is-ready { background:#27e66b;
+  box-shadow:0 0 0 3px rgb(39 230 107 / .13), 0 0 7px #30e97590; }
+.analysis-indicator.is-loading { background:#f0af35;
+  box-shadow:0 0 0 3px rgb(240 175 53 / .14), 0 0 7px #f0af3560; }
 
 .qixi-cloud-dialog { --lg-modal-width:720px; }
 .cloud-content { display:grid; gap:12px; }
@@ -183,7 +189,6 @@ body.liquid-controls dialog[open] .lg-dialog-card.lg-glass {
 
 @media(max-width:940px) {
   .top-inner { padding-inline:var(--rail-inset); }
-  #glass-analysis-shortcut { flex-basis:145px; }
   .top-actions { gap:6px; }
   #glass-review-actions button { font-size:14px; }
 }
@@ -318,8 +323,17 @@ body.liquid-controls dialog[open] .lg-dialog-card.lg-glass {
 #key-moves .lessons { gap:4px; }
 #glass-coach-surface, #glass-key-moves-surface { --qixi-panel-fill:rgb(244 241 234 / .47); }
 
+.winrate-panel { margin-top:8px; }
+.winrate-panel-toolbar { display:flex; justify-content:flex-end; }
+.winrate-panel-toolbar .winrate-visibility-toggle {
+  min-height:28px;
+  padding:3px 9px;
+  border-radius:8px;
+  font-size:12px;
+}
+.winrate-panel .winrate-chart { margin-top:4px; }
+
 .winrate-chart {
-  margin-top: 8px;
   padding: 7px 9px 6px;
   background: var(--lg-dialog-action, rgb(255 255 253 / .63));
   border: 1px solid var(--qixi-glass-edge);

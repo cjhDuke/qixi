@@ -33,7 +33,7 @@ GitHub 的 `Windows checks` 在针对 `main` 的 PR 和 `main` 更新时运行�
 
 Edge 首页和 Tk 共用 `Desk.refresh_recent_records` / `open_recent_record`。从最近棋谱打开已结束的棋局会直接进入复盘。围棋双方停着但未确认数子仍可继续计分，即使原陪练权重不可用。「继续上局」选最近可续下或可继续数子的棋局。摘要在启动、成功写入或手动刷新时更新。未改动的棋谱略过写入，保留最近保存顺序。`tests/test_game_library.py` 和 `tests/test_recent_records.py` 覆盖摘要、筛选、复盘、计分、失效文件和保存失败。
 
-`Desk.list_records` 为 Edge 棋谱库和 Tk 原生列表返回完整摘要。Web 的 `listRecords` 只在动作响应中带完整列表，常规状态只带最近六份。目录扫描通过 JSON 内部编号识别自定义文件名，按文件修改时间排序并提示重复。续下和重下保留所打开的库内文件路径，使用已保存棋谱内容核对外部修改。`tests/test_game_library.py` 和 `tests/test_recent_records.py` 覆盖改名、同编号副本、外部打开和写回。
+`Desk.list_records` 为 Edge 棋谱库和 Tk 原生列表返回完整摘要。Web 的 `listRecords` 只在动作响应中带完整列表，常规状态只带最近六份。Web 棋谱库的「打开」和外部棋谱入口直接进入复盘；首页的「继续上局」和最近棋谱仍按原棋局状态恢复。目录扫描通过 JSON 内部编号识别自定义文件名，按文件修改时间排序并提示重复。续下和重下保留所打开的库内文件路径，使用已保存棋谱内容核对外部修改。`tests/test_game_library.py` 和 `tests/test_recent_records.py` 覆盖改名、同编号副本、外部打开和写回。
 
 棋谱管理由 `Desk.rename_saved_record`、`delete_saved_record` 和 `delete_saved_branch` 执行。标题是 JSON 可选字段，`RecordLibrary` 管理条目版本与原子写入，`app/recycle_bin.py` 调用 Windows 回收站。删掉活动对局后重置活动棋谱及后台任务。分支列表版本只在结构或当前棋谱变化时更新，删除活动分支后回到分支起点。管理与 AI 取消回归见 `tests/test_recent_records.py` 和 `tests/test_branch_ai.py`。
 

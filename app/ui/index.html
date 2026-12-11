@@ -138,12 +138,18 @@
       <aside class="side-rail qixi-dialog-scope" id="side-rail" aria-label="对局工具">
         <div class="sidebar-glass-host" id="glass-sidebar-surface" aria-hidden="true"></div>
         <div class="tablist" id="glass-side-tabs"></div>
-        <div class="panel-content" id="coach" role="region" aria-label="教练提示">
+        <div class="panel-content" id="coach" role="region" aria-label="对局模式">
           <div id="coach-content">
             <div class="glass-layer-host" id="glass-coach-surface" aria-hidden="true"></div>
             <p class="coach-message" id="coach-message" aria-live="polite">落子前可向教练获取提示。</p>
             <p class="coach-detail" id="coach-detail" hidden></p>
-            <div id="winrate-chart-play" class="winrate-chart" hidden></div>
+            <div class="winrate-panel" id="live-winrate-panel" aria-label="实时胜率设置">
+              <div class="winrate-panel-toolbar">
+                <button type="button" class="glass-control winrate-visibility-toggle" id="winrate-visibility-toggle"
+                  aria-controls="winrate-chart-play" aria-pressed="true">隐藏胜率</button>
+              </div>
+              <div id="winrate-chart-play" class="winrate-chart" hidden></div>
+            </div>
             <div class="coach-controls" id="glass-hint"></div>
           </div>
         </div>
@@ -241,7 +247,6 @@
       <h1 class="report-title" id="training-room-title">训练室</h1>
     </div>
     <div class="training-room-actions">
-      <button class="glass-control dashboard-jump" id="training-room-control" type="button">训练控制</button>
       <button class="room-gear" id="training-room-compute" type="button" title="算力设置" aria-label="算力设置" aria-haspopup="dialog">⚙</button>
       <button class="glass-control dashboard-jump" id="training-open-report" type="button">查看训练报告</button>
     </div>
@@ -256,6 +261,16 @@
       <span id="room-gomoku-state" class="training-mode-status">等待数据</span>
     </button>
   </nav>
+  <div class="training-room-launch" role="region" aria-label="训练操作">
+    <div id="room-go-controls" hidden><div id="glass-contribution-controls"></div></div>
+    <div id="room-gomoku-controls" class="training-actions">
+      <label for="training-rounds">训练轮数</label>
+      <input id="training-rounds" type="number" min="1" max="20" step="1" value="3" required>
+      <button class="glass-control" id="training-start" type="button" disabled>开始训练</button>
+      <button class="glass-control" id="training-stop" type="button" disabled>停止</button>
+      <span class="training-launch-compute" id="training-compute">下次训练：本机 CPU</span>
+    </div>
+  </div>
   <div class="training-room-workspace">
     <aside class="training-room-sidebar" aria-label="训练室导航">
       <p class="training-sidebar-title" id="training-sidebar-title">五子棋 / 训练阶段</p>
@@ -301,14 +316,7 @@
     <div class="training-room-local">
       <div id="training-overview" class="dashboard-stack">
       <section class="report-panel training-control" aria-labelledby="training-control-title">
-        <h2 id="training-control-title" class="report-panel-title" tabindex="-1">训练控制</h2>
-        <div class="training-actions">
-          <label for="training-rounds">训练轮数</label>
-          <input id="training-rounds" type="number" min="1" max="20" step="1" value="3" required>
-          <button class="glass-control" id="training-start" type="button" disabled>开始训练</button>
-          <button class="glass-control" id="training-stop" type="button" disabled>停止</button>
-        </div>
-        <p id="training-compute">下次训练：本机 CPU</p>
+        <h2 id="training-control-title" class="report-panel-title" tabindex="-1">训练进度</h2>
         <p id="training-status" role="status">正在连接训练服务…</p>
         <progress id="training-progress" max="1" value="0" aria-label="完成轮数"></progress>
         <p id="training-details">每轮进行 4 局自对弈；不会覆盖或切换现有对局权重。</p>

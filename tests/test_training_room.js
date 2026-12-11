@@ -1,7 +1,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { adapt, tabs } = require("../app/ui/training-room.js");
+const { adapt, tabs, shouldMonitor } = require("../app/ui/training-room.js");
 
 test("Go keeps operational data and does not invent loss, samples, or server updates", () => {
   const view = adapt("go", {
@@ -37,4 +37,14 @@ test("Gomoku uses actual optimizer metrics and is compatible with absent worker 
   assert.deepEqual(view.targets, [15,5,35]);
   assert.equal(view.stages[2].tone, "active");
   assert.deepEqual(view.compute[2], ["执行设备", "CUDA"]);
+});
+
+test("Host metrics run only for an active Go contribution on its compute pane", () => {
+  assert.equal(shouldMonitor("go", "compute", { phase:"running" }), true);
+  assert.equal(shouldMonitor("go", "compute", { phase:"starting" }), true);
+  assert.equal(shouldMonitor("go", "compute", { phase:"stopping" }), true);
+  assert.equal(shouldMonitor("go", "compute", { phase:"idle" }), false);
+  assert.equal(shouldMonitor("go", "overview", { phase:"running" }), false);
+  assert.equal(shouldMonitor("gomoku", "compute", { phase:"running" }), false);
+  assert.equal(shouldMonitor("go", "compute", null), false);
 });

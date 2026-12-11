@@ -277,8 +277,11 @@ class WebDesk(Desk):
             self._args(args)
             self.toggle_model_analysis()
         elif action == "openRecord":
-            self._args(args)
-            opened, error = self.open_game()
+            self._args(args, (), ("review",))
+            review = args.get("review", False)
+            if type(review) is not bool:
+                raise ValueError("复盘选项无效")
+            opened, error = self.open_game(review_only=review)
             return {"recordOpened": opened, "recordOpenError": error}
         elif action == "importSgf":
             self._args(args)
@@ -305,10 +308,13 @@ class WebDesk(Desk):
             self._args(args)
             self.refresh_recent_records()
         elif action == "openRecentRecord":
-            self._args(args, ("id",))
+            self._args(args, ("id",), ("review",))
             if not is_record_id(args["id"]):
                 raise ValueError("棋谱编号无效")
-            self.open_recent_record(args["id"])
+            review = args.get("review", False)
+            if type(review) is not bool:
+                raise ValueError("复盘选项无效")
+            self.open_recent_record(args["id"], review_only=review)
         elif action == "importModels":
             self._args(args)
             self.import_models()

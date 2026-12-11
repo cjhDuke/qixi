@@ -167,6 +167,8 @@ class VariationAnalysisTests(unittest.TestCase):
         self.assertEqual(cards, [])
         self.assertGreaterEqual(len(events), 2)
         self.assertEqual([point["ply"] for point in curve], [0, 1, 2, 3, 4])
+        self.assertAlmostEqual(curve[1]["winrate"], 0.45)
+        self.assertAlmostEqual(curve[3]["winrate"], 0.55)
         self.assertAlmostEqual(curve[-1]["winrate"], 0.6)
 
 

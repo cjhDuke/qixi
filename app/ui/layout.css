@@ -299,7 +299,7 @@ h1,h2,p { margin:0; }
 /* 窄窗口：棋盘操作与远程算力整体换到第二行右对齐，避免零散换行。 */
 @media (max-width:1260px) {
   #glass-analysis-shortcut { margin-left:auto; }
-  .top-inner .top-actions { order:5; display:flex; width:auto; margin-left:auto; padding-inline:0;
+  .top-inner .top-actions { order:5; display:flex; width:auto; margin-left:0; padding-inline:0;
     justify-content:flex-end; flex:0 1 auto; gap:var(--control-gap); }
   .top-inner .top-actions > button { width:auto; flex:0 0 auto; }
   #compute-open { order:6; }
@@ -422,6 +422,13 @@ h1,h2,p { margin:0; }
   display:inline-flex; flex:none; border:1px solid var(--room-border); border-radius:999px;
   padding:1px 6px; background:var(--room-paper); color:var(--room-muted); font-size:.7rem;
 }
+.training-room-launch {
+  min-width:0; margin:0 0 18px; padding:10px 12px;
+  border:1px solid var(--room-border); border-radius:10px; background:var(--room-paper);
+}
+.training-room-launch .training-actions { margin:0; }
+.training-room-launch #training-start { color:#fffaf0; background:var(--room-accent); border-color:var(--room-accent); }
+.training-launch-compute { margin-left:auto; color:var(--room-muted); font-size:.85rem; overflow-wrap:anywhere; }
 .training-room-workspace { display:grid; grid-template-columns:clamp(114px,15vw,154px) minmax(0,1fr); gap:14px; align-items:start; }
 .training-room-sidebar { position:sticky; top:12px; }
 .training-sidebar-title { color:var(--room-muted); margin:0 0 7px; font-weight:650; font-size:.75rem; }
@@ -482,6 +489,7 @@ h1,h2,p { margin:0; }
   #training-room-tabs { display:flex; flex-wrap:wrap; }
   #training-room-tabs button { width:auto; }
   .training-room-modes button { flex-direction:column; gap:3px; }
+  .training-launch-compute { flex-basis:100%; margin-left:0; }
   .room-stage-list li { grid-template-columns:12px minmax(0,1fr) minmax(0,1fr); }
 }
 

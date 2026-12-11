@@ -96,6 +96,11 @@
     return mode === "go" ? adaptGo(raw, configured) : adaptGomoku(raw, configured);
   }
 
+  function shouldMonitor(mode, pane, cloud) {
+    return mode === "go" && pane === "compute"
+      && ["starting", "running", "stopping"].includes(cloud?.phase);
+  }
+
   function create(doc, api) {
     const byId = id => doc.getElementById(id);
     const snapshots = { go: null, gomoku: null }, config = { go: null, gomoku: null };
@@ -263,7 +268,7 @@
     };
   }
 
-  const api = { adapt, tabs, create };
+  const api = { adapt, tabs, create, shouldMonitor };
   if (typeof module === "object" && module.exports) module.exports = api;
   if (typeof window !== "undefined") window.QixiTrainingRoom = api;
 })();

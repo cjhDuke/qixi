@@ -87,6 +87,43 @@ function currentBoardStyleLabel() {
 }
 
 loadBoardStyle();
+
+const LIVE_WINRATE_STORAGE_KEY = "qixi.showLiveWinrate";
+let showLiveWinrate = true;
+
+function loadLiveWinrateVisibility() {
+  try {
+    const saved = localStorage.getItem(LIVE_WINRATE_STORAGE_KEY);
+    if (saved !== null) showLiveWinrate = saved !== "false";
+  } catch {}
+}
+
+function renderLiveWinrateVisibility() {
+  const panel = byId("live-winrate-panel");
+  const chart = byId("winrate-chart-play");
+  const button = byId("winrate-visibility-toggle");
+  if (!panel || !chart || !button) return;
+  panel.hidden = state?.mode !== "play";
+  chart.hidden = !showLiveWinrate;
+  button.setAttribute("aria-pressed", String(showLiveWinrate));
+  button.setAttribute("aria-label", showLiveWinrate ? "隐藏实时胜率" : "显示实时胜率");
+  updateText(button, showLiveWinrate ? "隐藏胜率" : "显示胜率");
+}
+
+function setLiveWinrateVisible(visible) {
+  showLiveWinrate = Boolean(visible);
+  try {
+    localStorage.setItem(LIVE_WINRATE_STORAGE_KEY, String(showLiveWinrate));
+  } catch {}
+  renderLiveWinrateVisibility();
+  render();
+}
+
+loadLiveWinrateVisibility();
+byId("winrate-visibility-toggle")?.addEventListener("click", () => {
+  setLiveWinrateVisible(!showLiveWinrate);
+});
+
 let variationHover = null;
 
 function variationContext(next) {
@@ -499,7 +536,7 @@ function openRecordLibrary(trigger) {
 }
 
 async function openRecentRecord(id) {
-  if (recordLibraryOpen) return runLibraryAction("openRecentRecord", { id });
+  if (recordLibraryOpen) return runLibraryAction("openRecentRecord", { id, review: true });
   if (await runAction("openRecentRecord", { id })) {
     if (state.recentRecordError) byId("recent-records-title").focus();
     else showOpenedGame();
@@ -1216,7 +1253,7 @@ const actions = {
     render();
   },
   refreshRecordLibrary: () => runLibraryAction("listRecords"),
-  openExternalRecord: () => runLibraryAction("openRecord"),
+  openExternalRecord: () => runLibraryAction("openRecord", { review: true }),
   exportSgf: () => runAction("exportSgf"),
   undo: () => runAction("undo"),
   setBoardStyle,
@@ -1582,12 +1619,6 @@ for (const button of roomModeButtons) button.addEventListener("click", () => {
   actions.training();
 });
 
-byId("training-room-control").addEventListener("click", () => {
-  selectRoomPane("overview");
-  const control = byId("training-control-title");
-  control.scrollIntoView({ block: "center" });
-  control.focus({ preventScroll: true });
-});
 byId("room-open-evaluation").addEventListener("click", event => {
   trainingView.showEvaluation();
   actions.report(event.currentTarget);
@@ -1624,7 +1655,8 @@ function render(origin) {
   const revealingPage = page.hidden;
   const reveal = revealingPage ? page : mainView === "play" && pane.hidden ? pane : null;
   for (const [name, element] of Object.entries(pages)) element.hidden = name !== pageName;
-  byId("training-room-control").hidden = trainingMode !== "gomoku";
+  byId("room-go-controls").hidden = trainingMode !== "go";
+  byId("room-gomoku-controls").hidden = trainingMode !== "gomoku";
   byId("training-view").hidden = trainingMode !== "gomoku";
   byId("contribution-view").hidden = trainingMode !== "go";
   for (const button of roomModeButtons) {
@@ -1642,7 +1674,8 @@ function render(origin) {
     trainingView.show(inRoom
       ? ["history", "evaluation"].includes(roomTab) ? roomTab : "room"
       : mainView === "report" ? "report" : null);
-    trainingRoom.monitor(inRoom && roomSelection[trainingMode] === "compute");
+    trainingRoom.monitor(inRoom && window.QixiTrainingRoom.shouldMonitor(
+      trainingMode, roomSelection[trainingMode], state?.cloudTraining));
   }
   if (inRoom) {
     trainingRoom.go(state?.cloudTraining);
@@ -1749,6 +1782,7 @@ function render(origin) {
     renderRecentRecordMessages();
     renderWinrateChart("winrate-chart-play", reviewing ? [] : state.curve, state.moves, false, state.total);
     renderWinrateChart("winrate-chart-review", reviewing ? state.curve : [], state.moves, true, state.total);
+    renderLiveWinrateVisibility();
     renderVariationDisplay(boardStyle);
   }
 
@@ -1841,7 +1875,7 @@ function renderWinrateChart(containerId, curve, currentPly, interactive, totalPl
   const known = (Array.isArray(curve) ? curve : []).filter(pt => pt && Number.isFinite(pt.ply)
     && Number.isFinite(pt.winrate));
   // 复盘即使没有分析结果也保留空图，等待胜率点逐步补入。
-  const placeholder = Boolean(interactive && state?.mode !== "play" && state?.mode !== "practice");
+  const placeholder = Boolean(interactive || state?.mode === "play");
   if ((known.length === 0 && !placeholder) || state?.mode === "practice") {
     container.hidden = true;
     return;
@@ -1855,74 +1889,76 @@ function renderWinrateChart(containerId, curve, currentPly, interactive, totalPl
   const height = 60;
   const padY = 4;
   const spanY = height - padY * 2;
-  // 手数包含停着、排除恢复标记；复盘固定黑方，对局显示刚落子一方。
-  const showBlack = interactive || currentPly === 0 || currentPly % 2 === 1;
-  const sideName = showBlack ? "黑" : "白";
-  const curveColor = showBlack ? "#2e2b27" : "#a9583e";
+  const humanVsHuman = state?.opponent === "本地双人";
+  const humanSide = state?.side === "执白" ? -1 : 1;
+  const displaySides = humanVsHuman ? [1, -1] : [humanSide];
+  const colors = { 1: "#2e2b27", "-1": "#a9583e" };
+  const names = { 1: "黑", "-1": "白" };
+  const rateFor = (point, side) => side === 1 ? point.black : 1 - point.black;
   const maxPly = Math.max(Number(totalPly) || 0, ...known.map(pt => pt.ply), 1);
   const points = known.slice().sort((a, b) => a.ply - b.ply).map(pt => {
     const black = Math.min(1, Math.max(0, pt.winrate));
-    const winrate = showBlack ? black : 1 - black;
     const x = (pt.ply / maxPly) * width;
     return {
       x,
-      y: padY + (1 - winrate) * spanY,
       ply: pt.ply,
-      winrate,
+      black,
     };
   });
 
-  const pathD = points.map((pt, i) => (i === 0 ? `M ${pt.x} ${pt.y}` : `L ${pt.x} ${pt.y}`)).join(" ");
-  const firstX = points.length ? points[0].x : 0;
-  const lastX = points.length ? points[points.length - 1].x : 0;
-  const areaD = `${pathD} L ${lastX} ${height} L ${firstX} ${height} Z`;
-
   const curPt = points.find(pt => pt.ply === currentPly);
-  const percentage = curPt ? `${Math.round(curPt.winrate * 100)}%` : "—";
+  const recentPt = interactive ? null : points.filter(pt => pt.ply <= currentPly).at(-1);
+  const shownPt = curPt || recentPt;
 
   const head = document.createElement("div");
   head.className = "winrate-chart-head";
   const labelSpan = document.createElement("span");
   labelSpan.textContent = interactive
-    ? (state?.busy ? "黑方胜率 · 分析中…"
-      : points.length ? "黑方胜率" : "黑方胜率 · 等待分析")
-    : "实时胜率";
+    ? (state?.busy ? "胜率走势 · 分析中…"
+      : points.length ? "胜率走势" : "胜率走势 · 等待分析")
+    : state?.busy ? "实时胜率 · 分析中"
+      : recentPt ? "实时胜率 · 最近分析" : "实时胜率 · 等待分析";
 
   const legend = document.createElement("span");
   legend.className = "winrate-legend";
-
-  const sideItem = document.createElement("span");
-  sideItem.className = "winrate-side";
-  const sideDot = document.createElement("i");
-  sideDot.className = `winrate-dot ${showBlack ? "black" : "white"}`;
-  const sideText = document.createElement("strong");
-  sideText.textContent = `${sideName} ${percentage}`;
-  sideItem.append(sideDot, sideText);
-
-  legend.append(sideItem);
+  for (const side of displaySides) {
+    const sideItem = document.createElement("span");
+    sideItem.className = "winrate-side";
+    const percentage = shownPt ? `${Math.round(rateFor(shownPt, side) * 100)}%` : "—";
+    if (recentPt) {
+      const source = recentPt.ply ? `第 ${recentPt.ply} 手` : "开局局面";
+      sideItem.title = state?.busy
+        ? `显示${source}的${names[side]}方胜率，本手仍在分析。`
+        : `显示${source}最近一次有效的${names[side]}方胜率。`;
+    }
+    const sideDot = document.createElement("i");
+    sideDot.className = `winrate-dot ${side === 1 ? "black" : "white"}`;
+    const sideText = document.createElement("strong");
+    sideText.textContent = `${names[side]} ${percentage}`;
+    sideItem.append(sideDot, sideText);
+    legend.append(sideItem);
+  }
   head.append(labelSpan, legend);
 
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
 
   const defs = document.createElementNS("http://www.w3.org/2000/svg", "defs");
-  const grad = document.createElementNS("http://www.w3.org/2000/svg", "linearGradient");
-  grad.id = "winrate-grad-" + containerId;
-  grad.setAttribute("x1", "0"); grad.setAttribute("y1", "0"); grad.setAttribute("x2", "0"); grad.setAttribute("y2", "1");
-  const stop1 = document.createElementNS("http://www.w3.org/2000/svg", "stop");
-  stop1.setAttribute("offset", "0%"); stop1.setAttribute("stop-color", curveColor); stop1.setAttribute("stop-opacity", "0.14");
-  const stop2 = document.createElementNS("http://www.w3.org/2000/svg", "stop");
-  stop2.setAttribute("offset", "100%"); stop2.setAttribute("stop-color", curveColor); stop2.setAttribute("stop-opacity", "0.01");
-  grad.append(stop1, stop2);
-  defs.append(grad);
-  svg.append(defs);
-
-  if (points.length >= 2) {
-    const area = document.createElementNS("http://www.w3.org/2000/svg", "path");
-    area.setAttribute("d", areaD);
-    area.setAttribute("fill", `url(#winrate-grad-${containerId})`);
-    svg.append(area);
+  for (const side of displaySides) {
+    const grad = document.createElementNS("http://www.w3.org/2000/svg", "linearGradient");
+    grad.id = `winrate-grad-${containerId}-${side}`;
+    grad.setAttribute("x1", "0"); grad.setAttribute("y1", "0");
+    grad.setAttribute("x2", "0"); grad.setAttribute("y2", "1");
+    const stop1 = document.createElementNS("http://www.w3.org/2000/svg", "stop");
+    stop1.setAttribute("offset", "0%"); stop1.setAttribute("stop-color", colors[side]);
+    stop1.setAttribute("stop-opacity", displaySides.length === 1 ? "0.14" : "0.08");
+    const stop2 = document.createElementNS("http://www.w3.org/2000/svg", "stop");
+    stop2.setAttribute("offset", "100%"); stop2.setAttribute("stop-color", colors[side]);
+    stop2.setAttribute("stop-opacity", "0.01");
+    grad.append(stop1, stop2);
+    defs.append(grad);
   }
+  svg.append(defs);
 
   const midline = document.createElementNS("http://www.w3.org/2000/svg", "line");
   midline.setAttribute("x1", "0"); midline.setAttribute("y1", height / 2);
@@ -1931,12 +1967,31 @@ function renderWinrateChart(containerId, curve, currentPly, interactive, totalPl
   midline.setAttribute("stroke-dasharray", "3 3");
   svg.append(midline);
 
-  if (points.length >= 2) {
+  const firstX = points.length ? points[0].x : 0;
+  const lastX = points.length ? points[points.length - 1].x : 0;
+  const paths = new Map();
+  for (const side of displaySides) {
+    const pathD = points.map((pt, i) => {
+      const y = padY + (1 - rateFor(pt, side)) * spanY;
+      return `${i === 0 ? "M" : "L"} ${pt.x} ${y}`;
+    }).join(" ");
+    paths.set(side, pathD);
+    if (points.length >= 2) {
+      const area = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      area.setAttribute("d", `${pathD} L ${lastX} ${height} L ${firstX} ${height} Z`);
+      area.setAttribute("fill", `url(#winrate-grad-${containerId}-${side})`);
+      svg.append(area);
+    }
+  }
+
+  for (const side of displaySides) {
+    if (points.length < 2) continue;
     const line = document.createElementNS("http://www.w3.org/2000/svg", "path");
-    line.setAttribute("d", pathD);
+    line.setAttribute("d", paths.get(side));
     line.setAttribute("fill", "none");
-    line.setAttribute("stroke", curveColor);
-    line.setAttribute("stroke-width", showBlack ? "2" : "1.75");
+    line.setAttribute("stroke", colors[side]);
+    line.setAttribute("stroke-width", "2");
+    if (displaySides.length > 1 && side === -1) line.setAttribute("stroke-dasharray", "4 3");
     svg.append(line);
   }
 
@@ -1945,7 +2000,8 @@ function renderWinrateChart(containerId, curve, currentPly, interactive, totalPl
     for (const pt of points) {
       if (!lessonPlys.has(pt.ply)) continue;
       const mark = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-      mark.setAttribute("cx", pt.x); mark.setAttribute("cy", pt.y);
+      mark.setAttribute("cx", pt.x);
+      mark.setAttribute("cy", padY + (1 - rateFor(pt, displaySides[0])) * spanY);
       mark.setAttribute("r", "3");
       mark.setAttribute("fill", "#c53e25");
       mark.setAttribute("stroke", "#fff");
@@ -1955,13 +2011,16 @@ function renderWinrateChart(containerId, curve, currentPly, interactive, totalPl
   }
 
   if (interactive) {
-    for (const pt of points) {
-      const dot = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-      dot.setAttribute("cx", pt.x); dot.setAttribute("cy", pt.y);
-      dot.setAttribute("r", "1.6");
-      dot.setAttribute("fill", curveColor);
-      dot.setAttribute("fill-opacity", "0.7");
-      svg.append(dot);
+    for (const side of displaySides) {
+      for (const pt of points) {
+        const dot = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+        dot.setAttribute("cx", pt.x);
+        dot.setAttribute("cy", padY + (1 - rateFor(pt, side)) * spanY);
+        dot.setAttribute("r", "1.6");
+        dot.setAttribute("fill", colors[side]);
+        dot.setAttribute("fill-opacity", "0.7");
+        svg.append(dot);
+      }
     }
   }
 
@@ -1976,14 +2035,17 @@ function renderWinrateChart(containerId, curve, currentPly, interactive, totalPl
     svg.append(vline);
   }
 
-  if (curPt) {
-    const marker = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-    marker.setAttribute("cx", curPt.x); marker.setAttribute("cy", curPt.y);
-    marker.setAttribute("r", showBlack ? "3.5" : "3");
-    marker.setAttribute("fill", showBlack ? "#2e2b27" : "#fffdfa");
-    marker.setAttribute("stroke", showBlack ? "#fff" : "#a9583e");
-    marker.setAttribute("stroke-width", showBlack ? "1.4" : "1.6");
-    svg.append(marker);
+  if (shownPt) {
+    for (const side of displaySides) {
+      const marker = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+      marker.setAttribute("cx", shownPt.x);
+      marker.setAttribute("cy", padY + (1 - rateFor(shownPt, side)) * spanY);
+      marker.setAttribute("r", "3.5");
+      marker.setAttribute("fill", side === 1 ? "#2e2b27" : "#fffdfa");
+      marker.setAttribute("stroke", side === 1 ? "#fff" : "#a9583e");
+      marker.setAttribute("stroke-width", side === 1 ? "1.4" : "1.6");
+      svg.append(marker);
+    }
   }
 
   bindWinrateScrub(container, maxPly, scrub, svg);

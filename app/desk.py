@@ -1748,7 +1748,7 @@ class Desk:
         except (OSError, ValueError, tk.TclError) as exc:
             return fail(str(exc) or "导出 SGF 失败。")
 
-    def open_game(self, *, parent=None, notify=True):
+    def open_game(self, *, parent=None, notify=True, review_only=False):
         def fail(message):
             if notify:
                 self.show_error("无法打开棋谱", message)
@@ -1773,10 +1773,10 @@ class Desk:
             if (any(row["id"] == record["id"] for row in self.library_records)
                     or os.path.lexists(SAVES / (record["id"] + ".json"))):
                 record["id"] = new_record_id()
-        opened = self.load_record(record, path=path if local else None, notify=False)
+        opened = self.load_record(record, path=path if local else None, notify=False, review_only=review_only)
         return (True, "") if opened else fail(SWITCH_SAVE_ERROR)
 
-    def open_recent_record(self, record_id, *, notify=True):
+    def open_recent_record(self, record_id, *, notify=True, review_only=False):
         self.recent_record_error = ""
         try:
             record, path = self.record_library.read_saved_entry(record_id)
@@ -1785,14 +1785,14 @@ class Desk:
         except (OSError, ValueError, KeyError, TypeError):
             message = "这份棋谱已变更或无法读取，已刷新棋谱库。"
         else:
-            return self.load_record(record, path=path, from_library=True, notify=notify)
+            return self.load_record(record, path=path, from_library=True, notify=notify, review_only=review_only)
         self.refresh_recent_records()
         self.recent_record_error = message
         if notify:
             self.show_error("无法打开棋谱", message)
         return False
 
-    def load_record(self, record, *, path=None, from_library=False, notify=True):
+    def load_record(self, record, *, path=None, from_library=False, notify=True, review_only=False):
         same_source = self.record_source == (path, record)
         try:
             self.save()
@@ -1804,12 +1804,11 @@ class Desk:
             return False
         if same_source:
             record = self.record  # Saving above may have advanced this particular file.
-        review_only = False
         availability = "ready"
         if from_library:
             availability = self.record_availability(record, self.saved_model_version(record["game"], record["opponent"]))
             status = summarize_record(record)["status"]
-            review_only = not self.can_continue_record(status, availability)
+            review_only = review_only or not self.can_continue_record(status, availability)
         self.record = record
         if hasattr(self, "forbidden_var"):
             self.forbidden_var.set(forbidden_mode(record.get("rules", "")) if record["game"] == "gomoku" else "off")
@@ -2379,7 +2378,9 @@ class Desk:
                     options["model_path"], version = self.engines.go_model(chosen)
                 r = self.engines.go.analyze(moves, settings["visits"], size=s.size, **options)
                 choice = min(r["moveInfos"], key=lambda m: m["order"])
-                before_wr = (r.get("rootInfo") or {}).get("winrate")
+                root_info = r.get("rootInfo") or {}
+                # go_analysis.cfg 请求 reportAnalysisWinratesAs=BLACK。
+                before_wr = root_info.get("winrate")
                 after_wr = choice.get("winrate")
                 from coach import _extract_go_candidates
                 cands = _extract_go_candidates(r, s.size)

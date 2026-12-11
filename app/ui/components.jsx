@@ -10,7 +10,7 @@ const navItems = [
   { value: "report", label: "训练报告" },
 ];
 const tools = [
-  { value: "play", label: "教练提示" },
+  { value: "play", label: "对局模式" },
   { value: "review", label: "棋谱复盘" },
 ];
 const chessTypes = [
@@ -504,11 +504,9 @@ function RecordLibrary({ view, actions, onManage }) {
         const label = record.title || `${recordGames[record.game] || "棋谱"} · ${record.size} 路`;
         const gameMeta = `${recordGames[record.game] || "棋谱"} · ${record.size} 路`;
         const meta = `${record.moves} 手 · ${recordStatuses[record.status] || record.status} · ${record.opponent || "未知对手"} · ${new Date(record.savedAt).toLocaleString("zh-CN")}`;
-        const canResume = record.availability === "ready" && record.status === "playing";
-        const action = record.status === "scoring" ? "继续数子" : canResume ? "续下" : "打开复盘";
         return <li className="recent-record-row record-library-row" key={record.id} data-record-id={record.id}><div className="recent-record-details"><strong>{label}</strong><span>{record.title ? `${gameMeta} · ` : ""}{meta}</span>
           {record.availability !== "ready" && <span className="glass-chip">{record.availability === "legacy" ? "旧版权重" : "原引擎或权重不可用"}</span>}
-        </div><div className="record-library-row-actions"><Button disabled={view.recordLibraryBusy} onClick={() => actions.openRecentRecord(record.id)}>{action}</Button>
+        </div><div className="record-library-row-actions"><Button disabled={view.recordLibraryBusy} onClick={() => actions.openRecentRecord(record.id)}>打开</Button>
           <RecordActions label={`棋谱“${label}”的更多操作`} busy={view.recordLibraryBusy} items={[
             { label: "重命名", onSelect: () => onManage("rename", record, "library") },
             { label: "删除对局", destructive: true, onSelect: () => onManage("delete", record, "library") },
@@ -781,14 +779,18 @@ function CloudTrainingPage({ view, actions }) {
   };
   const boards = cloud.boards || [];
   return <>
+    {portal("glass-contribution-controls", <div className="cloud-buttons">
+      <Button size="md" variant={active ? "glass" : "filled"} aria-haspopup="dialog"
+        onClick={event => { settingsTrigger.current = event.currentTarget; setSettingsOpen(true); }}>
+        {active ? "贡献设置" : "开始贡献…"}
+      </Button>
+      {active && <Button disabled={view.pending || cloud.phase === "stopping"} onClick={actions.stopCloudTraining}>完成后停止</Button>}
+      {active && <Button disabled={view.pending} onClick={actions.forceStopCloudTraining}>立即停止</Button>}
+      <span className="training-launch-compute">算力：{active ? cloud.execution === "remote" ? "远程" : "本机" : remote ? "远程 · " + remote : "本机"}</span>
+    </div>)}
     <section className="report-panel cloud-content" aria-labelledby="cloud-live-title">
       <div className="cloud-live-header">
         <h2 className="report-panel-title" id="cloud-live-title">贡献会话</h2>
-        <div className="cloud-buttons">
-          <Button size="md" aria-haspopup="dialog" onClick={event => { settingsTrigger.current = event.currentTarget; setSettingsOpen(true); }}>贡献设置</Button>
-          {active && <Button disabled={view.pending || cloud.phase === "stopping"} onClick={actions.stopCloudTraining}>完成后停止</Button>}
-          {active && <Button disabled={view.pending} onClick={actions.forceStopCloudTraining}>立即停止</Button>}
-        </div>
       </div>
       <div className="cloud-status" role="status">
         <strong>{cloud.message || "尚未开始贡献。"}</strong>
@@ -1093,15 +1095,15 @@ function DeskControls({ view, actions }) {
         const status = info?.state || "unloaded";
         const indicatorClass = ["ready", "busy"].includes(status) ? " is-ready" : status === "loading" ? " is-loading" : "";
         const label = ["ready", "busy", "loading"].includes(status) ? "关闭 AI" : "启动 AI";
-        return <div className="analysis-shortcut-control">
-          <div className="analysis-shortcut-row">
+        const note = status === "loading" ? "首次加载" : info?.label || "断开";
+        return <div className={`analysis-shortcut-control is-${status}`}>
+          <Button size="lg" className="analysis-shortcut-button" disabled={!info?.canToggle || view.pending}
+            onClick={actions.toggleModelAnalysis}
+            aria-label={`${label}，${info?.message || "模型尚未加载"}`} title={info?.message}>
             <span aria-hidden="true" className={`analysis-indicator${indicatorClass}`} />
-            <Button size="md" disabled={!info?.canToggle || view.pending} onClick={actions.toggleModelAnalysis}
-              aria-label={`${label}，${info?.message || "模型尚未加载"}`}>{label}</Button>
-          </div>
-          <span className="analysis-shortcut-note" role="status" aria-live="polite" title={info?.message}>
-            {status === "loading" ? "首次加载可能需要几分钟" : info?.label || "断开"}
-          </span>
+            <span className="analysis-shortcut-action">{label}</span>
+            <span className="analysis-shortcut-note" role="status" aria-live="polite">{note}</span>
+          </Button>
         </div>;
       })())}
       {portal("glass-model-debug",
@@ -1236,7 +1238,7 @@ function ComponentTemplate() {
             setTrigger(event.currentTarget);
             setOpen(true);
           }}>打开设置</Button>
-          <Button size="md" onClick={() => setActive("play")}>回到教练提示</Button>
+          <Button size="md" onClick={() => setActive("play")}>回到对局模式</Button>
           <Button size="md" disabled>不可用操作</Button>
         </div>
       </section>
