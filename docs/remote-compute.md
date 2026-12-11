@@ -20,11 +20,11 @@ SSH 密码只保存在本次棋习进程内存中，通过加密 SSH 连接验�
 - 可访问的 Linux 主机、开启的 SSH/SFTP 服务、可用账号与密码、主机地址及端口，以及用户主目录的写入空间。主机应允许该账号通过密码认证；若只允许公钥，请继续使用原有 SSH 别名方式。SSH 端口需要从 Windows 端可达；连接服务无法在连接之前由棋习安装。
 - 连接检查会依次使用棋习已安装的环境、`PATH` 中的 `python3`，以及 `~/qixi/.venv`、`~/miniconda3`、`~/anaconda3`、`~/miniforge3`、`/opt/conda` 等常见位置。每个候选都会实际运行并确认版本为 3.10 或更新，因此非交互 SSH 的 `PATH` 没包含 Conda 时也能直接使用现有 Python，不需要重复下载。真实缺失时才点击下载独立的 Python 3.12；自动安装支持 **Linux x86_64、glibc**，远端需要 `tar`，安装在 `~/.qixi/managed/`，不使用 sudo。其他架构或缺少 `tar` 时需要先准备相应运行环境。
 - 五子棋分析与训练需要 PyTorch 和 NumPy。点击安装后会准备独立 Python 环境，并在服务器上安装 NumPy 1.26.4 与所选的 PyTorch 2.5.0 CPU、CUDA 12.4 或 ROCm 6.2 构建；服务器需要可访问相关下载源并预留数 GB 空间。五子棋目前通过 `torch.cuda` 接口使用 NVIDIA CUDA 或兼容的 AMD ROCm；未检测到 GPU 时使用远端 CPU，Intel XPU 尚未接入。
-- 围棋对局与分析需要 KataGo **v1.16.3** 及默认围棋权重。连接检查缺失时，可分别点击安装 OpenCL 引擎和准备模型；模型优先使用本机已校验的文件，否则从官方源下载。也可以自行将引擎放在 `~/qixi/bin/katago-analysis` 或 `PATH`。版本需与当前棋谱模型标识一致。
+- 围棋对局与分析需要 KataGo **v1.16.3** 及默认围棋权重。连接检查缺失时，可分别安装分析引擎和准备模型；模型优先使用本机已校验的文件，否则从官方源下载。分析引擎的自动模式只在远端 PyTorch 检测到 CUDA 12.8/cuDNN 9.8、CUDA 12.5/cuDNN 8.9 或 CUDA 12.1/cuDNN 8.9 时选择对应官方包，无法完全匹配时停止安装，不会自动回退到 OpenCL。Intel、AMD 或已确认需要通用后端的机器可手动选择 OpenCL。也可以自行将引擎放在 `~/qixi/bin/katago-analysis` 或 `PATH`。版本需与当前棋谱模型标识一致。只参与官方贡献时无需安装这套分析引擎或默认围棋模型。
 - 官方贡献需要支持 `contribute` 的官方 KataGo **v1.18.0 或更新版本**，放在 `~/qixi/bin/katago-contribute` 并赋予执行权限，或让符合要求的 `katago` 位于远端 `PATH`。选择与显卡和驱动匹配的 OpenCL、CUDA 或 ROCm 等版本，保留官方包运行所需的依赖；界面中的「显卡选择」可填写对应引擎类型和编号。不要使用不支持贡献的 `+bs50` 构建。主机还需要能访问 `katagotraining.org` 下载模型、获取任务并上传结果。
 - `katago-contribute` 可以是 AppImage。容器或云主机没有 FUSE 时，棋习会先尝试直接运行；发现 AppImage 挂载失败后，自动执行 `--appimage-extract` 解包到 `~/.qixi/managed/appimage-<摘要>/`，再运行解包目录中的入口，不需要安装 FUSE 或使用 sudo。解包只做一次，源文件未变化时复用缓存；首次检查会多花一点时间。
 - 官方贡献的临时配置通过 Linux memfd 交给 KataGo，不在磁盘留下账号密码。检查会实际创建并关闭一个 memfd；Python 未提供 `os.memfd_create` 时会调用系统 libc，因此只缺少 Python 封装不算不支持。
-- 官方贡献引擎可按需下载 OpenCL、CUDA 12.1/cuDNN 9.8 或 ROCm 7.2.4 版本。选择与设备匹配的后端；系统显卡驱动、OpenCL/CUDA/ROCm 运行库及 SSH/SFTP 服务不会自动安装。AppImage 不需要 FUSE，棋习会自动解包运行。如显示引擎已安装但无法运行，需先解决界面提示的系统依赖，再点击「重新检查」。只使用五子棋时不需要 KataGo；只参加官方贡献时不需要 PyTorch。
+- 官方贡献引擎和围棋分析引擎是两套独立的 KataGo。官方贡献可按需下载 OpenCL、CUDA 12.1/cuDNN 9.8 或 ROCm 7.2.4 版本；分析引擎按前述规则自动匹配，也可由用户明确选择 OpenCL。已经用 CUDA 正常贡献并不表示还必须安装 OpenCL。系统显卡驱动、OpenCL/CUDA/ROCm 运行库及 SSH/SFTP 服务不会自动安装。AppImage 不需要 FUSE，棋习会自动解包运行。如显示引擎已安装但无法运行，需先解决界面提示的系统依赖，再点击「重新检查」。只使用五子棋时不需要 KataGo；只参加官方贡献时不需要 PyTorch。
 
 Python 包由本机下载并校验后经 SFTP 上传。KataGo 引擎优先由服务器直接从官方源下载并校验；如果服务器无法下载，则由本机下载后上传。提供的镜像也会经过相同的 SHA-256 校验。五子棋依赖由服务器从 PyTorch 官方源和 Python 包源下载，NumPy 官方源失败时尝试清华镜像。关闭安装弹窗不会取消已开始的任务；关闭棋习可能中断安装，未完成目录会保留，不会覆盖已有用户文件。
 
