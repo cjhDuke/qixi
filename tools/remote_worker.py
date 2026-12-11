@@ -206,14 +206,14 @@ def _model(file, sha):
     raise FileNotFoundError("未找到哈希匹配的五子棋权重")
 
 
-def _position(item):
-    from rules import Position
+def _position(item, forbidden="off"):
+    from rules import Position, normalize_forbidden
     board, turn = item
     if (not isinstance(board, list) or len(board) not in (81, 225)
             or any(type(x) is not int or x not in (-1, 0, 1) for x in board)
             or type(turn) is not int or turn not in (-1, 1)):
         raise ValueError("五子棋局面无效")
-    return Position("gomoku", tuple(board), turn)
+    return Position("gomoku", tuple(board), turn, forbidden=normalize_forbidden(forbidden))
 
 
 def _node(node, depth, *, expand=True):
@@ -246,14 +246,19 @@ def gomoku():
         if req.get("type") == "search":
             positions, visits = req["positions"], req["visits"]
             max_time, exploration = req.get("maxTime", 0), req.get("exploration", 1.5)
+            modes = req.get("forbidden", "off")
+            if type(modes) is str:
+                modes = [modes] * len(positions)
             if (not isinstance(positions, list) or len(positions) > 64
                     or type(visits) is not int or not 1 <= visits <= 100000
                     or type(max_time) not in (int, float) or not math.isfinite(max_time) or not 0 <= max_time <= 600
-                    or type(exploration) not in (int, float) or not math.isfinite(exploration) or not 0.1 <= exploration <= 5):
+                    or type(exploration) not in (int, float) or not math.isfinite(exploration) or not 0.1 <= exploration <= 5
+                    or not isinstance(modes, list) or len(modes) != len(positions)
+                    or any(mode not in ("off", "black", "both", False) for mode in modes)):
                 raise ValueError("五子棋搜索参数无效")
-            result = searches(net, [_position(p) for p in positions], visits,
+            result = searches(net, [_position(p, mode) for p, mode in zip(positions, modes)], visits,
                               max_time=max_time, exploration=exploration)
-            emit({"protocol": 2, "roots": [_node(node, 0) for node in result]})
+            emit({"protocol": 2, "forbidden": True, "roots": [_node(node, 0) for node in result]})
         elif req.get("type") == "predict":
             n = req["n"]
             if type(n) is not int or not 1 <= n <= 2048:

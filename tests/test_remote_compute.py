@@ -114,6 +114,38 @@ class RemoteWorkerTests(unittest.TestCase):
                 if process is not None:
                     process.stderr.close()
 
+    def test_remote_search_honours_renju_forbidden(self):
+        path = APP / "models" / "gomoku-checkpoints" / "round-00050.pt"
+        if not path.is_file():
+            self.skipTest("requires bundled checkpoint")
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        worker = ROOT / "tools" / "remote_worker.py"
+
+        def local(mode, **kwargs):
+            return subprocess.Popen([sys.executable, "-B", "-u", str(worker), mode],
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+        # 落 (7,7) 同时构成横向活三与纵向活三 -> 三三禁手
+        board = [0] * 225
+        for x, y in ((5, 7), (6, 7), (7, 5), (7, 6)):
+            board[y * 15 + x] = 1
+        pos = Position("gomoku", tuple(board), 1, forbidden="black")
+        forbidden_point = 7 * 15 + 7
+        with self.assertRaises(ValueError):
+            pos.play(forbidden_point)
+
+        with patch.object(RemoteCompute, "popen", side_effect=local):
+            net = RemoteGomoku(RemoteCompute("localhost-test"), digest, path.name)
+            try:
+                root = searches(net, [pos], 16)[0]
+                self.assertNotIn(forbidden_point, root.children)
+                self.assertTrue(set(root.children) <= set(pos.legal_moves))
+            finally:
+                process = net.process
+                net.close()
+                if process is not None:
+                    process.stderr.close()
+
 
 if __name__ == "__main__":
     unittest.main()

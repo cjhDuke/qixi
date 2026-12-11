@@ -23,7 +23,7 @@ UI_ROOT = APP_ROOT / "ui"
 REPORT_ROOT = APP_ROOT / "runs" / "local-4060"
 CHECKPOINT_REPORT_ROOT = APP_ROOT / "runs" / "gomoku-v2-50-125-200"
 STATIC_FILES = {"index.html", "layout.css", "glass.css", "desk.js", "board.js",
-                "glisse-controls.js", "component-template.html", "training.js"}
+                "sound.js", "glisse-controls.js", "component-template.html", "training.js"}
 REPORT_FILES = {"metrics.csv", "evaluation-1.html", "evaluation-1.json", "gpu-samples.csv"}
 CHECKPOINT_REPORT_FILES = {"head-to-head-50-125-200.json", "head-to-head-15x15-50-125-200.json"}
 MAX_BODY = 64 * 1024

@@ -220,6 +220,7 @@ class RemoteGomoku:
 
     def remote_search(self, positions, visits, *, max_time=0, exploration=1.5, cancelled=None):
         from az import Node
+        from rules import normalize_forbidden
 
         if len(positions) > 64 or not 1 <= visits <= 100000:
             raise ValueError("远程五子棋搜索超出批量或访问数上限")
@@ -240,11 +241,18 @@ class RemoteGomoku:
                 node.children[move] = decode(child, cells, depth + 1)
             return node
 
-        response = self._request({"type": "search", "positions": [[list(p.board), p.turn] for p in positions],
-                                  "visits": visits, "maxTime": max_time, "exploration": exploration,
-                                  "protocol": 2})
+        modes = [normalize_forbidden(getattr(p, "forbidden", False)) for p in positions]
+        payload = {"type": "search", "positions": [[list(p.board), p.turn] for p in positions],
+                   "visits": visits, "maxTime": max_time, "exploration": exploration,
+                   "protocol": 2}
+        if any(mode != "off" for mode in modes):
+            # 旧的远端 worker 会忽略该字段；用回包确认对方已按禁手规则搜索。
+            payload["forbidden"] = modes
+        response = self._request(payload)
         if cancelled and cancelled():
             raise RuntimeError("模型任务已停止")
+        if "forbidden" in payload and not response.get("forbidden"):
+            raise RuntimeError("远程程序不支持禁手规则，请更新远端棋习代码")
         if response.get("protocol") != 2 and (max_time or exploration != 1.5 or visits > 10000):
             raise RuntimeError("远程程序不支持当前搜索设置，请更新远程棋习代码")
         result = response.get("roots")

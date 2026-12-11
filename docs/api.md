@@ -49,8 +49,23 @@ POST 请求必须是 `application/json`，正文上限 64 KiB，顶层必须为�
 | `pass`、`score`、`resume`、`previous`、`next`、`play`、`review`、`analyze`、`hint`、`restart`、`compare` | 无 | 具体可用性取决于棋种、当前局面、模式和异步任务状态。无效状态按动作错误返回。 |
 | `practiceStep`、`practiceReset`、`practiceExit`、`practiceSave` | 无 | 分别推进当前变化、从题目起点再试、退出到选中的关键手、保存学生试走。 |
 | `practiceLine` | `line` | 切到学生走法 `trial`、实战对照 `actual` 或参考变化 `reference`。 |
+| `listMistakes` | 无 | 返回错题本列表 `mistakes`（按 `updatedAt` 降序，每项含 `kind` 为 `"review"`/`"puzzle"` 与 `puzzleId` 为残局编号或 `null`）与摘要 `mistakeSummary`。 |
+| `setAutoCollectMistakes` | `enabled` | 布尔值；更新并持久化「复盘自动收录恶手」开关，返回 `mistakeSummary`。 |
+| `addLessonMistake` | `index` | 将复盘第 `index` 条关键手手动加入或更新至错题本，返回 `mistakeAdded` 与 `mistakeMessage`。 |
+| `addCurrentMistake` | 无 | 将复盘当前手手动加入或更新至错题本，返回 `mistakeAdded` 与 `mistakeMessage`。 |
+| `addPuzzleMistake` | 无 | 仅在残局练习中可用；将当前残局手动加入错题本，返回 `mistakeAdded`、`mistakeMessage` 与 `mistakeSummary`。 |
+| `startMistake` | `id` | 进入指定错题的独立重做模式（`mode="practice"`，`practice.kind="mistake"`；残局错题切入对应残局练习），不向 `app/games/` 写入临时棋谱。 |
+| `deleteMistake`、`resetMistake` | `id` | 分别删除错题（自动收录错题或残局错题删除后记入忽略键避免重复自动弹回）或重置为未掌握状态，均返回刷新后的 `mistakes` 与 `mistakeSummary`。 |
+| `listPuzzles` | 无 | 返回残局题库列表 `puzzles` 与进度摘要 `puzzleSummary`（含 `total`、`solved`、`attempted`、`unsolved`、`customCount`、`solveRate`、`byGame`）。 |
+| `importPuzzles` | `path`（可选） | 导入 JSON 或围棋 SGF 残局题包；未传 `path` 时弹出文件选择器（取消返回 `{"cancelled": true}`）。成功导入返回 `cancelled: false`、`imported`、`skipped`、`puzzles` 与 `puzzleSummary`。 |
+| `exportPuzzles` | `customOnly`、`path`（均可选） | 导出 JSON 残局题包；`customOnly` 为布尔值（默认 `false`），未传 `path` 时弹出保存框（取消返回 `{"cancelled": true}`）。成功返回 `cancelled: false`、`count` 与 `path`。 |
+| `deleteCustomPuzzle` | `id` | 校验残局编号并删除自定义题（内置题或不存在的编号按动作错误拒绝），返回刷新后的 `puzzles` 与 `puzzleSummary`。 |
+| `startPuzzle` | `id` | 校验残局编号后进入指定残局练习模式（`mode="practice"`，`practice.kind="puzzle"`），加载摆子起始局面且不向 `app/games/` 写入临时棋谱。 |
+| `puzzleHint` | 无 | 仅在残局练习中可用；将提示语写入 `notes`，置 `puzzleHintShown=true` 并在 `marks` 中标出当前正解落子点。 |
+| `puzzleSolution` | 无 | 仅在残局练习中可用；切入正解演示模式（`puzzleSolutionMode=true`，`line="reference"`），展示第 1 手参考变化与说明，后续手数可用 `practiceStep` 推进。 |
+| `puzzleNext` | 无 | 仅在残局练习且 `puzzleNextId` 非空时可用；跳转到下一道待做或同棋种残局题目。 |
 
-状态对象由 `WebDesk.snapshot()` 构造。字段为 `game`（上述棋种标识）、`size`、`board`（扁平棋盘）、`mode`、`turn`、`ended`、`moves`、`total`、`last`、`lastLabel`、`status`、`notes`、`marks`、`dead`、`opponent`、`side`、`opponents`、`canPrevious`、`canNext`、`hintLabel`、`hintDisabled`、`canAnalyze`、`canPass`、`canScore`、`canResume`、`busy`、`lessons`、`selectedLesson`、`branches`、`activeBranch`、`practice`、`pv`、`movePoints`、`curve`、`candidates`。`opponents` 按四种棋种标识映射对手列表。`lessons` 和 `branches` 的条目均含 `index` 和 `ply`。`lessons.ply` 是棋面手数，跳过围棋恢复对弈标记。布尔能力字段用于界面显示，后端仍按实际状态校验动作。`pv` 在复盘且 `stage >= 3` 时返回 AI 参考变化点位数组（过滤 `PASS`），否则返回 `[]`。`movePoints` 返回全盘历史落子点位数组（`PASS` 对应 `None`，用于按需绘制手数标记）。`curve` 返回胜率走势数组 `[{"ply": int, "winrate": float}]`。`candidates` 返回当前选中关键手或 AI 候选点的数组 `[{"point": int, "weight": float}]`。
+状态对象由 `WebDesk.snapshot()` 构造。字段为 `game`（上述棋种标识）、`size`、`board`（扁平棋盘）、`mode`、`turn`、`ended`、`moves`、`total`、`last`、`lastLabel`、`status`、`notes`、`marks`、`dead`、`opponent`、`side`、`opponents`、`canPrevious`、`canNext`、`hintLabel`、`hintDisabled`、`canAnalyze`、`canPass`、`canScore`、`canResume`、`busy`、`lessons`、`selectedLesson`、`branches`、`activeBranch`、`practice`、`pv`、`movePoints`、`curve`、`candidates`、`mistakeSummary`、`collectedLessonPlies`、`mistakeNotice`、`puzzleSummary`。`opponents` 按四种棋种标识映射对手列表。`lessons` 和 `branches` 的条目均含 `index` 和 `ply`。`lessons.ply` 是棋面手数，跳过围棋恢复对弈标记。布尔能力字段用于界面显示，后端仍按实际状态校验动作。`pv` 在复盘且 `stage >= 3` 时返回 AI 参考变化点位数组（过滤 `PASS`），否则返回 `[]`。`movePoints` 返回全盘历史落子点位数组（`PASS` 对应 `None`，用于按需绘制手数标记）。`curve` 返回胜率走势数组 `[{"ply": int, "winrate": float}]`。`candidates` 返回当前选中关键手或 AI 候选点的数组 `[{"point": int, "weight": float}]`。`mistakeSummary` 返回错题本统计 `{"total": int, "unmastered": int, "reviewing": int, "mastered": int, "autoCollect": bool, "puzzleCount": int, "masteryRate": int}`。`puzzleSummary` 返回残局题库统计 `{"total": int, "solved": int, "attempted": int, "unsolved": int, "customCount": int, "solveRate": int, "byGame": {"gomoku_9": {"total": int, "solved": int}, "gomoku_15": ..., "go_9": ..., "go_19": ...}}`。
 
 `modelDebug` 含当前 `settings`、`defaults`、`weights`、`weightDefaults`、`weightOptions`、`weightLabels`、`analysisEnabled`、`analysisDefaults`、`analysisBusyGame`、`importMessage` 和 `last`。`weightLabels` 将每个可选标识映射为显示文字，内置围棋模型会显示文件名。`setModelDebug` 的 `settings` 必须完整包含以下两个对象，不接受额外字段：
 
@@ -76,7 +91,7 @@ POST 请求必须是 `application/json`，正文上限 64 KiB，顶层必须为�
 
 棋谱库按内部编号查找 `app/games/` 的直接子文件，支持自定义文件名和大小写形式的 JSON 扩展名。重复编号优先显示有效的默认命名文件，其余取修改时间最新的一份并提示重复。管理动作校验条目标识与版本，只操作所选文件。库内续下会写回所选文件。外部 JSON 如与库内已有棋谱同编号，使用新编号保存。完整列表、外部文件选择结果和本机文件路径都无需随状态轮询传输。`recentRecords` 和完整列表均含 `title`，空字符串表示默认显示棋种与路数。管理动作的错误字段以空字符串表示成功。
 
-选中关键手后，`restart` 进入 `practice` 模式并保留 `selectedLesson`。其他可重下的普通回放位置仍会建立自由重下分支。练习中的 `practice` 含 `line`、`awaitingMove`、`canStep`、`canCompare`、`canSave`，其他模式下为 `null`。学生的 `place` 或 `pass` 只提交一手。`practiceStep` 可异步计算学生走法的一个应手，也可推进已分析的参考变化一手。`compare` 在练习中切到实战首手，推进时优先显示棋谱记载的应手，缺少记载时显示根据该局面分析的可能应手。`practiceSave` 将学生首手和已展示的试走应手写入原格式的重下分支，同一次作答只保存一次。
+选中关键手后，`restart` 进入 `practice` 模式并保留 `selectedLesson`。其他可重下的普通回放位置仍会建立自由重下分支。练习中的 `practice` 含 `line`、`awaitingMove`、`canStep`、`canCompare`、`canSave`、`kind`（`"review"`、`"mistake"` 或 `"puzzle"`），错题模式还附带 `mistakeId`、`mistakeStatus`、`mistakePassed`、`mistakeStreak`、`mistakeTitle`，残局模式（`practice.kind == "puzzle"`）附带 `puzzleId`、`puzzleTitle`、`puzzleGoal`、`puzzleCategory`、`puzzleDifficulty`、`puzzleStatus`（`"playing"` / `"solved"` / `"failed"`）、`puzzleHintShown`、`puzzleSolutionMode`、`puzzleNextId`、`puzzleInMistakes`、`canCollectPuzzle` 以及关联错题状态字段（`mistakeId`、`mistakeStatus`、`mistakePassed`、`mistakeStreak`），且 `canCompare` 与 `canSave` 为 `false`，其他模式下 `practice` 为 `null`。学生的 `place` 或 `pass` 只提交一手；残局模式下连续正解会自动落出对手应手，走错置为 `"failed"` 并记录尝试次数（开启自动收录且未被忽略时自动收录至错题本），五子棋通关或正解演示末尾未连五时 `marks` 会附带 `puzzle_threat_marks` 计算的后续杀点，可通过 `puzzleHint` 在 `marks` 标出当前正解点或通过 `puzzleSolution` 配合 `practiceStep` 演示参考正解。`practiceStep` 在关键手/错题练习中可异步计算学生走法的一个应手，也可推进已分析的参考变化一手；残局失败后也可调用 `practiceStep` 基于初始摆子分析对手应手。`compare` 在练习中切到实战首手，推进时优先显示棋谱记载的应手，缺少记载时显示根据该局面分析的可能应手。`practiceSave` 将学生首手和已展示的试走应手写入原格式的重下分支，同一次作答只保存一次；错题与残局模式下 `canSave` 为 `false`。
 
 普通 `branch` 模式沿用原棋谱的执子和对手。AI 根据原局前缀与分支着手自动应一手，双方走法写入当前分支。轮到 AI 时玩家无法落子或停着。切换分支、对照实战或返回原局会使待处理的分支应手失效。引擎不可用或权重版本不符时，在 `status` 中给出提示。
 

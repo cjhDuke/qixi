@@ -20,7 +20,7 @@ body { isolation:isolate; background:#f8f7f3; }
 .top-actions { width:calc(var(--rail-width) - 2 * var(--rail-inset)); padding:0; }
 .top-actions > button { width:100%; }
 .top-actions .lg-button[data-variant="filled"] { isolation:isolate; }
-#glass-analysis-shortcut { flex:0 1 170px; min-width:0; }
+#glass-analysis-shortcut { flex:0 1 150px; min-width:0; }
 .analysis-shortcut-control { display:grid; justify-items:center; gap:2px; }
 .analysis-shortcut-row { display:flex; align-items:center; justify-content:center; gap:7px; }
 .analysis-indicator { width:11px; height:11px; flex:none; border-radius:50%; background:#f23d38;

@@ -4,7 +4,8 @@ from dataclasses import dataclass
 from az import best, searches, variation
 from engines import go_point
 from evaluation import wins
-from rules import PASS, RESUME, Position, group, label, liberties, line, replay
+from rules import (PASS, RESUME, Position, applies_forbidden, forbidden_reason, group, label,
+                   liberties, line, replay)
 
 
 @dataclass
@@ -18,16 +19,23 @@ class Lesson:
     candidates: tuple = ()
 
 
+def _legal_for(state, color, points):
+    """按 color 过滤本方禁手点；无禁手规则时原样返回。"""
+    if state.game == "gomoku" and applies_forbidden(state.forbidden, color):
+        return [p for p in points if forbidden_reason(state.board, p, state.size, color) is None]
+    return list(points)
+
+
 def practice_reply(engines, history, state, load_gomoku, *, use_model=True, go_model_path=None,
-                   cancelled=None) -> int | None:
+                   cancelled=None, initial_stones=None, initial_player=None) -> int | None:
     """为练习首手生成一手合法应手；确定性五子棋战术优先于搜索。"""
     if state.ended:
         return None
     if state.game == "gomoku":
-        own_wins = wins(state, state.turn)
+        own_wins = _legal_for(state, state.turn, wins(state, state.turn))
         if own_wins:
             return own_wins[0]
-        enemy_wins = wins(state, -state.turn)
+        enemy_wins = _legal_for(state, -state.turn, wins(state, -state.turn))
         if len(enemy_wins) == 1:
             return enemy_wins[0]
         if not use_model:
@@ -49,6 +57,10 @@ def practice_reply(engines, history, state, load_gomoku, *, use_model=True, go_m
     options = {"model_path": go_model_path} if go_model_path is not None else {}
     if cancelled:
         options["cancelled"] = cancelled
+    if initial_stones is not None:
+        options["initial_stones"] = initial_stones
+    if initial_player is not None:
+        options["initial_player"] = initial_player
     analysis = engines.go.analyze(history, 120, size=state.size, **options)
     candidates = analysis.get("moveInfos") or []
     try:
@@ -112,8 +124,8 @@ def practice_commentary(start, first_move, reply, detail="", *, reference_move=N
 
 
 def gomoku_lesson(net, state, ply, actual, *, cancelled=None):
-    attack = wins(state, state.turn)
-    threats = wins(state, -state.turn)
+    attack = _legal_for(state, state.turn, wins(state, state.turn))
+    threats = _legal_for(state, -state.turn, wins(state, -state.turn))
     if attack and actual not in attack:
         p = attack[0]
         cands = tuple({"point": q, "weight": 1.0} for q in attack[:6])
@@ -185,8 +197,8 @@ def go_lesson(engine, states, moves, ply, actual, cache, *, model_path=None, can
 
 
 def lessons(engines, game, moves, player, live=False, trial=None, cancelled=None, *, size=None,
-            use_model=True, go_model_path=None):
-    states = replay(game, moves, size)
+            use_model=True, go_model_path=None, forbidden=False):
+    states = replay(game, moves, size, forbidden=forbidden)
     if game == "go" and not use_model:
         return []
     net = None
@@ -279,10 +291,10 @@ def eval_gomoku_policy(net, state, top_k=6):
     """用单次神经网络前向推理返回五子棋当前盘面的 Top-K 候选点及归一化权重（~3-4ms）。"""
     if net is None or state.ended:
         return []
-    attack = wins(state, state.turn)
+    attack = _legal_for(state, state.turn, wins(state, state.turn))
     if attack:
         return [{"point": int(q), "weight": 1.0} for q in attack[:top_k]]
-    threats = wins(state, -state.turn)
+    threats = _legal_for(state, -state.turn, wins(state, -state.turn))
     if len(threats) == 1:
         return [{"point": int(threats[0]), "weight": 1.0}]
 
@@ -304,6 +316,11 @@ def eval_gomoku_policy(net, state, top_k=6):
         logits, _ = predict_15(net, planes) if size == 15 else net(planes)
     scores = logits[0].cpu().numpy()
     legal = np.flatnonzero(board == 0)
+    if applies_forbidden(state.forbidden, state.turn):
+        allowed = np.asarray(
+            [p for p in legal.tolist() if forbidden_reason(state.board, int(p), size, state.turn) is None],
+            dtype=np.int64)
+        legal = allowed
     if legal.size == 0:
         return []
     legal_scores = scores[legal]
@@ -326,11 +343,11 @@ def eval_gomoku_policy(net, state, top_k=6):
     return out
 
 
-def gomoku_curve(net, moves, size):
+def gomoku_curve(net, moves, size, forbidden=False):
     """用单次批量推理计算五子棋历史着法（1..N 手）的黑方胜率曲线。"""
     if net is None or not moves:
         return []
-    states = replay("gomoku", moves, size)
+    states = replay("gomoku", moves, size, forbidden=forbidden)
     ply_states, ply_nums = [], []
     move_num = 0
     for ply in range(1, len(states)):
@@ -346,8 +363,8 @@ def gomoku_curve(net, moves, size):
 
 
 def analyze_review(engines, game, moves, player, *, trial=None, cancelled=None, size=None,
-                   use_model=True, go_model_path=None):
-    states = replay(game, moves, size)
+                   use_model=True, go_model_path=None, forbidden=False):
+    states = replay(game, moves, size, forbidden=forbidden)
     if game == "go" and not use_model:
         return [], [], {}
     net = None
