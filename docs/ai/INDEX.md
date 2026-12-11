@@ -18,6 +18,8 @@ GitHub 的 `Windows checks` 在针对 `main` 的 PR 和 `main` 更新时运行�
 
 改界面时，第 1 手落子、回放、分支、原局返回以及开局弹窗的选择都应通过本机接口验证。底图缓存在绘制层，棋规由 Python 后端执行。界面资源和模板均可离线加载。
 
+复盘的「推荐变化」由 `Desk.analyze_variations` 为当前局面异步调用 `coach.position_variations`。围棋使用 KataGo 每个候选的胜率和变化，五子棋分别搜索候选后的局面；分析层给出当前行棋方估计胜率，快照另换算 `blackWinrate`，供棋盘胜率点、候选列表和复盘胜率图统一按黑方显示。`coach.variation_preview` 按棋规回放各候选，快照缓存预览；Web 和 Tk 棋盘显示胜率点并支持悬停临时查看编号变化、点击固定，显示数量可在 1–6 内调节，预览不写入棋谱。结果按棋谱、手数和模型绑定，模型关闭或切换后失效。对局和重下分支的教练提示只展示当前玩家的首手；对局可开启沉浸式布局。回归见 `tests/test_variation_review.py` 和 `tests/test_review_ui.js`。
+
 手动点击关键手和分析完成后自动选中首条结果共用 `Desk.select_lesson`，都会跳到该手落子前的局面。Desk 记录选中项，Tk 更新列表控件，Web 通过快照的 `selectedLesson` 发布。`tests/test_web_review.py` 覆盖两个入口。
 
 选中关键手后，「从此处重下」进入临时练习，学生提交一手后手动展示应手。试走、实战对照和参考变化共用 `Desk` 的练习状态，从同一个棋谱前缀开始。`coach.practice_reply` 按当前线路求应手，`practice_commentary` 从棋规、盘面变化和原分析生成讲解。切题和退出沿用任务编号丢弃旧结果，只有「保存为分支」会写入练习变化。常规重下仍走原棋谱分支。`tests/test_practice_coach.py` 和 `tests/test_web_review.py` 覆盖应手、线路、终局、取消和存档。

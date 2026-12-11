@@ -2,7 +2,17 @@
 
 const byId = id => document.getElementById(id);
 const session = document.querySelector('meta[name="qixi-session"]')?.content;
-const boardView = window.createQixiBoard(byId("board"), point => runAction("place", { point }));
+const boardView = window.createQixiBoard(byId("board"), point => {
+  if (state?.mode === "review") {
+    const index = (state.variationReview?.options || []).findIndex(item => item.point === point);
+    if (index >= 0) {
+      clearVariationHover();
+      runAction("selectVariation", { index });
+    }
+    return;
+  }
+  runAction("place", { point });
+}, point => setVariationHover("board", point));
 const gameNames = { go19: "围棋", go9: "围棋", gomoku: "9 路五子棋", gomoku15: "15 路五子棋" };
 const gameLabels = { go19: "19 路围棋", go9: "9 路围棋", gomoku: "9 路五子棋", gomoku15: "15 路五子棋" };
 const gameRules = {
@@ -22,6 +32,7 @@ let modelDebugOpen = false;
 let modelDebugTrigger;
 let notice;
 let mainView = "play";
+let immersive = false;
 let pending = false;
 let requestVersion = 0;
 let connectionLost = false;
@@ -82,28 +93,63 @@ function currentBoardStyleLabel() {
 }
 
 loadBoardStyle();
+let variationHover = null;
+
+function variationContext(next) {
+  if (next?.mode !== "review") return "";
+  const data = next.variationReview;
+  return JSON.stringify([next.game, next.size, next.moves, next.turn, next.board,
+    data?.busy, data?.canAnalyze, data?.count, data?.options]);
+}
+
+function clearVariationHover() {
+  variationHover = null;
+  boardView.resetHover();
+}
+
+// 键盘或点击固定后，若指针仍停在另一候选上，应立即显示新固定的变化。
+function settleVariationHover(options) {
+  if (variationHover?.source !== "board") return;
+  const option = (options || []).find(item => item.point === variationHover.point);
+  if (!option) clearVariationHover();
+}
 
 function updateText(element, value) {
   const text = String(value ?? "");
   if (element.textContent !== text) element.textContent = text;
 }
 
+function renderImmersive() {
+  const enabled = state?.mode === "play" && mainView === "play";
+  if (!enabled) immersive = false;
+  const button = byId("immersive-toggle");
+  button.hidden = !enabled;
+  button.setAttribute("aria-pressed", String(immersive));
+  updateText(button, immersive ? "退出沉浸" : "进入沉浸");
+  byId("desk").classList.toggle("immersive", immersive);
+  byId("side-rail").hidden = immersive;
+}
+
+byId("immersive-toggle").addEventListener("click", () => {
+  if (state?.mode !== "play" || mainView !== "play") return;
+  immersive = !immersive;
+  renderImmersive();
+});
+
 function applyState(next, origin) {
   const text = JSON.stringify(next);
   if (stateText === text && !connectionLost) return;
-
   // Track move / capture / game over sounds
-  if (state && next && window.QixiSound) {
+  const sound = typeof window === "undefined" ? null : window.QixiSound;
+  if (state && next && sound) {
     const prevGameId = state.recordId || `${state.game}:${state.size}:${state.opponent}:${state.side}`;
     const nextGameId = next.recordId || `${next.game}:${next.size}:${next.opponent}:${next.side}`;
     const sameGame = prevGameId === nextGameId && lastTrackedGameId === nextGameId;
-
     if (sameGame) {
       const prevBoard = Array.isArray(state.board) ? state.board : [];
       const nextBoard = Array.isArray(next.board) ? next.board : [];
       const prevMoves = state.moves ?? 0;
       const nextMoves = next.moves ?? 0;
-
       if (prevBoard.length === nextBoard.length && nextBoard.length > 0 && nextMoves > prevMoves) {
         let addedCount = 0;
         let removedCount = 0;
@@ -114,28 +160,27 @@ function applyState(next, origin) {
           if (!p && n) addedCount++;
         }
         if (removedCount > 0 && addedCount > 0) {
-          window.QixiSound.playCapture();
+          sound.playCapture();
         } else if (addedCount > 0) {
-          window.QixiSound.playStone();
+          sound.playStone();
         }
       }
-
       if (!state.ended && next.ended) {
         setTimeout(() => {
-          window.QixiSound.playGameOver();
+          sound.playGameOver();
         }, 160);
       }
       if (next.status && next.status !== state.status
           && /禁手|不能落子|自杀|重复历史/.test(next.status)) {
-        window.QixiSound.playInvalid();
+        sound.playInvalid();
       }
     }
-
     lastTrackedGameId = nextGameId;
   } else if (next) {
     lastTrackedGameId = next.recordId || `${next.game}:${next.size}:${next.opponent}:${next.side}`;
   }
 
+  if (variationContext(next) !== variationContext(state)) clearVariationHover();
   state = next;
   stateText = text;
   connectionLost = false;
@@ -180,7 +225,9 @@ async function runAction(action, args = {}, origin) {
   pending = true;
   requestVersion += 1;
   try {
-    applyState(await api("/api/action", { action, args }), origin);
+    const next = await api("/api/action", { action, args });
+    settleVariationHover(next.variationReview?.options);
+    applyState(next, origin);
     return true;
   } catch (error) {
     if (action === "place" && window.QixiSound) {
@@ -481,6 +528,7 @@ function closeRecordLibrary(onClose) {
 }
 
 function showOpenedGame() {
+  clearVariationHover();
   mainView = "play";
   closeRecordLibrary(() => {
     window.scrollTo(0, 0);
@@ -615,14 +663,17 @@ const actions = {
     }
   },
   training(trigger) {
+    clearVariationHover();
     mainView = "training";
     render(trigger?.getBoundingClientRect());
   },
   contribute(trigger) {
+    clearVariationHover();
     mainView = "contribute";
     render(trigger?.getBoundingClientRect());
   },
   report(trigger) {
+    clearVariationHover();
     mainView = "report";
     render(trigger?.getBoundingClientRect());
   },
@@ -774,6 +825,137 @@ const actions = {
 
 const lessonList = byId("lessons");
 let lessonSignature;
+const variationList = byId("variation-list");
+let variationSignature;
+
+byId("variation-analyze").addEventListener("click", () => {
+  clearVariationHover();
+  runAction("analyzeVariations");
+});
+byId("variation-reset").addEventListener("click", () => {
+  clearVariationHover();
+  runAction("selectVariation", { index: null });
+});
+byId("variation-count").addEventListener("change", async event => {
+  const count = Number(event.currentTarget.value);
+  clearVariationHover();
+  renderVariationDisplay();
+  await runAction("setVariationCount", { count });
+  // 若动作被拒绝或另一个动作正在等待，则恢复后端的实际数值。
+  if (state) renderVariations();
+});
+
+function activeVariation() {
+  const data = state?.mode === "review" && mainView === "play" ? state.variationReview : null;
+  const options = data?.options || [];
+  const index = variationHover == null ? -1 : options.findIndex(item => item.point === variationHover.point);
+  const hovered = index >= 0 && options[index].preview ? options[index] : null;
+  const preview = hovered?.preview || data?.preview || null;
+  const activeIndex = hovered ? index : preview ? data.selected : null;
+  return { data, options, hovered, preview, activeIndex };
+}
+
+// 复盘统一按黑方视角显示胜率；后端已给出 blackWinrate，旧快照按行棋方换算兜底。
+function variationBlackRate(data, item) {
+  if (typeof item.blackWinrate === "number") return item.blackWinrate;
+  if (typeof item.winrate !== "number") return null;
+  return data?.color === 1 ? item.winrate : 1 - item.winrate;
+}
+
+function setVariationHover(source, point) {
+  if (point == null && variationHover?.source !== source) return;
+  const data = state?.mode === "review" && mainView === "play" ? state.variationReview : null;
+  const option = point == null ? null : (data?.options || []).find(item => item.point === point);
+  const next = option?.preview ? { source, point } : null;
+  if (variationHover?.source === next?.source && variationHover?.point === next?.point) return;
+  variationHover = next;
+  renderVariationDisplay();
+}
+
+function renderVariationBoard(style) {
+  if (!state) return;
+  const { data, options, preview, activeIndex, hovered } = activeVariation();
+  const boardStyle = style || state.boardStyle;
+  // 悬停时只看当前这条变化，避免其他胜率点混在编号棋谱上。
+  const reviewCandidates = hovered ? [] : options.filter(item => Number.isInteger(item.point) && item.point >= 0)
+    .map(item => ({ point: item.point, winrate: variationBlackRate(data, item),
+      active: item === options[activeIndex] }));
+  boardView.render(preview
+    ? { ...state, board: preview.board, last: null, marks: [], dead: [], pv: [],
+      movePoints: preview.movePoints, showMoveNumbers: true, showHeatmap: false,
+      boardStyle, reviewCandidates, variationPreview: true }
+    : { ...state, pv: options.length ? [] : state.pv, marks: options.length ? [] : state.marks,
+      showMoveNumbers, showHeatmap: options.length ? false : showHeatmap,
+      candidates: options.length ? [] : state.candidates, boardStyle,
+      reviewCandidates, variationPreview: false });
+}
+
+// 指针移动只刷新棋盘和变化文案，不重绘 React 控件、不访问后端。
+function renderVariationDisplay(style) {
+  if (!state) return;
+  const { data, options, hovered, preview } = activeVariation();
+  if (data) {
+    const status = data.busy ? "正在分析当前局面…"
+      : hovered ? `悬停预览 ${hovered.label}：仅显示该变化，点击可固定。`
+        : preview ? "已固定变化：悬停其他选点可预览，移开后恢复。"
+          : options.length ? "棋盘数字为黑方估计胜率；悬停预览，点击固定。"
+            : data.canAnalyze ? "分析当前局面，查看推荐选点和变化。" : "当前局面无法分析，请检查棋局状态和模型开关。";
+    updateText(byId("variation-status"), status);
+    byId("variation-sequence").hidden = !preview;
+    byId("variation-reset").hidden = !data.preview;
+    if (preview) updateText(byId("variation-sequence"), "变化手数：" + preview.sequence.map((name, i) => `${i + 1}. ${name}`).join("  "));
+  }
+  renderVariationBoard(style);
+}
+
+function renderVariations() {
+  const data = state.variationReview;
+  byId("variation-review").hidden = state.mode !== "review";
+  if (!data) return;
+  if (variationHover && !(data.options || []).some(item => item.point === variationHover.point)) {
+    clearVariationHover();
+  }
+  byId("variation-analyze").disabled = !data.canAnalyze || pending;
+  const count = byId("variation-count");
+  count.value = String(data.count ?? 6);
+  count.disabled = pending || state.busy;
+  updateText(byId("variation-count-status"), data.options.length < (data.count ?? 6)
+    ? `当前 ${data.options.length} 个` : "");
+  const signature = JSON.stringify([data.color, data.options]);
+  if (signature !== variationSignature) {
+    variationSignature = signature;
+    variationList.replaceChildren(...data.options.map((item, index) => {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "lesson glass-control";
+      row.dataset.index = index;
+      const name = document.createElement("span");
+      name.textContent = item.label;
+      const value = document.createElement("span");
+      const rate = variationBlackRate(data, item);
+      value.textContent = rate == null ? "胜率暂无" : `黑胜率 ${(rate * 100).toFixed(1)}%`;
+      row.append(name, value);
+      row.addEventListener("pointerenter", event => {
+        if (event.pointerType !== "touch") setVariationHover("list", item.point);
+      });
+      row.addEventListener("pointerleave", () => setVariationHover("list", null));
+      row.addEventListener("focus", () => {
+        if (row.matches(":focus-visible")) setVariationHover("list", item.point);
+      });
+      row.addEventListener("blur", () => setVariationHover("list", null));
+      row.addEventListener("click", async () => {
+        // 列表选择固定变化；指针若还停在同一行，不能继续用悬停遮住固定结果。
+        clearVariationHover();
+        await runAction("selectVariation", { index });
+      });
+      return row;
+    }));
+  }
+  for (const row of variationList.children) {
+    row.disabled = pending || state.busy;
+    row.setAttribute("aria-pressed", String(Number(row.dataset.index) === data.selected));
+  }
+}
 
 function renderLessons() {
   const signature = JSON.stringify(state.lessons);
@@ -845,6 +1027,7 @@ function render(origin) {
   const pages = { play: byId("desk"), training: byId("training-view"), contribute: byId("contribution-view"), report: byId("report-view") };
   const page = pages[mainView];
   const pane = byId(reviewing ? "review" : "coach");
+  renderImmersive();
   const revealingPage = page.hidden;
   const reveal = revealingPage ? page : mainView === "play" && pane.hidden ? pane : null;
   for (const [name, element] of Object.entries(pages)) element.hidden = name !== mainView;
@@ -945,11 +1128,12 @@ function render(origin) {
     updateText(byId("summary-side"), state.side);
     byId("side-stone").classList.toggle("light", state.side === "执白");
     renderLessons();
+    renderVariations();
     byId("branch-empty").hidden = state.branches.length !== 0;
     renderRecentRecordMessages();
     renderWinrateChart("winrate-chart-play", reviewing ? [] : state.curve, state.moves, false);
     renderWinrateChart("winrate-chart-review", reviewing ? state.curve : [], state.moves, true);
-    boardView.render({ ...state, showMoveNumbers, showHeatmap, boardStyle });
+    renderVariationDisplay(boardStyle);
   }
 
   window.renderQixiGlass({
@@ -1048,8 +1232,8 @@ function renderWinrateChart(containerId, curve, currentPly, interactive) {
   const height = 60;
   const padY = 4;
   const spanY = height - padY * 2;
-  // 手数包含停着、排除恢复标记；尚未落子时默认显示黑方。
-  const showBlack = currentPly === 0 || currentPly % 2 === 1;
+  // 手数包含停着、排除恢复标记；复盘固定黑方，对局显示刚落子一方。
+  const showBlack = interactive || currentPly === 0 || currentPly % 2 === 1;
   const sideName = showBlack ? "黑" : "白";
   const curveColor = showBlack ? "#2e2b27" : "#a9583e";
   const maxPly = Math.max(...curve.map(pt => pt.ply), 1);
@@ -1076,7 +1260,7 @@ function renderWinrateChart(containerId, curve, currentPly, interactive) {
   const head = document.createElement("div");
   head.className = "winrate-chart-head";
   const labelSpan = document.createElement("span");
-  labelSpan.textContent = interactive ? "胜率 · 点击跳转" : "实时胜率";
+  labelSpan.textContent = interactive ? "黑方胜率 · 点击跳转" : "实时胜率";
 
   const legend = document.createElement("span");
   legend.className = "winrate-legend";

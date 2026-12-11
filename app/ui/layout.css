@@ -52,6 +52,15 @@ h1,h2,p { margin:0; }
 .page-head-actions { display:flex; align-items:center; justify-content:flex-end; gap:8px; flex-wrap:wrap; }
 .sample-label { color:var(--muted); font-size:14px; }
 .workspace { display:grid; grid-template-columns:minmax(0,1fr) var(--rail-width); gap:var(--workspace-gap); align-items:start; }
+.immersive-toggle { min-height:34px; padding:4px 10px; font-size:13px; white-space:nowrap; }
+#desk.immersive .workspace { grid-template-columns:minmax(0,1fr); justify-items:center; }
+#desk.immersive .board-card { width:min(100%, 1000px); }
+
+/* 比玻璃样式的 .board-canvas 优先级更高；矮屏允许滚动查看。 */
+#desk.immersive .board-canvas { width:min(100%, 880px, max(340px, calc(100dvh - 180px))); }
+@media (max-width:710px) {
+  #desk.immersive .board-card { width:100%; padding-inline:10px; }
+}
 .recent-records { margin:20px 0 0; padding:16px 18px; border:1px solid var(--line); border-radius:12px; background:rgba(255,253,250,.72); }
 .recent-records-head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:8px; }
 .recent-records-head h2 { font-size:18px; font-weight:400; }
@@ -140,6 +149,12 @@ h1,h2,p { margin:0; }
 .lesson { display:flex; align-items:center; justify-content:space-between; gap:8px; min-height:32px; padding:0 7px; margin-inline:-7px; border:0; border-radius:6px; background:transparent; text-align:left; color:var(--ink); font-variant-numeric:tabular-nums; }
 .lesson[aria-pressed="true"] { background:var(--card); color:#753d2c; }
 .lesson span:last-child,.note { color:var(--muted); }
+.variation-button,.variation-reset { min-height:32px; padding:0 9px; font-size:13px; }
+.variation-count-row { display:flex; align-items:center; gap:8px; margin-top:8px; font-size:13px; }
+.variation-count-row select { min-width:64px; min-height:30px; padding:2px 6px; border-radius:6px; color:var(--ink); }
+.variation-note,.variation-sequence { margin:7px 0; font-size:13px; line-height:1.5; overflow-wrap:anywhere; }
+.variation-reset { margin-top:4px; }
+.variation-button:disabled { opacity:.5; }
 .review-actions { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:var(--control-gap); }
 .review-actions .button { padding-inline:0; min-width:0; }
 .practice-panel { position:relative; margin-top:0; padding:12px; border:1px solid var(--line); border-radius:9px; background:rgba(245,240,232,.58); }

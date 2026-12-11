@@ -1,6 +1,6 @@
 # 架构概览
 
-棋习是 Windows 本机桌面程序。`app/desk.py` 创建 Tk 根窗口与 `Desk`，负责棋局生命周期、棋谱、复盘、训练权重导入和工作线程。`app/rules.py` 实现围棋/五子棋规则与棋谱回放，`app/engines.py` 管理 KataGo 子进程及五子棋 checkpoint，`app/az.py` 提供五子棋推理，`app/coach.py` 生成教练提示。界面资源位于 `app/ui/`。
+棋习是 Windows 桌面程序。`app/desk.py` 创建 Tk 根窗口与 `Desk`，负责棋局生命周期、棋谱、复盘、训练权重导入和工作线程。`app/rules.py` 实现围棋/五子棋规则与棋谱回放，`app/engines.py` 管理 KataGo 子进程及五子棋 checkpoint，`app/az.py` 提供五子棋推理，`app/coach.py` 生成教练提示和复盘变化。界面资源位于 `app/ui/`。
 
 ## 界面与线程边界
 
@@ -14,7 +14,8 @@
 
 - 用户棋谱 JSON 存放于 `app/games/`。读入时验证棋种规则、落子回放、分支起点和死子坐标。复盘分支与原对局数据分开维护。
 - 内置五子棋权重与清单在 `app/models/gomoku-checkpoints/`。训练/评测报告位于 `app/runs/`。Web 报告只通过主机允许名单中的静态文件提供。
-- Web 会话状态是从 `Desk` 生成的内存快照。棋谱和模型等文件各自仍由业务层管理。程序没有部署服务端或远程后端。
+- Web 会话状态是从 `Desk` 生成的内存快照。棋谱和模型等文件各自仍由业务层管理，本机 HTTP 服务只用于桌面界面。用户可选配 SSH 算力运行对弈、分析或训练；`app/remote_compute.py` 与 `tools/remote_worker.py` 负责远程通信，棋谱仍留在 Windows。
+- `app/training.py` 管理五子棋自对弈训练，`app/cloud_training.py` 管理官方 KataGo 贡献客户端；两者与对局界面和模型分析分别管理，贡献客户端需要联网。
 - `tools/build_offline_zip.py` 从源码树的显式资源清单及 `runtime/` 收集文件，验证后生成离线 ZIP。它要求预先存在嵌入式 CPython、Tcl/Tk、CPU PyTorch、CPU Eigen KataGo 等资源。源码仓库本身不保证这些第三方二进制均随 Git 克隆提供。
 
 开发 KataGo 安装脚本 `app/setup_katago.py` 下载 OpenCL 包。离线分发清单使用 Eigen CPU KataGo，二者用途和产物不同，官方 CPU 发布链接见 [第三方说明](../app/第三方说明.txt)。源码开发与离线构建命令见[开发指南](development.md)，界面组件约定见 [UI 组件](ui-components.md)，关键文件导航见 [代码索引](ai/INDEX.md)。

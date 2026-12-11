@@ -461,6 +461,19 @@ class WebDesk(Desk):
                     "practiceStep": self.practice_step, "practiceReset": self.practice_reset,
                     "practiceExit": self.practice_exit, "practiceSave": self.practice_save,
                 }[action]()
+        elif action == "analyzeVariations":
+            self._args(args)
+            self.analyze_variations()
+        elif action == "setVariationCount":
+            self._args(args, ("count",))
+            if self.mode != "review":
+                raise ValueError("当前不在复盘模式")
+            self.set_variation_count(args["count"])
+        elif action == "selectVariation":
+            self._args(args, ("index",))
+            if self.mode != "review":
+                raise ValueError("当前不在复盘模式")
+            self.select_variation(args["index"])
         elif action in ("lesson", "branch", "jump"):
             if action == "lesson":
                 self._args(args, ("index",))
@@ -513,7 +526,8 @@ class WebDesk(Desk):
         gomoku_opponents = self.opponent_choices("gomoku")
         marks = set(s.winning)
         if self.card and self.stage >= 2:
-            marks.update(self.card.region)
+            marks.update(point for point in self.card.region
+                         if self.mode not in ("play", "branch") or s.board[point] != 0 or point in self.card.pv[:1])
         if self.mode == "practice" and getattr(self, "practice", None) and getattr(self.practice, "puzzle_id", None):
             seq = (list(self.practice.reference[:self.practice.reference_steps])
                    if self.practice.puzzle_solution_mode else list(self.practice.puzzle_moves))
@@ -527,7 +541,8 @@ class WebDesk(Desk):
             if (done_play or done_demo) and s.game == "gomoku" and not s.winning:
                 marks.update(puzzle_threat_marks(s, self.practice.puzzle_turn))
         cursor = self.record["branches"][self.branch]["ply"] if self.mode == "branch" else self.cursor
-        pv = [p for p in self.card.pv if p != PASS] if self.card and self.stage >= 3 else []
+        line = self.card.pv[:1] if self.card and self.mode in ("play", "branch") else self.card.pv if self.card else []
+        pv = [p for p in line if p != PASS] if self.stage >= 3 else []
         move_points = [None if p == PASS else p for p in counted]
         analysis_enabled = getattr(self, "model_analysis_enabled", MODEL_ANALYSIS_DEFAULTS)[s.game]
         curve = list(self.review_curve) if analysis_enabled else []
@@ -590,6 +605,7 @@ class WebDesk(Desk):
             "branchRevision": self.branch_revision,
             "activeBranch": self.branch if self.mode == "branch" else None,
             "pv": pv,
+            "variationReview": self.variation_snapshot(),
             "movePoints": move_points,
             "curve": curve,
             "candidates": candidates,

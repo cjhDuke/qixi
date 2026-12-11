@@ -14,12 +14,15 @@
     };
   }
 
-  function createQixiBoard(canvas, onMove) {
+  function createQixiBoard(canvas, onMove, onHover) {
     if (!canvas || typeof canvas.getContext !== 'function') {
       throw new TypeError('createQixiBoard requires a canvas element');
     }
     if (typeof onMove !== 'function') {
       throw new TypeError('createQixiBoard requires an onMove callback');
+    }
+    if (onHover != null && typeof onHover !== 'function') {
+      throw new TypeError('onHover must be a callback');
     }
 
     const ctx = canvas.getContext('2d');
@@ -39,6 +42,7 @@
     let drawnKey = '';
     let focused = false;
     let pointerInside = false;
+    let reportedHover = null;
     const live = document.createElement('span');
     live.setAttribute('aria-live', 'polite');
     live.setAttribute('aria-atomic', 'true');
@@ -348,7 +352,8 @@
       const positionText = target == null ? '' : `，光标 ${pointName(target)}`;
       const inputText = state.mode === 'practice'
         ? state.awaitingMove ? '请落下一手。' : '当前线路不可落子，请使用练习操作。'
-        : '方向键移动，回车或空格落子。';
+        : state.mode === 'review' ? '方向键移动，回车或空格选择推荐点。'
+          : '方向键移动，回车或空格落子。';
       const title = `${state.size} 路棋盘，${modeText}${state.ended ? '，已结束' : ''}${positionText}。${inputText}`;
       canvas.setAttribute('aria-label', title);
       live.textContent = target == null ? inputText : `光标位于 ${pointName(target)}。${inputText}`;
@@ -570,6 +575,43 @@
           posCtx.restore();
         }
       }
+      // 复盘候选独立于普通提示热力图：胜率未知也保留可选点。
+      // 展示变化时，其他选点仍可见；被变化棋子占据的选点缩到角上，避免遮住手数。
+      for (const cand of state.reviewCandidates) {
+        const p = cand.point;
+        if (!Number.isInteger(p) || p < 0 || p >= state.board.length) continue;
+        const x = g.margin + (p % g.size) * g.step;
+        const y = g.margin + Math.floor(p / g.size) * g.step;
+        if (state.variationPreview && cand.active) {
+          posCtx.save();
+          posCtx.beginPath();
+          posCtx.arc(x, y, g.step * .46, 0, Math.PI * 2);
+          posCtx.strokeStyle = '#a94729';
+          posCtx.lineWidth = Math.max(2, g.step * .04);
+          posCtx.stroke();
+          posCtx.restore();
+          continue;
+        }
+        const occupied = state.board[p] !== EMPTY;
+        if (occupied && !state.variationPreview) continue;
+        const small = state.variationPreview && occupied;
+        const cx = x + (small ? g.step * .21 : 0);
+        const cy = y - (small ? g.step * .21 : 0);
+        const rate = typeof cand.winrate === 'number' && Number.isFinite(cand.winrate)
+          ? Math.min(1, Math.max(0, cand.winrate)) : null;
+        const radius = g.step * (small ? .25 : .42);
+        posCtx.save();
+        posCtx.beginPath();
+        posCtx.arc(cx, cy, radius, 0, Math.PI * 2);
+        posCtx.fillStyle = rate == null ? 'rgba(106, 91, 75, 0.86)' : `rgba(169, 71, 41, ${0.55 + 0.35 * rate})`;
+        posCtx.fill();
+        posCtx.font = `500 ${Math.max(9, Math.round(g.step * (small ? .20 : .34)))}px ${boardFont}`;
+        posCtx.textAlign = 'center';
+        posCtx.textBaseline = 'middle';
+        posCtx.fillStyle = '#fff8ef';
+        posCtx.fillText(rate == null ? '—' : `${Math.round(rate * 100)}%`, cx, cy);
+        posCtx.restore();
+      }
       posCtx.restore();
     }
 
@@ -621,8 +663,9 @@
         next.ended ? 1 : 0, next.canPass ? 1 : 0,
         next.turn || 1, (next.pv || []).join(','), (next.movePoints || []).join(','),
         next.showMoveNumbers ? 1 : 0, next.showHeatmap ? 1 : 0,
-        JSON.stringify(next.candidates || []),
-        next.mode === 'practice' && next.practice ? (next.practice.awaitingMove ? 1 : 0) : ''].join('|');
+        JSON.stringify(next.candidates || []), JSON.stringify(next.reviewCandidates || []),
+        next.variationPreview ? 1 : 0,
+        next.mode === 'practice' ? ((next.practice?.awaitingMove ?? next.awaitingMove) ? 1 : 0) : ''].join('|');
     }
 
     function redrawIfChanged() {
@@ -661,15 +704,25 @@
       onMove(point);
     }
 
+    function notifyHover(point) {
+      if (reportedHover === point) return;
+      reportedHover = point;
+      if (onHover) onHover(point);
+    }
+
     function onPointerMove(event) {
       pointerInside = true;
-      setTarget(pointAt(event));
+      const point = pointAt(event);
+      setTarget(point);
+      // 触屏点击仍可固定变化，但触摸结束后不能留下悬停预览。
+      notifyHover(event.pointerType === 'touch' ? null : point);
     }
 
     function onPointerLeave() {
       pointerInside = false;
       if (!focused) setTarget(null);
       else redrawIfChanged();
+      notifyHover(null);
     }
 
     function onClick(event) {
@@ -698,10 +751,13 @@
 
     canvas.addEventListener('pointermove', onPointerMove);
     canvas.addEventListener('pointerleave', onPointerLeave);
+    canvas.addEventListener('pointercancel', onPointerLeave);
     canvas.addEventListener('click', onClick);
     canvas.addEventListener('keydown', onKeyDown);
     canvas.addEventListener('focus', () => { focused = true; redrawIfChanged(); });
-    canvas.addEventListener('blur', () => { focused = false; pointerInside = false; setTarget(null); redrawIfChanged(); });
+    canvas.addEventListener('blur', () => {
+      focused = false; pointerInside = false; setTarget(null); redrawIfChanged(); notifyHover(null);
+    });
 
     return {
       render(next) {
@@ -723,13 +779,16 @@
           showMoveNumbers: Boolean(next.showMoveNumbers),
           showHeatmap: Boolean(next.showHeatmap),
           candidates: Array.isArray(next.candidates) ? next.candidates.slice() : [],
+          reviewCandidates: Array.isArray(next.reviewCandidates) ? next.reviewCandidates.slice() : [],
+          variationPreview: Boolean(next.variationPreview),
           awaitingMove: Boolean(next.practice?.awaitingMove),
           boardStyle: next.boardStyle || 'kaya'
         };
         if (key !== previous) drawnKey = '';
         if (target != null && target >= state.size * state.size) target = null;
         redrawIfChanged();
-      }
+      },
+      resetHover() { reportedHover = null; }
     };
   }
 

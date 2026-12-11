@@ -54,6 +54,7 @@
       <h1 id="screen-title">围棋对局</h1>
       <div class="page-head-actions">
         <span class="sample-label glass-chip" id="mode-label" hidden></span>
+        <button type="button" class="glass-control immersive-toggle" id="immersive-toggle" aria-pressed="false" hidden>进入沉浸</button>
         <div id="glass-model-debug"></div>
       </div>
     </div>
@@ -70,7 +71,7 @@
           <div class="board-tools" id="board-tools" hidden></div>
         </div>
       </section>
-      <aside class="side-rail qixi-dialog-scope" aria-label="对局工具">
+      <aside class="side-rail qixi-dialog-scope" id="side-rail" aria-label="对局工具">
         <div class="sidebar-glass-host" id="glass-sidebar-surface" aria-hidden="true"></div>
         <div class="tablist" id="glass-side-tabs"></div>
         <div class="panel-content" id="coach" role="region" aria-label="教练提示">
@@ -112,6 +113,21 @@
               <div id="mistake-notice" class="mistake-notice" role="status" hidden></div>
               <div id="winrate-chart-review" class="winrate-chart" hidden></div>
               <div class="lessons" aria-label="关键手" id="lessons"></div>
+            </section>
+            <section class="review-group" id="variation-review" aria-labelledby="variation-title">
+              <header class="review-head"><h2 id="variation-title">推荐变化</h2><button type="button" class="glass-control variation-button" id="variation-analyze">分析当前局面</button></header>
+              <div class="variation-count-row">
+                <label for="variation-count">显示选点</label>
+                <select id="variation-count" class="glass-control" aria-describedby="variation-count-status">
+                  <option value="1">1 个</option><option value="2">2 个</option><option value="3">3 个</option>
+                  <option value="4">4 个</option><option value="5">5 个</option><option value="6" selected>6 个</option>
+                </select>
+                <span class="note" id="variation-count-status" aria-live="polite"></span>
+              </div>
+              <p class="note variation-note" id="variation-status" aria-live="polite"></p>
+              <div class="lessons" id="variation-list" aria-label="推荐选点"></div>
+              <p class="note variation-sequence" id="variation-sequence" hidden></p>
+              <button type="button" class="glass-control variation-reset" id="variation-reset" hidden>返回当前局面</button>
             </section>
             <section class="review-group review-coach" id="review-coach">
               <h2>教练提示</h2>
