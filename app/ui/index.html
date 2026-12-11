@@ -149,6 +149,10 @@
               <div id="glass-next"></div>
               <div id="glass-last"></div>
             </div>
+            <div class="review-trial-actions" id="review-trial-actions" hidden>
+              <button type="button" class="glass-control variation-button" id="review-trial-undo">撤回试下</button>
+              <button type="button" class="glass-control variation-button" id="review-trial-reset">返回原局面</button>
+            </div>
             <section class="review-group practice-panel" id="practice-panel" hidden aria-labelledby="practice-title">
               <div class="glass-layer-host" aria-hidden="true"></div>
               <header class="practice-head">
@@ -171,7 +175,13 @@
               <div class="lessons" aria-label="关键手" id="lessons"></div>
             </section>
             <section class="review-group" id="variation-review" aria-labelledby="variation-title">
-              <header class="review-head"><h2 id="variation-title">推荐变化</h2><button type="button" class="glass-control variation-button" id="variation-analyze">分析当前局面</button></header>
+              <header class="review-head">
+                <h2 id="variation-title">推荐变化</h2>
+                <div class="variation-head-actions">
+                  <button type="button" class="glass-control variation-button" id="variation-analyze">分析当前局面</button>
+                  <button type="button" class="glass-control variation-button" id="continuous-analysis" aria-pressed="false">持续分析</button>
+                </div>
+              </header>
               <div class="variation-count-row">
                 <label for="variation-count">显示选点</label>
                 <select id="variation-count" class="glass-control" aria-describedby="variation-count-status">
@@ -184,10 +194,6 @@
               <div class="lessons" id="variation-list" aria-label="推荐选点"></div>
               <p class="note variation-sequence" id="variation-sequence" hidden></p>
               <button type="button" class="glass-control variation-reset" id="variation-reset" hidden>返回当前局面</button>
-            </section>
-            <section class="review-group review-coach" id="review-coach">
-              <h2>教练提示</h2>
-              <div id="review-hint"></div>
             </section>
             <div class="review-group" id="review-extras">
               <div class="review-actions" id="glass-review-actions"></div>

@@ -116,7 +116,16 @@ class WebDesk(Desk):
     def show_info(self, title, message):
         self.status.set(message)
 
+    def place(self, point):
+        if self.mode == "review":
+            self.place_review_trial(point)
+        else:
+            super().place(point)
+
     def update_board(self):
+        if self.mode != "review":
+            self.continuous = False
+            self.continuous_scheduled = False
         if self.mode == "practice" and getattr(self, "practice", None) and getattr(self.practice, "puzzle_id", None):
             seq = (list(self.practice.reference[:self.practice.reference_steps])
                    if self.practice.puzzle_solution_mode else list(self.practice.puzzle_moves))
@@ -142,6 +151,7 @@ class WebDesk(Desk):
             self.show_score()
         else:
             self.status.set("轮到" + ("黑" if s.turn == 1 else "白") + "方落子")
+        self.maybe_continuous_variation()
 
     def _sync(self):
         self.on_change()
@@ -507,7 +517,7 @@ class WebDesk(Desk):
                 raise ValueError("当前局面不可停着")
             if action == "restart" and (self.state.ended or self.mode == "branch"):
                 raise ValueError("当前局面不可创建重下分支")
-            if action == "previous" and self.cursor <= 0 and self.mode != "branch":
+            if action == "previous" and self.cursor <= 0 and self.mode != "branch" and not self.review_trial:
                 raise ValueError("已在棋谱开头")
             if action == "next" and self.cursor >= len(self.record["moves"]) and self.mode != "branch":
                 raise ValueError("已在棋谱末尾")
@@ -535,19 +545,36 @@ class WebDesk(Desk):
                     "practiceStep": self.practice_step, "practiceReset": self.practice_reset,
                     "practiceExit": self.practice_exit, "practiceSave": self.practice_save,
                 }[action]()
+        elif action in ("undoReviewTrial", "resetReviewTrial"):
+            self._args(args)
+            if action == "undoReviewTrial":
+                self.undo_review_trial()
+            else:
+                self.reset_review_trial()
         elif action == "analyzeVariations":
             self._args(args)
             self.analyze_variations()
+        elif action == "setContinuousAnalysis":
+            self._args(args, ("enabled",))
+            self.set_continuous_analysis(args["enabled"])
         elif action == "setVariationCount":
             self._args(args, ("count",))
             if self.mode != "review":
                 raise ValueError("当前不在复盘模式")
             self.set_variation_count(args["count"])
         elif action == "selectVariation":
-            self._args(args, ("index",))
+            self._args(args, ("index",), ("point",))
             if self.mode != "review":
                 raise ValueError("当前不在复盘模式")
-            self.select_variation(args["index"])
+            index = args["index"]
+            if "point" in args:
+                if type(args["point"]) is not int or type(index) is not int:
+                    raise ValueError("推荐变化坐标无效")
+                options = self.variation_snapshot()["options"]
+                index = next((i for i, item in enumerate(options) if item["point"] == args["point"]), None)
+                if index is None:
+                    raise ValueError("该推荐点已更新，请重新选择")
+            self.select_variation(index)
         elif action in ("lesson", "branch", "jump"):
             if action == "lesson":
                 self._args(args, ("index",))
@@ -580,6 +607,8 @@ class WebDesk(Desk):
         self.cancel()
         self.show_review()
         self.mode, self.cursor = "review", len(self.record["moves"])
+        self.review_trial = []
+        self.review_trial_curve = []
         self.card, self.stage, self.lesson_index, self.practice = None, 0, None, None
         self.notes.set("")
         self.update_board()
@@ -591,9 +620,9 @@ class WebDesk(Desk):
         original = [p for p in self.record["moves"] if p != RESUME]
         last = counted[-1] if counted else None
         scoring = s.game == "go" and s.passes == 2 and self.mode == "play"
-        step = self.stage if self.card else 0
+        step = min(2, self.stage) if self.card else 0
         practice = self.practice_controls()
-        hint_disabled = practice is not None or self.active or step == 3 or (step == 0 and s.ended)
+        hint_disabled = practice is not None or self.active or step >= 2 or (step == 0 and s.ended)
         game = next(api_name for api_name, name in _GAME_NAMES.items()
                     if GAMES[name] == (s.game, s.size))
         go_opponents = self.opponent_choices("go")
@@ -616,15 +645,30 @@ class WebDesk(Desk):
                 marks.update(puzzle_threat_marks(s, self.practice.puzzle_turn))
         cursor = self.record["branches"][self.branch]["ply"] if self.mode == "branch" else self.cursor
         line = self.card.pv[:1] if self.card and self.mode in ("play", "branch") else self.card.pv if self.card else []
-        pv = [p for p in line if p != PASS] if self.stage >= 3 else []
+        pv = [p for p in line if p != PASS] if self.stage >= 2 else []
         move_points = [None if p == PASS else p for p in counted]
+        trial = self.review_trial if self.mode == "review" else []
+        base_ply = sum(p != RESUME for p in self.record["moves"][:self.cursor])
+        trial_points = []
+        if trial:
+            from coach import variation_preview
+            forbidden = forbidden_mode(self.record.get("rules", ""))
+            base_state = replay(self.record["game"], self.record["moves"][:self.cursor],
+                                self.record["size"], forbidden=forbidden)[-1]
+            if base_state.game == "go" and base_state.passes == 2:
+                base_state = base_state.play(RESUME)
+            trial_points = variation_preview(base_state, trial)["movePoints"]
         analysis_enabled = getattr(self, "model_analysis_enabled", MODEL_ANALYSIS_DEFAULTS)[s.game]
         curve = list(self.review_curve) if analysis_enabled else []
+        if trial:
+            curve = [point for point in curve if point["ply"] <= base_ply]
+            curve += list(self.review_trial_curve) if analysis_enabled else []
         candidates = []
         if analysis_enabled and self.mode in ("review", "branch"):
             if self.card and getattr(self.card, "candidates", None):
                 candidates = list(self.card.candidates)
-            elif s.game == "gomoku" and not s.ended and getattr(self, "record", None):
+            elif (s.game == "gomoku" and not s.ended and getattr(self, "record", None)
+                  and not (self.mode == "review" and self.continuous)):
                 candidates = self.gomoku_live_candidates()
             elif s.game == "go" and not s.ended:
                 candidates = list(getattr(self, "review_candidates", {}).get(cursor, ()))
@@ -643,10 +687,11 @@ class WebDesk(Desk):
             "opponent": self.record["opponent"], "side": "执黑" if self.record["player"] == 1 else "执白",
             "opponents": {"go19": go_opponents, "go9": go_opponents,
                           "gomoku": gomoku_opponents, "gomoku15": gomoku_opponents},
-            "canPrevious": practice is None and cursor > 0,
+            "canPrevious": practice is None and (cursor > 0 or bool(trial)),
             "canNext": practice is None and cursor < len(self.record["moves"]),
-            "hintLabel": ("获取提示", "标出区域", "查看变化", "已显示变化")[step],
-            "hintDisabled": hint_disabled, "canAnalyze": bool(self.record["moves"]) and not self.active and practice is None,
+            "hintLabel": ("获取提示", "查看变化", "已显示变化")[step],
+            "hintDisabled": hint_disabled, "canAnalyze": (bool(self.record["moves"]) and not self.active
+                                                         and practice is None and not trial),
             "canExportSgf": bool(original),
             "canPass": self.can_pass(),
             "canUndo": self.can_undo(),
@@ -680,6 +725,10 @@ class WebDesk(Desk):
             "activeBranch": self.branch if self.mode == "branch" else None,
             "pv": pv,
             "variationReview": self.variation_snapshot(),
+            "continuousAnalysis": {"enabled": bool(getattr(self, "continuous", False)),
+                                   "cached": len(getattr(self, "variation_cache", {}))},
+            "reviewTrial": {"active": bool(trial), "count": len(trial),
+                            "basePly": base_ply, "movePoints": trial_points},
             "movePoints": move_points,
             "curve": curve,
             "candidates": candidates,

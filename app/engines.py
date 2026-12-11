@@ -104,7 +104,7 @@ class KataGo:
         self.model_key = model_key
 
     def analyze(self, history, visits, ownership=False, *, size=19, initial_stones=None, initial_player=None,
-                max_time=0, policy_temperature=0, model_path=None, cancelled=None):
+                max_time=0, policy_temperature=0, model_path=None, cancelled=None, progress=None):
         if cancelled is not None:
             self.start(model_path, cancelled=cancelled)
         elif model_path is None:
@@ -124,15 +124,21 @@ class KataGo:
         else:
             start_turn_idx = 0
 
-        for idx, point in enumerate(history):
-            if point != RESUME:
-                color = "BW"[(start_turn_idx + idx) % 2]
-                turns.append([color, "pass" if point == PASS else label(point, size)])
+        for point in history:
+            if point == RESUME:
+                # 恢复对弈不会换手；两次停着不改变棋面，送入引擎前去除。
+                if len(turns) >= 2 and all(move[1] == "pass" for move in turns[-2:]):
+                    del turns[-2:]
+                continue
+            color = "BW"[(start_turn_idx + len(turns)) % 2]
+            turns.append([color, "pass" if point == PASS else label(point, size)])
 
         query = dict(id=str(self.serial), boardXSize=size, boardYSize=size, rules=RULES["go"],
                      komi=KOMI, moves=turns, maxVisits=visits, includeOwnership=ownership)
         if max_time:
             query["overrideSettings"] = {"maxTime": max_time}
+        if progress is not None:
+            query["reportDuringSearchEvery"] = 0.5
         if policy_temperature:
             query["rootPolicyTemperature"] = policy_temperature
         if initial_stones is not None:
@@ -145,12 +151,26 @@ class KataGo:
         process = self.process
         process.stdin.write(json.dumps(query) + "\n")
         process.stdin.flush()
+        terminate_sent = False
         for raw in process.stdout:
-            if cancelled and cancelled():
-                raise RuntimeError("模型任务已停止")
             reply = json.loads(raw)
+            if cancelled and cancelled():
+                if progress is None or (reply.get("id") == query["id"] and not reply.get("isDuringSearch")):
+                    raise RuntimeError("模型任务已停止")
+                if not terminate_sent:
+                    command = {"id": "stop-" + query["id"], "action": "terminate", "terminateId": query["id"]}
+                    process.stdin.write(json.dumps(command) + "\n")
+                    process.stdin.flush()
+                    terminate_sent = True
+                # 等待原搜索的最终响应；后续搜索不会接收到旧局面结果。
+                continue
             if "error" in reply or "warning" in reply:
                 raise RuntimeError(str(reply))
+            if reply.get("id") == query["id"] and reply.get("isDuringSearch") and progress is not None:
+                root = reply.get("rootInfo") or {}
+                if reply.get("moveInfos") and root.get("visits", 0) > 0:
+                    self.ready_model_key = self.model_key
+                progress(reply)
             if reply["id"] == query["id"] and not reply.get("isDuringSearch"):
                 root = reply.get("rootInfo") or {}
                 self.ready_model_key = self.model_key if reply.get("moveInfos") and root.get("visits", 0) > 0 else None

@@ -169,6 +169,11 @@ class Desk:
         self.variation_hover = None
         self._variation_preview_key = None
         self._variation_preview_cache = {}
+        self.variation_cache = {}
+        self.review_trial = []
+        self.review_trial_curve = []
+        self.continuous = False
+        self.continuous_scheduled = False
         self.layout()
         self.new_game()
         self.refresh_recent_records()
@@ -428,9 +433,9 @@ class Desk:
         self.update_hint_button()
 
     def update_hint_button(self):
-        step = self.stage if getattr(self, "card", None) else 0
-        self.hint_btn.configure(text=("获取提示", "标出区域", "查看变化", "已显示变化")[step])
-        done = step == 3 or (step == 0 and hasattr(self, "state") and self.state.ended)
+        step = min(2, self.stage) if getattr(self, "card", None) else 0
+        self.hint_btn.configure(text=("获取提示", "查看变化", "已显示变化")[step])
+        done = step >= 2 or (step == 0 and hasattr(self, "state") and self.state.ended)
         practice = self.practice_controls()
         self.hint_btn.state(["disabled" if done or self.active or practice else "!disabled"])
         self.present_variations()
@@ -552,6 +557,10 @@ class Desk:
             self._policy_cache = (None, [])
             self.variation_key, self.variation_options, self.variation_selected = None, [], None
             self.variation_hover = None
+            self.variation_cache.clear()
+            if self.record and self.record.get("game") == game:
+                self.continuous = False
+                self.continuous_scheduled = False
             if self.mode != "practice":
                 self.cards, self.card, self.stage, self.lesson_index = [], None, 0, None
             else:
@@ -859,7 +868,10 @@ class Desk:
         while not self.progress.empty():
             ticket, points = self.progress.get()
             if ticket == self.ticket:
-                self.apply_curve_progress(points)
+                if isinstance(points, dict) and points.get("type") == "variation":
+                    self.apply_variation_progress(points)
+                else:
+                    self.apply_curve_progress(points)
         while not self.results.empty():
             ticket, value, error, done = self.results.get()
             if ticket == self.ticket:
@@ -868,6 +880,10 @@ class Desk:
                 self.active_kind = self.active_analysis_game = None
                 if error:
                     self.status.set(error)
+                    if completed_kind == "analysis" and self.variation_pending is not None:
+                        self.variation_pending = None
+                        self.continuous = False
+                        self.continuous_scheduled = False
                     if completed_kind in ("ai", "analysis", "analysis_start") and completed_game:
                         self.analysis_start_error[completed_game] = error[:180]
                 else:
@@ -1566,6 +1582,11 @@ class Desk:
         self._mistake_return = None
         self._policy_cache = (None, [])
         self.variation_key, self.variation_options, self.variation_selected, self.variation_pending = None, [], None, None
+        self.variation_cache.clear()
+        self.review_trial = []
+        self.review_trial_curve = []
+        self.continuous = False
+        self.continuous_scheduled = False
         self.clear_lessons()
         self.notes.set("")
         if reviewing:
@@ -1798,14 +1819,14 @@ class Desk:
         self.choices(record["game"], saved_opponent=record["opponent"])
         self.side.set("执黑" if record["player"] == 1 else "执白")
         self.reset_view(review_only=review_only)
-        if record["game"] == "gomoku" and record["moves"]:
+        if self.mode == "play" and record["game"] == "gomoku" and record["moves"]:
             self._update_gomoku_curve(full=True)
         if from_library and availability == "missing" and status == "playing":
             self.status.set("原陪练引擎或权重不可用，已打开棋谱复盘。")
         return True
 
     def at_final_score(self):
-        return (self.mode == "review" and self.cursor == len(self.record["moves"])
+        return (self.mode == "review" and not self.review_trial and self.cursor == len(self.record["moves"])
                 and self.state.game == "go" and self.state.passes == 2 and self.record["scored"])
 
     def history(self):
@@ -1814,6 +1835,11 @@ class Desk:
             return self.record["moves"][:b["ply"]] + b["moves"]
         if self.mode == "practice":
             return self.record["moves"][:self.cursor] + self.practice_moves()
+        if self.mode == "review":
+            prefix = self.record["moves"][:self.cursor]
+            if self.review_trial and self.record["game"] == "go" and prefix[-2:] == [PASS, PASS]:
+                prefix = prefix + [RESUME]
+            return prefix + self.review_trial
         return self.record["moves"][:self.cursor]
 
     def move_number(self, ply):
@@ -1873,6 +1899,9 @@ class Desk:
         forbidden = normalize_forbidden(self.record.get("forbidden", forbidden_mode(self.record.get("rules", ""))))
         self.state = replay(self.record["game"], moves, self.record["size"], forbidden=forbidden)[-1]
         self.variation_hover = None
+        if self.mode != "review":
+            self.continuous = False
+            self.continuous_scheduled = False
         if self.mode != "play" and self.immersive:
             self.set_immersive(False)
         if self.mode == "play":
@@ -1920,6 +1949,7 @@ class Desk:
             self.fit_job = self.root.after_idle(self.fit_tab)
         self.draw()
         self.update_analysis_shortcut()
+        self.maybe_continuous_variation()
 
     def set_immersive(self, enabled):
         immersive = bool(enabled and self.mode == "play")
@@ -2008,7 +2038,7 @@ class Desk:
                 marked.update(point for point in self.card.region
                               if self.mode not in ("play", "branch") or self.state.board[point] != 0
                               or point in self.card.pv[:1])
-        if self.card and self.stage >= 3 and self.mode in ("play", "branch") and self.card.pv:
+        if self.card and self.stage >= 2 and self.mode in ("play", "branch") and self.card.pv:
             marked.update(point for point in self.card.pv[:1] if point != PASS)
         if self.mode == "practice" and getattr(self, "practice", None) and getattr(self.practice, "puzzle_id", None):
             if (self.practice.puzzle_hint_shown and not self.practice.puzzle_solution_mode
@@ -2148,6 +2178,22 @@ class Desk:
                                 else "AI 已关闭。开启 AI 后可从当前局面继续。")
             return
         self.append_move(point)
+
+    def place_review_trial(self, point):
+        try:
+            position = self.state.play(RESUME) if self.state.game == "go" and self.state.passes == 2 else self.state
+            position.play(point)
+        except ValueError as exc:
+            self.status.set(str(exc))
+            return
+        self.cancel()
+        self.review_trial.append(point)
+        base = sum(move != RESUME for move in self.record["moves"][:self.cursor])
+        self.review_trial_curve = [item for item in self.review_trial_curve
+                                   if item["ply"] < base + len(self.review_trial)]
+        self.card, self.stage, self.lesson_index = None, 0, None
+        self.notes.set("")
+        self.update_board()
 
     def undo_steps_available(self):
         if not getattr(self, "record", None) or self.mode != "play" or self.active or self.state.ended:
@@ -2423,10 +2469,33 @@ class Desk:
         self.update_board()
         self.maybe_ai()
 
+    def undo_review_trial(self):
+        if self.mode != "review" or not self.review_trial:
+            raise ValueError("当前没有可撤回的试下")
+        self.cancel()
+        self.review_trial.pop()
+        base = sum(move != RESUME for move in self.record["moves"][:self.cursor])
+        self.review_trial_curve = [item for item in self.review_trial_curve
+                                   if item["ply"] <= base + len(self.review_trial)]
+        self.update_board()
+
+    def reset_review_trial(self):
+        if self.mode != "review" or not self.review_trial:
+            raise ValueError("当前没有试下")
+        self.cancel()
+        self.review_trial = []
+        self.review_trial_curve = []
+        self.update_board()
+
     def navigate(self, delta):
         if self.mode == "practice":
             return
-        self.cancel()
+        if self.mode == "review" and self.review_trial and delta < 0:
+            self.undo_review_trial()
+            return
+        self.cancel_for_navigation()
+        self.review_trial = []
+        self.review_trial_curve = []
         if self.mode == "branch":
             self.cursor = self.record["branches"][self.branch]["ply"]
         self.cursor = max(0, min(len(self.record["moves"]), self.cursor+delta))
@@ -2434,6 +2503,9 @@ class Desk:
         self.lesson_index = None
         self.notes.set("")
         self.update_board()
+
+    def cancel_for_navigation(self):
+        self.cancel()
 
     def jump(self, ply):
         if self.mode == "practice":
@@ -2455,7 +2527,9 @@ class Desk:
                 self.select_lesson(i)
                 return
 
-        self.cancel()
+        self.cancel_for_navigation()
+        self.review_trial = []
+        self.review_trial_curve = []
         self.cursor = max(0, min(len(moves), cursor))
         self.mode = "review"
         self.card = None
@@ -3204,6 +3278,10 @@ class Desk:
     def review(self):
         if self.mode == "practice" or not self.record["moves"]:
             return
+        self.continuous = False
+        self.continuous_scheduled = False
+        self.review_trial = []
+        self.review_trial_curve = []
         self.show_review()
         self.mode, self.cursor = "review", len(self.record["moves"])
         self.lesson_index = None
@@ -3231,7 +3309,9 @@ class Desk:
         self.select_lesson(self.quiz.curselection()[0])
 
     def select_lesson(self, index):
-        self.cancel()
+        self.cancel_for_navigation()
+        self.review_trial = []
+        self.review_trial_curve = []
         self.practice, self.lesson_index = None, index
         self.present_selected_lesson(index)
         self.card = self.cards[index]
@@ -3241,7 +3321,8 @@ class Desk:
 
     def current_variation_key(self):
         if (not getattr(self, "record", None) or getattr(self, "mode", None) != "review"
-                or not hasattr(self, "state") or self.state.ended
+                or not hasattr(self, "state")
+                or (self.state.ended and not (self.state.game == "go" and self.state.passes == 2))
                 or not self.model_analysis_enabled[self.state.game]):
             return None
         return (self.record["id"], self.state.game, self.state.size, tuple(self.history()),
@@ -3249,16 +3330,22 @@ class Desk:
 
     def variation_snapshot(self):
         key = self.current_variation_key()
+        if key is not None and key != self.variation_key and key in self.variation_cache:
+            self.variation_key = key
+            self.variation_options = list(self.variation_cache[key])
+            self.variation_selected = None
+            self.variation_hover = None
         options = self.variation_options[:self.variation_count] if key is not None and key == self.variation_key else []
         if key != getattr(self, "_variation_preview_key", None) or self._variation_preview_cache is None:
             self._variation_preview_key, self._variation_preview_cache = key, {}
         from coach import variation_preview
         entries = []
+        position = self.state.play(RESUME) if self.state.game == "go" and self.state.passes == 2 else self.state
         black = self.state.turn == 1
         for item in options:
             moves = tuple(item["pv"])
             if moves not in self._variation_preview_cache:
-                self._variation_preview_cache[moves] = variation_preview(self.state, moves)
+                self._variation_preview_cache[moves] = variation_preview(position, moves)
             rate = item["winrate"]
             black_rate = None if rate is None else (rate if black else round(1 - rate, 3))
             entries.append({"point": item["point"], "label": label(item["point"], self.state.size),
@@ -3299,41 +3386,123 @@ class Desk:
         if data["selected"] is not None:
             self.variation_list.selection_set(data["selected"])
 
-    def analyze_variations(self):
+    def apply_variation_progress(self, data):
+        key = data.get("key")
+        if key is None or key != self.current_variation_key():
+            return
+        options = list(data.get("options") or [])
+        selected_point = None
+        if (self.variation_key == key and self.variation_selected is not None
+                and self.variation_selected < len(self.variation_options)):
+            selected_point = self.variation_options[self.variation_selected]["point"]
+        self.variation_cache[key] = options
+        while len(self.variation_cache) > 64:
+            self.variation_cache.pop(next(iter(self.variation_cache)))
+        self.variation_key, self.variation_options = key, options
+        self.variation_selected = next((i for i, item in enumerate(options)
+                                        if item["point"] == selected_point), None)
+        self._variation_preview_key, self._variation_preview_cache = None, {}
+        rate = data.get("blackWinrate")
+        if type(rate) in (int, float) and 0 <= rate <= 1:
+            ply = sum(move != RESUME for move in self.history())
+            if self.review_trial:
+                self.review_trial_curve = [item for item in self.review_trial_curve if item["ply"] != ply]
+                self.review_trial_curve.append({"ply": ply, "winrate": round(float(rate), 3)})
+                self.review_trial_curve.sort(key=lambda item: item["ply"])
+            else:
+                self.apply_curve_progress([{"ply": ply, "winrate": rate}])
+        self.progress_revision += 1
+        self.present_variations()
+        self.draw()
+
+    def analyze_variations(self, *, continuous=False):
         key = self.current_variation_key()
         if key is None or self.active:
             raise ValueError("当前局面不能分析推荐变化")
         state, history = self.state, list(self.history())
+        if state.game == "go" and state.passes == 2:
+            state = state.play(RESUME)
+            history.append(RESUME)
         game, selected = state.game, key[-1]
         ticket = self.ticket + 1
-        self.variation_key, self.variation_options, self.variation_selected = None, [], None
+        if key != self.variation_key:
+            self.variation_key, self.variation_options, self.variation_selected = None, [], None
         self.variation_hover = None
 
+        def report(options, rate):
+            self.progress.put((ticket, {"type": "variation", "key": key,
+                                       "options": options, "blackWinrate": rate}))
+
         def analyze():
-            from coach import position_variations
+            from coach import position_variations, stream_position_variations
             cancelled = lambda: self.ticket != ticket
             net = self.analysis_override(selected, effective=True) if game == "gomoku" else None
             model_path = self.engines.go_model(selected)[0] if game == "go" and selected != "KataGo" else None
+            if continuous:
+                return stream_position_variations(self.engines, state, history, net=net,
+                                                  go_model_path=model_path, cancelled=cancelled, report=report)
             return position_variations(self.engines, state, history, net=net,
-                                       go_model_path=model_path, cancelled=cancelled)
+                                       go_model_path=model_path, cancelled=cancelled, report=report)
 
         def finish(options):
             self.variation_pending = None
             if self.current_variation_key() != key:
                 return
-            self.variation_key, self.variation_options, self.variation_selected = key, options, None
-            self.variation_hover = None
-            self._variation_preview_key, self._variation_preview_cache = None, {}
-            self.status.set("选择一个推荐点查看变化。" if options else "当前局面没有可显示的推荐变化。")
+            if options is not None:
+                self.apply_variation_progress({"key": key, "options": options})
+            if continuous:
+                self.continuous = False
+            self.status.set("选择一个推荐点查看变化。" if self.variation_options
+                            else "当前局面没有可显示的推荐变化。")
             self.present_variations()
             self.draw()
 
         self.submit(analyze, finish, "正在分析当前局面的推荐变化…", kind="analysis", analysis_game=game)
         self.variation_pending = key
 
+    def set_continuous_analysis(self, enabled):
+        if type(enabled) is not bool:
+            raise ValueError("持续分析开关无效")
+        if enabled and (self.current_variation_key() is None or self.active):
+            raise ValueError("当前局面不能开启持续分析")
+        if enabled == self.continuous:
+            return
+        self.continuous = enabled
+        if enabled:
+            self.maybe_continuous_variation()
+        else:
+            self.continuous_scheduled = False
+            if self.active and self.variation_pending is not None:
+                self.cancel()
+            self.status.set("已停止持续分析。")
+        self.present_variations()
+        self.draw()
+
+    def maybe_continuous_variation(self):
+        if (not self.continuous or self.mode != "review"
+                or not getattr(self, "record", None) or self.active or self.continuous_scheduled):
+            return
+        if self.current_variation_key() is None:
+            return
+        self.continuous_scheduled = True
+        self.root.after(0, self.run_continuous_variation)
+
+    def run_continuous_variation(self):
+        self.continuous_scheduled = False
+        if not self.continuous or self.mode != "review" or self.active:
+            return
+        if self.current_variation_key() is None:
+            return
+        try:
+            self.analyze_variations(continuous=True)
+        except ValueError as exc:
+            self.continuous = False
+            self.status.set(str(exc))
+
     def select_variation(self, index):
         data = self.variation_snapshot()
-        if self.active or (index is not None and (type(index) is not int or not 0 <= index < len(data["options"]))):
+        if ((self.active and self.variation_pending != self.current_variation_key())
+                or (index is not None and (type(index) is not int or not 0 <= index < len(data["options"])))):
             raise ValueError("推荐变化索引无效")
         if index is not None and self.current_variation_key() != self.variation_key:
             raise ValueError("当前局面的推荐变化已失效")
@@ -3350,11 +3519,9 @@ class Desk:
         if self.mode == "practice":
             return
         if self.card:
-            self.stage = min(3, self.stage+1)
+            self.stage = min(2, self.stage+1)
             text = self.card.hint
-            if self.stage == 2:
-                text += "\n观察棋盘上标出的区域。"
-            if self.stage == 3:
+            if self.stage >= 2:
                 playing = self.mode in ("play", "branch")
                 pv = self.card.pv[:1] if playing else self.card.pv
                 title = "推荐落点：" if playing else "参考变化："

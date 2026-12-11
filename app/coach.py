@@ -277,7 +277,54 @@ def variation_preview(state, moves):
             "sequence": [label(point, state.size) for point in moves]}
 
 
-def position_variations(engines, state, history, *, net=None, go_model_path=None, cancelled=None, top_k=6):
+def _go_position_variations(state, analysis, top_k):
+    """从 KataGo 的一次采样中提取候选和合法变化。"""
+    infos = analysis.get("moveInfos") or []
+    infos = sorted(infos, key=lambda item: (item.get("order", 9999), -item.get("visits", 0)))
+    result, seen = [], set()
+    for info in infos:
+        try:
+            first = str(info["move"]).upper()
+            point = go_point(first, state.size)
+            if point != PASS and (not 0 <= point < len(state.board) or label(point, state.size) != first):
+                continue
+            raw_pv = info.get("pv") or []
+            names = [first] + ([str(item).upper() for item in raw_pv[1:]]
+                               if raw_pv and str(raw_pv[0]).upper() == first
+                               else [str(item).upper() for item in raw_pv])
+            moves = []
+            for name in names:
+                try:
+                    candidate = go_point(name, state.size)
+                except (TypeError, ValueError, IndexError, AttributeError):
+                    break
+                if candidate != PASS and (not 0 <= candidate < len(state.board)
+                                          or label(candidate, state.size) != name):
+                    break
+                moves.append(candidate)
+            pv = _legal_variation(state, moves)
+            winrate = info.get("winrate")
+            if type(winrate) not in (int, float) or not isfinite(winrate) or not 0 <= winrate <= 1:
+                winrate = None
+            elif state.turn == -1:
+                winrate = 1 - winrate
+            if pv and point not in seen:
+                result.append({"point": point, "winrate": None if winrate is None else round(winrate, 3), "pv": pv})
+                seen.add(point)
+        except (TypeError, ValueError, KeyError, IndexError, AttributeError):
+            continue
+        if len(result) >= top_k:
+            break
+    return result
+
+
+def _black_root_rate(analysis):
+    rate = (analysis.get("rootInfo") or {}).get("winrate")
+    return float(rate) if type(rate) in (int, float) and isfinite(rate) and 0 <= rate <= 1 else None
+
+
+def position_variations(engines, state, history, *, net=None, go_model_path=None, cancelled=None,
+                        top_k=6, report=None):
     """分析当前行棋方的候选着法、估计胜率和各自的合法变化。"""
     if state.ended:
         return []
@@ -286,42 +333,9 @@ def position_variations(engines, state, history, *, net=None, go_model_path=None
         if go_model_path is not None:
             options["model_path"] = go_model_path
         analysis = engines.go.analyze(history, 160, size=state.size, **options)
-        infos = analysis.get("moveInfos") or []
-        infos = sorted(infos, key=lambda item: (item.get("order", 9999), -item.get("visits", 0)))
-        result, seen = [], set()
-        for info in infos:
-            try:
-                first = str(info["move"]).upper()
-                point = go_point(first, state.size)
-                if point != PASS and (not 0 <= point < len(state.board) or label(point, state.size) != first):
-                    continue
-                raw_pv = info.get("pv") or []
-                names = [first] + ([str(item).upper() for item in raw_pv[1:]]
-                                   if raw_pv and str(raw_pv[0]).upper() == first
-                                   else [str(item).upper() for item in raw_pv])
-                moves = []
-                for name in names:
-                    try:
-                        candidate = go_point(name, state.size)
-                    except (TypeError, ValueError, IndexError, AttributeError):
-                        break
-                    if candidate != PASS and (not 0 <= candidate < len(state.board)
-                                              or label(candidate, state.size) != name):
-                        break
-                    moves.append(candidate)
-                pv = _legal_variation(state, moves)
-                winrate = info.get("winrate")
-                if type(winrate) not in (int, float) or not isfinite(winrate) or not 0 <= winrate <= 1:
-                    winrate = None
-                elif state.turn == -1:
-                    winrate = 1 - winrate
-                if pv and point not in seen:
-                    result.append({"point": point, "winrate": None if winrate is None else round(winrate, 3), "pv": pv})
-                    seen.add(point)
-            except (TypeError, ValueError, KeyError, IndexError, AttributeError):
-                continue
-            if len(result) >= top_k:
-                break
+        result = _go_position_variations(state, analysis, top_k)
+        if report is not None:
+            report(result, _black_root_rate(analysis))
         return result
 
     if net is None:
@@ -372,7 +386,55 @@ def position_variations(engines, state, history, *, net=None, go_model_path=None
         if not progress:
             break
     result.sort(key=lambda item: item["winrate"], reverse=True)
+    if report is not None:
+        rate = (1 + root.value * state.turn) / 2 if root.count else None
+        report(result, rate)
     return result
+
+
+def stream_position_variations(engines, state, history, *, net=None, go_model_path=None,
+                               cancelled=None, top_k=6, report):
+    """持续采样同一局面；每次发布来自真实搜索的候选、变化及黑方胜率。"""
+    if state.ended:
+        return
+    stopped = cancelled or (lambda: False)
+    if state.game == "go":
+        def publish(analysis):
+            if not stopped():
+                report(_go_position_variations(state, analysis, top_k), _black_root_rate(analysis))
+
+        while not stopped():
+            options = {"size": state.size, "cancelled": stopped, "progress": publish}
+            if go_model_path is not None:
+                options["model_path"] = go_model_path
+            analysis = engines.go.analyze(history, 100000, **options)
+            publish(analysis)
+        return
+
+    if net is None:
+        return
+
+    def publish(roots):
+        if stopped() or not roots or not roots[0].count:
+            return
+        root = roots[0]
+        ranked = sorted(root.children.items(), key=lambda item: (item[1].count, item[1].prior), reverse=True)
+        candidates = []
+        for point, child in ranked:
+            if not child.count:
+                continue
+            pv = _legal_variation(state, [point, *variation(child, limit=7)])
+            if pv:
+                candidates.append({"point": point, "winrate": round((1 - child.value) / 2, 3), "pv": pv})
+            if len(candidates) >= top_k:
+                break
+        report(candidates, (1 + root.value * state.turn) / 2)
+
+    remote = hasattr(type(net), "remote_search")
+    while not stopped():
+        # 远端协议按批返回搜索树；本机可在同一棵搜索树上周期性发布。
+        searches(net, [state], 128 if remote else 100000, max_time=3 if remote else 0,
+                 cancelled=stopped, progress=publish)
 
 
 def _batch_gomoku_winrates(net, states, *, cancelled=None):

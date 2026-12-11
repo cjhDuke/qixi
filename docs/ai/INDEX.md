@@ -19,7 +19,9 @@ GitHub 的 `Windows checks` 在针对 `main` 的 PR 和 `main` 更新时运行�
 
 改界面时，第 1 手落子、回放、分支、原局返回以及开局弹窗的选择都应通过本机接口验证。底图缓存在绘制层，棋规由 Python 后端执行。界面资源和模板均可离线加载。
 
-复盘的「推荐变化」由 `Desk.analyze_variations` 为当前局面异步调用 `coach.position_variations`。围棋使用 KataGo 每个候选的胜率和变化，五子棋分别搜索候选后的局面；分析层给出当前行棋方估计胜率，快照另换算 `blackWinrate`，供棋盘胜率点、候选列表和复盘胜率图统一按黑方显示。`coach.variation_preview` 按棋规回放各候选，快照缓存预览；Web 和 Tk 棋盘显示胜率点并支持悬停临时查看编号变化、点击固定，显示数量可在 1–6 内调节，预览不写入棋谱。结果按棋谱、手数和模型绑定，模型关闭或切换后失效。对局和重下分支的教练提示只展示当前玩家的首手；对局可开启沉浸式布局。回归见 `tests/test_variation_review.py` 和 `tests/test_review_ui.js`。
+复盘的「推荐变化」由 `Desk.analyze_variations` 为当前局面异步调用 `coach.position_variations`，持续模式调用 `coach.stream_position_variations`。围棋使用 KataGo 的候选及搜索采样，五子棋从搜索树采样；分析层给出当前行棋方候选胜率，快照另换算 `blackWinrate`，供棋盘和候选列表按黑方显示。`coach.variation_preview` 按棋规回放各候选，快照缓存预览；Web 支持悬停预览和在列表固定变化，点击棋盘则临时试下。结果按棋谱、完整着法和模型绑定，模型关闭或切换后失效。
+
+`Desk.set_continuous_analysis` 仅采样当前局面，实际黑方胜率按手数写入 `review_curve`，界面绘制散点并连线；`variation_cache` 最多保留 64 个局面的候选，切换手数或试下取消旧任务并采样当前局面。`review_trial` 和 `review_trial_curve` 独立保存临时试下及其胜率，返回原局不改原棋谱或原局曲线。单独的「分析关键手」仍由 `coach.analyze_review` 分析整盘。停止、离开复盘或模型切换会关闭持续状态并让旧任务编号失效。正式复盘页不再渲染重复的教练模块；对局教练首次点击给提示，第二次点击直接显示当前玩家的一手变化。对局可开启沉浸式布局。回归见 `tests/test_variation_review.py`、`tests/test_review_ui.js` 和 `tests/test_winrate_chart.js`。
 
 手动点击关键手和分析完成后自动选中首条结果共用 `Desk.select_lesson`，都会跳到该手落子前的局面。Desk 记录选中项，Tk 更新列表控件，Web 通过快照的 `selectedLesson` 发布。`tests/test_web_review.py` 覆盖两个入口。
 

@@ -94,7 +94,8 @@ class Node:
 
 
 @torch.inference_mode()
-def _search_same_size(net, positions, visits, rng=None, *, max_time=0, exploration=1.5, cancelled=None):
+def _search_same_size(net, positions, visits, rng=None, *, max_time=0, exploration=1.5, cancelled=None,
+                      progress=None):
     """同步推进多盘搜索，每次将不同棋局的叶子合成一个设备批次。"""
     if visits < 1 or any(s.ended for s in positions):
         raise ValueError("搜索需要正访问数和未终局的盘面")
@@ -105,6 +106,7 @@ def _search_same_size(net, positions, visits, rng=None, *, max_time=0, explorati
     cells = size * size
     device = next(net.parameters()).device
     deadline = time.monotonic() + max_time if max_time else None
+    next_report = 0.0
     for step in range(visits + 1):
         if cancelled and cancelled():
             raise RuntimeError("模型任务已停止")
@@ -151,27 +153,35 @@ def _search_same_size(net, positions, visits, rng=None, *, max_time=0, explorati
                 node.count += 1
                 node.total += value
                 value = -value
+        if progress is not None and step >= 1 and time.monotonic() >= next_report:
+            progress(roots)
+            next_report = time.monotonic() + 0.5
         # Always complete root expansion and one child visit so best() has a move.
         if step >= 1 and deadline is not None and time.monotonic() >= deadline:
             break
     return roots
 
 
-def searches(net, positions, visits, rng=None, *, max_time=0, exploration=1.5, cancelled=None):
+def searches(net, positions, visits, rng=None, *, max_time=0, exploration=1.5, cancelled=None,
+             progress=None):
     """搜索一批同尺寸或混合尺寸的未终局盘面，返回次序与输入一致。"""
     if visits < 1 or any(s.ended for s in positions):
         raise ValueError("搜索需要正访问数和未终局的盘面")
     if hasattr(type(net), "remote_search"):
         if rng is not None:
             raise ValueError("远程推理权重不能用于训练；请选择远程训练模式")
-        return net.remote_search(positions, visits, max_time=max_time, exploration=exploration, cancelled=cancelled)
+        result = net.remote_search(positions, visits, max_time=max_time, exploration=exploration, cancelled=cancelled)
+        if progress is not None:
+            progress(result)
+        return result
     roots = [None] * len(positions)
     groups = {}
     for index, state in enumerate(positions):
         groups.setdefault(state.size, []).append((index, state))
     for items in groups.values():
         result = _search_same_size(net, [state for _, state in items], visits, rng,
-                                   max_time=max_time, exploration=exploration, cancelled=cancelled)
+                                   max_time=max_time, exploration=exploration, cancelled=cancelled,
+                                   progress=progress)
         for (index, _), root in zip(items, result):
             roots[index] = root
     return roots

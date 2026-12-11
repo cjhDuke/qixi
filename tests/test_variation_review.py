@@ -1,5 +1,10 @@
 """复盘候选变化和对局提示的回归测试。"""
 import sys
+import io
+import json
+import queue
+import threading
+from types import SimpleNamespace
 import tempfile
 import unittest
 from copy import deepcopy
@@ -13,7 +18,7 @@ import coach
 import desk
 from az import Node
 from coach import Lesson, position_variations, variation_preview
-from rules import PASS, replay
+from rules import PASS, RESUME, replay
 from web_desk import WebDesk
 
 
@@ -46,6 +51,65 @@ class VariationAnalysisTests(unittest.TestCase):
         self.assertEqual([item["point"] for item in options], [41, 40])
         self.assertEqual([item["winrate"] for item in options], [0.6, 0.3])
         self.assertEqual([item["pv"] for item in options], [[41, 31], [40, 30]])
+
+    def test_resumed_go_history_keeps_turn_order_for_engine(self):
+        from engines import KataGo
+        engine = KataGo()
+        engine.start = Mock()
+        engine.process = SimpleNamespace(stdin=io.StringIO(), stdout=iter([
+            json.dumps({"id": "1", "rootInfo": {"visits": 2}, "moveInfos": [{"move": "A9"}]})
+        ]))
+        engine.analyze([40, PASS, PASS, RESUME, 1], 2, size=9)
+        query = json.loads(engine.process.stdin.getvalue())
+        self.assertEqual(query["moves"], [["B", "E5"], ["W", "B9"]])
+
+    def test_go_stream_terminates_old_query_and_drains_its_final_reply(self):
+        from engines import KataGo
+        engine = KataGo()
+        engine.start = Mock()
+        engine.model_key = "test-model"
+        progress = {"id": "1", "isDuringSearch": True, "rootInfo": {"visits": 3},
+                    "moveInfos": [{"move": "A9"}]}
+        engine.process = SimpleNamespace(stdin=io.StringIO(), stdout=iter([
+            json.dumps(progress), json.dumps(progress),
+            json.dumps({"id": "stop-1", "action": "terminate", "terminateId": "1"}),
+            json.dumps({"id": "1", "isDuringSearch": False, "rootInfo": {"visits": 4}}),
+        ]))
+        stopped = {"value": False}
+        samples = []
+
+        def receive(data):
+            samples.append(data)
+            stopped["value"] = True
+
+        with self.assertRaisesRegex(RuntimeError, "模型任务已停止"):
+            engine.analyze([40], 100000, size=9, cancelled=lambda: stopped["value"], progress=receive)
+        query, command = [json.loads(line) for line in engine.process.stdin.getvalue().splitlines()]
+        self.assertEqual(query["reportDuringSearchEvery"], 0.5)
+        self.assertNotIn("overrideSettings", query)
+        self.assertEqual(command, {"id": "stop-1", "action": "terminate", "terminateId": "1"})
+        self.assertEqual(len(samples), 1)
+        self.assertEqual(engine.ready_model_key, "test-model")
+
+    def test_local_continuous_gomoku_keeps_searching_until_stopped(self):
+        state = replay("gomoku", [40], 9)[-1]
+        root = Node(count=10, total=2)
+        root.children[30] = Node(prior=1.0, count=3, total=-1)
+        stopped = {"value": False}
+        events = []
+
+        def search(_net, _positions, _visits, **kwargs):
+            self.assertEqual(kwargs["max_time"], 0)
+            kwargs["progress"]([root])
+            stopped["value"] = True
+            return [root]
+
+        with patch.object(coach, "searches", side_effect=search):
+            coach.stream_position_variations(Mock(), state, [40], net=object(),
+                                             cancelled=lambda: stopped["value"],
+                                             report=lambda options, rate: events.append((options, rate)))
+        self.assertEqual(events[0][0][0]["point"], 30)
+        self.assertAlmostEqual(events[0][1], 0.4)
 
     def test_preview_applies_captures_and_counts_passes(self):
         state = replay("go", [1, 0], 9)[-1]
@@ -122,8 +186,10 @@ class WebVariationTests(unittest.TestCase):
             {"point": 22, "winrate": 0.51, "pv": [22, 21]},
         ]
 
-    def finish_job(self):
+    def finish_job(self, *, current=False):
         result = self.web.results.get(timeout=5)
+        while current and result[0] != self.web.ticket:
+            result = self.web.results.get(timeout=5)
         self.web.results.put(result)
         self.root.after_cancel(self.web.poll_id)
         self.web.poll()
@@ -253,6 +319,163 @@ class WebVariationTests(unittest.TestCase):
         self.assertFalse(self.web.snapshot()["variationReview"]["canAnalyze"])
         with self.assertRaises(ValueError):
             self.web.dispatch("analyzeVariations", {})
+
+    def test_hint_second_click_shows_the_variation_without_a_mark_region_step(self):
+        self.web.cancel()
+        self.web.mode, self.web.cursor = "play", 3
+        self.web.card = Lesson(3, 0, "观察局面。", (30, 31), [30, 31], "建议")
+        self.web.stage = 0
+        self.web.update_board()
+        self.web.hint()
+        first = self.web.snapshot()
+        self.assertEqual(first["hintLabel"], "查看变化")
+        self.assertEqual(first["pv"], [])
+        self.assertNotIn(30, first["marks"])
+        self.web.hint()
+        second = self.web.snapshot()
+        self.assertEqual(second["hintLabel"], "已显示变化")
+        self.assertEqual(second["pv"], [30])
+        self.assertIn(30, second["marks"])
+        self.assertIn("推荐落点：A13", second["notes"])
+
+    def test_continuous_samples_only_current_position_and_keeps_sparse_points(self):
+        emitted = queue.Queue()
+        stopped = threading.Event()
+
+        def stream(_engines, state, history, *, cancelled, report, **_kwargs):
+            report(self.options, 0.61 if len(history) == 3 else 0.42)
+            emitted.put(list(history))
+            while not cancelled():
+                stopped.wait(0.01)
+
+        with patch.object(self.web, "analysis_override", return_value=object()), \
+             patch.object(coach, "analyze_review", side_effect=AssertionError("不得分析整盘")), \
+             patch.object(coach, "stream_position_variations", side_effect=stream):
+            self.web.dispatch("setContinuousAnalysis", {"enabled": True})
+            self.web.run_continuous_variation()
+            self.assertEqual(emitted.get(timeout=5), [112, 113, 127])
+            self.root.after_cancel(self.web.poll_id)
+            self.web.poll()
+            data = self.web.snapshot()
+            self.assertTrue(data["busy"])
+            self.assertEqual(data["curve"], [{"ply": 3, "winrate": 0.61}])
+            self.assertEqual(len(data["variationReview"]["options"]), 2)
+            self.web.dispatch("selectVariation", {"index": 0, "point": 22})
+            self.assertEqual(self.web.snapshot()["variationReview"]["preview"]["movePoints"], [22, 21])
+
+            old_ticket = self.web.ticket
+            old_key = self.web.current_variation_key()
+            self.web.dispatch("jump", {"ply": 1})
+            self.web.progress.put((old_ticket, {"type": "variation", "key": old_key,
+                                               "options": self.options, "blackWinrate": 0.99}))
+            self.web.run_continuous_variation()
+            self.assertEqual(emitted.get(timeout=5), [112])
+            self.root.after_cancel(self.web.poll_id)
+            self.web.poll()
+            self.assertEqual(self.web.snapshot()["curve"],
+                             [{"ply": 1, "winrate": 0.42}, {"ply": 3, "winrate": 0.61}])
+            self.web.dispatch("setContinuousAnalysis", {"enabled": False})
+            stopped.set()
+
+    def test_continuous_navigation_cancels_old_position_and_leaving_review_stops(self):
+        self.web.cancel()
+        self.web.continuous = True
+        self.web.active = True
+        self.web.active_kind = "analysis"
+        self.web.variation_pending = self.web.current_variation_key()
+        ticket = self.web.ticket
+        self.web.jump(1)
+        self.assertFalse(self.web.active)
+        self.assertEqual(self.web.ticket, ticket + 1)
+        self.assertEqual(self.web.cursor, 1)
+        self.assertIsNone(self.web.variation_pending)
+        self.assertTrue(self.web.continuous_scheduled)
+        self.web.mode = "play"
+        self.web.update_board()
+        self.assertFalse(self.web.continuous)
+
+    def test_trial_moves_are_numbered_from_one_and_do_not_change_the_record(self):
+        original = deepcopy(self.web.record)
+        original_board = self.web.snapshot()["board"]
+        self.start_analysis()
+        self.web.dispatch("place", {"point": 32})
+        self.web.dispatch("place", {"point": 22})
+        state = self.web.snapshot()
+        self.assertEqual(state["reviewTrial"]["movePoints"], [32, 22])
+        self.assertEqual((state["board"][32], state["board"][22]), (-1, 1))
+        self.assertEqual(state["reviewTrial"]["basePly"], 3)
+        self.assertEqual(self.web.record, original)
+        self.web.dispatch("place", {"point": 32})
+        self.assertEqual(self.web.snapshot()["reviewTrial"]["count"], 2)
+        self.web.dispatch("previous", {})
+        self.assertEqual(self.web.snapshot()["reviewTrial"]["movePoints"], [32])
+        self.web.dispatch("resetReviewTrial", {})
+        self.assertEqual(self.web.snapshot()["board"], original_board)
+        self.assertEqual(self.web.record, original)
+
+    def test_trial_captures_remove_only_captured_move_numbers(self):
+        self.web.record.update(game="go", size=9, rules="area", opponent=desk.HUMAN,
+                               moves=[40, 0, 41, 10], scored=False)
+        self.web.cursor = 4
+        self.web.update_board()
+        original = deepcopy(self.web.record)
+        self.web.dispatch("place", {"point": 1})
+        self.web.dispatch("place", {"point": 2})
+        state = self.web.snapshot()
+        self.assertEqual(state["board"][1], 0)
+        self.assertEqual(state["reviewTrial"]["movePoints"], [None, 2])
+        self.assertEqual(self.web.record, original)
+
+    def test_go_scored_position_can_be_analyzed_and_tried(self):
+        self.web.record.update(game="go", size=9, rules="area", opponent=desk.HUMAN,
+                               moves=[40, PASS, PASS], scored=True, dead=[])
+        self.web.cursor = 3
+        self.web.update_board()
+        original = deepcopy(self.web.record)
+        self.assertTrue(self.web.snapshot()["variationReview"]["canAnalyze"])
+        options = [{"point": 1, "winrate": 0.6, "pv": [1, 2]}]
+        with patch.object(coach, "position_variations", return_value=options) as analyze:
+            self.web.dispatch("analyzeVariations", {})
+            self.finish_job(current=True)
+        self.assertEqual(analyze.call_args.args[2], [40, PASS, PASS, RESUME])
+        self.web.dispatch("selectVariation", {"index": 0})
+        self.assertEqual(self.web.snapshot()["variationReview"]["preview"]["movePoints"], [1, 2])
+        self.web.dispatch("place", {"point": 1})
+        state = self.web.snapshot()
+        self.assertEqual(state["reviewTrial"]["movePoints"], [1])
+        self.assertEqual(state["board"][1], -1)
+        self.assertEqual(self.web.history(), [40, PASS, PASS, RESUME, 1])
+        self.assertEqual(self.web.record, original)
+        self.web.dispatch("resetReviewTrial", {})
+        self.assertTrue(self.web.state.ended)
+        self.assertEqual(self.web.record, original)
+
+    def test_trial_curve_never_overwrites_mainline(self):
+        self.web.review_curve = [{"ply": 3, "winrate": 0.6}, {"ply": 4, "winrate": 0.7}]
+        self.web.dispatch("place", {"point": 32})
+        self.web.apply_variation_progress({"key": self.web.current_variation_key(),
+                                           "options": [], "blackWinrate": 0.2})
+        self.assertEqual(self.web.snapshot()["curve"],
+                         [{"ply": 3, "winrate": 0.6}, {"ply": 4, "winrate": 0.2}])
+        self.web.dispatch("resetReviewTrial", {})
+        self.assertEqual(self.web.snapshot()["curve"],
+                         [{"ply": 3, "winrate": 0.6}, {"ply": 4, "winrate": 0.7}])
+
+    def test_stopping_continuous_analysis_cancels_the_active_review_task(self):
+        self.web.cancel()
+        self.web.continuous = True
+        self.web.continuous_scheduled = True
+        self.web.active = True
+        self.web.active_kind = "analysis"
+        self.web.active_analysis_game = "gomoku"
+        self.web.variation_pending = self.web.current_variation_key()
+        ticket = self.web.ticket
+        self.web.dispatch("setContinuousAnalysis", {"enabled": False})
+        state = self.web.snapshot()
+        self.assertFalse(state["continuousAnalysis"]["enabled"])
+        self.assertFalse(state["busy"])
+        self.assertFalse(self.web.continuous_scheduled)
+        self.assertEqual(self.web.ticket, ticket + 1)
 
     def test_disabling_and_reenabling_discards_old_variations(self):
         self.start_analysis()

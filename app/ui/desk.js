@@ -3,14 +3,7 @@
 const byId = id => document.getElementById(id);
 const session = document.querySelector('meta[name="qixi-session"]')?.content;
 const boardView = window.createQixiBoard(byId("board"), point => {
-  if (state?.mode === "review") {
-    const index = (state.variationReview?.options || []).findIndex(item => item.point === point);
-    if (index >= 0) {
-      clearVariationHover();
-      runAction("selectVariation", { index });
-    }
-    return;
-  }
+  if (state?.mode === "review") clearVariationHover();
   runAction("place", { point });
 }, point => setVariationHover("board", point));
 const gameNames = { go19: "围棋", go9: "围棋", gomoku: "9 路五子棋", gomoku15: "15 路五子棋" };
@@ -98,9 +91,7 @@ let variationHover = null;
 
 function variationContext(next) {
   if (next?.mode !== "review") return "";
-  const data = next.variationReview;
-  return JSON.stringify([next.game, next.size, next.moves, next.turn, next.board,
-    data?.busy, data?.canAnalyze, data?.count, data?.options]);
+  return JSON.stringify([next.game, next.size, next.moves, next.turn, next.board]);
 }
 
 function clearVariationHover() {
@@ -1186,9 +1177,21 @@ let lessonSignature;
 const variationList = byId("variation-list");
 let variationSignature;
 
+byId("review-trial-undo").addEventListener("click", () => {
+  clearVariationHover();
+  runAction("undoReviewTrial");
+});
+byId("review-trial-reset").addEventListener("click", () => {
+  clearVariationHover();
+  runAction("resetReviewTrial");
+});
 byId("variation-analyze").addEventListener("click", () => {
   clearVariationHover();
   runAction("analyzeVariations");
+});
+byId("continuous-analysis").addEventListener("click", () => {
+  clearVariationHover();
+  runAction("setContinuousAnalysis", { enabled: !Boolean(state?.continuousAnalysis?.enabled) });
 });
 byId("variation-reset").addEventListener("click", () => {
   clearVariationHover();
@@ -1238,12 +1241,19 @@ function renderVariationBoard(style) {
   const reviewCandidates = hovered ? [] : options.filter(item => Number.isInteger(item.point) && item.point >= 0)
     .map(item => ({ point: item.point, winrate: variationBlackRate(data, item),
       active: item === options[activeIndex] }));
+  const trialMoves = state.reviewTrial?.active ? state.reviewTrial.movePoints : [];
+  const previewMoves = preview ? [
+    ...trialMoves.map(point => point != null && state.board[point] === preview.board[point] ? point : null),
+    ...preview.movePoints,
+  ] : [];
   boardView.render(preview
     ? { ...state, board: preview.board, last: null, marks: [], dead: [], pv: [],
-      movePoints: preview.movePoints, showMoveNumbers: true, showHeatmap: false,
+      movePoints: previewMoves, showMoveNumbers: true, showHeatmap: false,
       boardStyle, reviewCandidates, variationPreview: true }
     : { ...state, pv: options.length ? [] : state.pv, marks: options.length ? [] : state.marks,
-      showMoveNumbers, showHeatmap: options.length ? false : showHeatmap,
+      movePoints: state.reviewTrial?.active ? state.reviewTrial.movePoints : state.movePoints,
+      showMoveNumbers: Boolean(state.reviewTrial?.active) || showMoveNumbers,
+      showHeatmap: options.length ? false : showHeatmap,
       candidates: options.length ? [] : state.candidates, boardStyle,
       reviewCandidates, variationPreview: false });
 }
@@ -1253,15 +1263,17 @@ function renderVariationDisplay(style) {
   if (!state) return;
   const { data, options, hovered, preview } = activeVariation();
   if (data) {
-    const status = data.busy ? "正在分析当前局面…"
-      : hovered ? `悬停预览 ${hovered.label}：仅显示该变化，点击可固定。`
-        : preview ? "已固定变化：悬停其他选点可预览，移开后恢复。"
-          : options.length ? "棋盘数字为黑方估计胜率；悬停预览，点击固定。"
+    const continuous = Boolean(state.continuousAnalysis?.enabled);
+    const status = hovered ? `悬停预览 ${hovered.label}；点击棋盘可试下。`
+      : preview ? "已固定变化；点击棋盘可试下。"
+        : options.length ? (continuous ? "持续采样中；悬停预览，点击列表固定变化。" : "悬停预览，点击列表固定变化；点击棋盘试下。")
+          : data.busy ? "正在分析当前局面…"
             : data.canAnalyze ? "分析当前局面，查看推荐选点和变化。" : "当前局面无法分析，请检查棋局状态和模型开关。";
     updateText(byId("variation-status"), status);
     byId("variation-sequence").hidden = !preview;
     byId("variation-reset").hidden = !data.preview;
-    if (preview) updateText(byId("variation-sequence"), "变化手数：" + preview.sequence.map((name, i) => `${i + 1}. ${name}`).join("  "));
+    if (preview) updateText(byId("variation-sequence"), "变化手数：" + preview.sequence.map((name, i) =>
+      `${(state.reviewTrial?.count || 0) + i + 1}. ${name}`).join("  "));
   }
   renderVariationBoard(style);
 }
@@ -1274,12 +1286,17 @@ function renderVariations() {
     clearVariationHover();
   }
   byId("variation-analyze").disabled = !data.canAnalyze || pending;
+  const continuous = Boolean(state.continuousAnalysis?.enabled);
+  const continuousButton = byId("continuous-analysis");
+  continuousButton.disabled = pending || (!continuous && (!data.canAnalyze || state.busy));
+  continuousButton.textContent = continuous ? "停止持续分析" : "持续分析";
+  continuousButton.setAttribute("aria-pressed", String(continuous));
   const count = byId("variation-count");
   count.value = String(data.count ?? 6);
-  count.disabled = pending || state.busy;
+  count.disabled = pending || (state.busy && !data.busy);
   updateText(byId("variation-count-status"), data.options.length < (data.count ?? 6)
     ? `当前 ${data.options.length} 个` : "");
-  const signature = JSON.stringify([data.color, data.options]);
+  const signature = JSON.stringify([data.color, data.options.map(item => item.point)]);
   if (signature !== variationSignature) {
     variationSignature = signature;
     variationList.replaceChildren(...data.options.map((item, index) => {
@@ -1304,14 +1321,17 @@ function renderVariations() {
       row.addEventListener("click", async () => {
         // 列表选择固定变化；指针若还停在同一行，不能继续用悬停遮住固定结果。
         clearVariationHover();
-        await runAction("selectVariation", { index });
+        await runAction("selectVariation", { index, point: item.point });
       });
       return row;
     }));
   }
   for (const row of variationList.children) {
-    row.disabled = pending || state.busy;
-    row.setAttribute("aria-pressed", String(Number(row.dataset.index) === data.selected));
+    const index = Number(row.dataset.index);
+    const rate = variationBlackRate(data, data.options[index]);
+    row.children[1].textContent = rate == null ? "胜率暂无" : `黑胜率 ${(rate * 100).toFixed(1)}%`;
+    row.disabled = pending || (state.busy && !data.busy);
+    row.setAttribute("aria-pressed", String(index === data.selected));
   }
 }
 
@@ -1527,9 +1547,6 @@ function render(origin) {
   updateText(byId("compute-open"), playHost && mainView === "play" ? `远程算力 · ${playHost}` : "远程算力");
 
   if (state) {
-    const coachContent = byId("coach-content");
-    const coachHost = byId(reviewing ? "review-hint" : "coach");
-    if (coachContent.parentElement !== coachHost) coachHost.append(coachContent);
     byId("coach").hidden = reviewing;
     byId("review").hidden = !reviewing;
     const hasPractice = Boolean(practice);
@@ -1542,20 +1559,23 @@ function render(origin) {
     updateText(byId("screen-title"), mode === "practice" ? practiceHeading : mode === "branch" ? "重下分支" : reviewing ? "棋谱复盘" : gameNames[state.game] + "对局");
     const modeLabel = byId("mode-label");
     modeLabel.hidden = mode === "play";
-    updateText(modeLabel, mode === "practice" ? modeText : mode === "branch" ? "重下分支" : "原局回放");
+    updateText(modeLabel, mode === "practice" ? modeText : mode === "branch" ? "重下分支"
+      : state.reviewTrial?.active ? "试下" : "原局回放");
     updateText(byId("turn-label"), state.status);
     byId("turn-stone").hidden = reviewing || state.ended;
     byId("turn-stone").classList.toggle("light", state.turn === -1);
-    updateText(byId("move-number"), state.moves ? "第 " + state.moves + " 手" : "等待首手");
+    updateText(byId("move-number"), state.reviewTrial?.active ? "试下第 " + state.reviewTrial.count + " 手"
+      : state.moves ? "第 " + state.moves + " 手" : "等待首手");
     byId("last-move").hidden = !state.lastLabel;
     byId("move-separator").hidden = !state.lastLabel;
     updateText(byId("last-move"), state.lastLabel ? "末手 " + state.lastLabel : "");
     byId("board-tools").hidden = mode === "practice" || (!state.moves && !state.canPass && !state.canScore && !state.canResume && !state.candidates?.length && !state.canExportSgf);
-    updateText(byId("review-step"), state.moves + " / " + state.total);
+    updateText(byId("review-step"), state.reviewTrial?.active
+      ? `${state.reviewTrial.basePly} + ${state.reviewTrial.count}` : state.moves + " / " + state.total);
+    byId("review-trial-actions").hidden = mode !== "review" || !state.reviewTrial?.active;
     byId("review-nav").hidden = mode === "practice";
     byId("practice-panel").hidden = !practice;
     byId("key-moves").hidden = isMistakePractice || isPuzzlePractice;
-    byId("review-coach").hidden = Boolean(practice);
     byId("review-extras").hidden = Boolean(practice);
     const lineNames = { trial: "我的走法", actual: "实战", reference: "参考变化" };
     if (practice) {
@@ -1718,7 +1738,7 @@ function renderWinrateChart(containerId, curve, currentPly, interactive, totalPl
     return;
   }
   container.hidden = false;
-  const scrub = Boolean(interactive && !state?.busy);
+  const scrub = Boolean(interactive && (known.length > 0 || Number(totalPly) > 0));
   container.dataset.clickable = scrub ? "true" : "false";
   container.dataset.empty = known.length ? "false" : "true";
 
@@ -1756,7 +1776,7 @@ function renderWinrateChart(containerId, curve, currentPly, interactive, totalPl
   const labelSpan = document.createElement("span");
   labelSpan.textContent = interactive
     ? (state?.busy ? "黑方胜率 · 分析中…"
-      : points.length ? "黑方胜率 · 点击或拖动跳转" : "黑方胜率 · 等待分析")
+      : points.length ? "黑方胜率" : "黑方胜率 · 等待分析")
     : "实时胜率";
 
   const legend = document.createElement("span");
@@ -1825,7 +1845,7 @@ function renderWinrateChart(containerId, curve, currentPly, interactive, totalPl
     }
   }
 
-  if (interactive && points.length < maxPly) {
+  if (interactive) {
     for (const pt of points) {
       const dot = document.createElementNS("http://www.w3.org/2000/svg", "circle");
       dot.setAttribute("cx", pt.x); dot.setAttribute("cy", pt.y);
@@ -1886,7 +1906,7 @@ function bindWinrateScrub(container, maxPly, enabled, svg) {
           chart.queued = null;
           if (ply === chart.lastSent) continue;
           chart.lastSent = ply;
-          await actions.jump(ply);
+          await actions.jump(Number.isInteger(state?.total) ? Math.min(ply, state.total) : ply);
         }
       } finally {
         chart.sending = false;

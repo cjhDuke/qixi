@@ -110,7 +110,8 @@ test("当前手没有分析数据时不借用其他手的胜率", () => {
   render([{ ply: 1, winrate: 0.2 }], 2, true);
   const chart = visibleChart(container);
   assert.equal(chart.legend.children[0].children[1].textContent, "黑 —");
-  assert.equal(chart.circles.length, 0);
+  assert.equal(chart.circles.length, 1);
+  assert.equal(chart.circles[0].attributes.r, "1.6");
 });
 
 test("复盘未分析时显示空白胜率图，仍可按整盘手数点击跳转", async () => {
@@ -140,16 +141,16 @@ test("拖动胜率图按位置跳转，连续移动只保留最新目标", async
   assert.deepEqual(jumps, [1, 5, 7]);
 });
 
-test("复盘分析期间继续显示增长中的曲线，但暂停跳转避免取消分析", async () => {
+test("复盘分析期间显示增长中的曲线，也允许点击跳转查看其他手数", async () => {
   const { container, jumps, render } = chartFixture("review", [], true);
   render([{ ply: 0, winrate: 0.5 }, { ply: 1, winrate: 0.7 }], 1, true, 10);
   assert.equal(container.hidden, false);
-  assert.equal(container.dataset.clickable, "false");
+  assert.equal(container.dataset.clickable, "true");
   assert.equal(container.children[0].children[0].textContent, "黑方胜率 · 分析中…");
   pointer(container, "pointerdown", 140);
   pointer(container, "pointerup", 140);
   await tick();
-  assert.deepEqual(jumps, []);
+  assert.deepEqual(jumps, [5]);
 });
 
 test("初始局面默认显示黑方，练习中隐藏曲线", () => {
@@ -159,4 +160,15 @@ test("初始局面默认显示黑方，练习中隐藏曲线", () => {
   const practice = chartFixture("practice");
   practice.render(curve, 1, true);
   assert.equal(practice.container.hidden, true);
+});
+
+test("复盘中只绘制实测散点，并按手数顺序连线", () => {
+  const { container, render } = chartFixture("review");
+  render([{ ply: 8, winrate: 0.7 }, { ply: 2, winrate: 0.3 }, { ply: 5, winrate: 0.5 }], 3, true, 10);
+  const chart = visibleChart(container);
+  assert.equal(chart.circles.filter(circle => circle.attributes.r === "1.6").length, 3);
+  assert.equal(chart.lines.length, 1);
+  assert.match(chart.lines[0].attributes.d, /^M 56 /);
+  assert.match(chart.lines[0].attributes.d, / L 140 /);
+  assert.match(chart.lines[0].attributes.d, / L 224 /);
 });

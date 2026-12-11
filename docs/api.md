@@ -29,7 +29,8 @@ POST 请求必须是 `application/json`，正文上限 64 KiB，顶层必须为�
 | 动作 | 参数 | 说明 |
 | --- | --- | --- |
 | `newGame` | `game`、`side`、`opponent` | `game` 为 `go19`、`go9`、`gomoku`、`gomoku15`。`side` 为 `执黑`/`执白`。`opponent` 必须属于该棋种当前可用对手。 |
-| `place` | `point` | 从 0 开始的线性棋盘索引，必须在当前棋盘范围内。 |
+| `place` | `point` | 从 0 开始的线性棋盘索引，必须在当前棋盘范围内；Web 复盘时在当前局面试下，不修改原棋谱。 |
+| `undoReviewTrial`、`resetReviewTrial` | 无 | 撤回一手试下或返回试下起点；切换原局手数也会退出试下。 |
 | `lesson`、`branch` | `index` | 分别选择提示/复盘条目或棋谱分支，必须是有效的非负整数索引。选择分支后，如果轮到 AI，则调度分支应手。 |
 | `listRecords` | 无 | 刷新本地目录，在动作响应中附加 `recordLibrary`，包含完整的 `records` 与 `warning`。每项多带 `opponent`、`savedAt`（文件修改时间，Unix 毫秒）和管理操作使用的 `revision`。 |
 | `renameRecord` | `id`、`revision`、`title` | 校验列表条目版本后，原子更新棋谱的可选标题。标题去除首尾空白后最多 80 个字符，空串恢复默认标题。响应附加刷新后的 `recordLibrary` 和 `recordManageError`。 |
@@ -65,13 +66,18 @@ POST 请求必须是 `application/json`，正文上限 64 KiB，顶层必须为�
 | `puzzleHint` | 无 | 仅在残局练习中可用；将提示语写入 `notes`，置 `puzzleHintShown=true` 并在 `marks` 中标出当前正解落子点。 |
 | `puzzleSolution` | 无 | 仅在残局练习中可用；切入正解演示模式（`puzzleSolutionMode=true`，`line="reference"`），展示第 1 手参考变化与说明，后续手数可用 `practiceStep` 推进。 |
 | `puzzleNext` | 无 | 仅在残局练习且 `puzzleNextId` 非空时可用；跳转到下一道待做或同棋种残局题目。 |
-| `analyzeVariations` | 无 | 在复盘当前未结束局面异步分析候选着法和变化；模型关闭或已有后台任务时拒绝。 |
+| `analyzeVariations` | 无 | 在复盘当前可分析局面异步分析候选着法和变化；模型关闭或已有后台任务时拒绝。 |
+| `setContinuousAnalysis` | `enabled` | 布尔值；在复盘的当前可分析局面开启或停止持续分析，周期性采样当前局面的候选、变化和胜率。切换或试下后转而分析新局面，停止时保留已采样结果。 |
 | `setVariationCount` | `count` | 设置复盘显示的候选数量，整数 1–6，默认 6；仅筛选已有结果，不重新计算。隐藏已固定选点时清除固定选择。 |
-| `selectVariation` | `index` | 选择当前局面的候选变化，`null` 返回原局面；预览不修改棋谱。 |
+| `selectVariation` | `index`、可选 `point` | 选择当前局面的候选变化，`index=null` 返回当前局面；`point` 用于候选实时排序变化时按坐标确认选点，预览不修改棋谱。 |
 
-状态对象由 `WebDesk.snapshot()` 构造。字段为 `game`（上述棋种标识）、`size`、`board`（扁平棋盘）、`mode`、`turn`、`ended`、`moves`、`total`、`last`、`lastLabel`、`status`、`notes`、`marks`、`dead`、`opponent`、`side`、`opponents`、`canPrevious`、`canNext`、`hintLabel`、`hintDisabled`、`canAnalyze`、`canExportSgf`、`canPass`、`canScore`、`canResume`、`busy`、`lessons`、`selectedLesson`、`branches`、`activeBranch`、`practice`、`pv`、`variationReview`、`movePoints`、`curve`、`candidates`、`mistakeSummary`、`collectedLessonPlies`、`mistakeNotice`、`puzzleSummary`。`opponents` 按四种棋种标识映射对手列表。`lessons` 和 `branches` 的条目均含 `index` 和 `ply`。`lessons.ply` 是棋面手数，跳过围棋恢复对弈标记。布尔能力字段用于界面显示，后端仍按实际状态校验动作。`pv` 在提示显示到最后一步时返回 AI 参考点位数组（过滤 `PASS`）；对局和重下分支最多包含当前玩家的一手，普通复盘可包含后续变化。`movePoints` 返回全盘历史落子点位数组（`PASS` 对应 `None`，用于按需绘制手数标记）。`curve` 返回胜率走势数组 `[{"ply": int, "winrate": float}]`，`winrate` 始终是黑方胜率；复盘胜率图固定显示黑方，对局模式按刚落子一方换算展示。复盘分析期间服务端会分批发布已算出的胜率点，`curve` 随分析逐步增长；尚未得到数据时返回空数组，界面仍显示空白胜率图并允许按手数跳转。`candidates` 返回当前选中关键手或 AI 候选点的数组 `[{"point": int, "weight": float}]`。`mistakeSummary` 返回错题本统计 `{"total": int, "unmastered": int, "reviewing": int, "mastered": int, "autoCollect": bool, "puzzleCount": int, "masteryRate": int}`。`puzzleSummary` 返回残局题库统计 `{"total": int, "solved": int, "attempted": int, "unsolved": int, "customCount": int, "solveRate": int, "byGame": {"gomoku_9": {"total": int, "solved": int}, "gomoku_15": ..., "go_9": ..., "go_19": ...}}`。
+状态对象由 `WebDesk.snapshot()` 构造。字段为 `game`（上述棋种标识）、`size`、`board`（扁平棋盘）、`mode`、`turn`、`ended`、`moves`、`total`、`last`、`lastLabel`、`status`、`notes`、`marks`、`dead`、`opponent`、`side`、`opponents`、`canPrevious`、`canNext`、`hintLabel`、`hintDisabled`、`canAnalyze`、`canExportSgf`、`canPass`、`canScore`、`canResume`、`busy`、`lessons`、`selectedLesson`、`branches`、`activeBranch`、`practice`、`pv`、`variationReview`、`continuousAnalysis`、`reviewTrial`、`movePoints`、`curve`、`candidates`、`mistakeSummary`、`collectedLessonPlies`、`mistakeNotice`、`puzzleSummary`。`opponents` 按四种棋种标识映射对手列表。`lessons` 和 `branches` 的条目均含 `index` 和 `ply`。`lessons.ply` 是棋面手数，跳过围棋恢复对弈标记。布尔能力字段用于界面显示，后端仍按实际状态校验动作。教练提示首次点击返回提示并把按钮改为「查看变化」，再次点击直接显示参考变化；`pv` 在第二种状态下返回 AI 参考点位数组（过滤 `PASS`），对局和重下分支最多包含当前玩家的一手，普通复盘可包含后续变化。`movePoints` 返回全盘历史落子点位数组（`PASS` 对应 `None`，用于按需绘制手数标记）。`curve` 返回胜率走势数组 `[{"ply": int, "winrate": float}]`，`winrate` 始终是黑方胜率；复盘胜率图固定显示黑方，对局模式按刚落子一方换算展示。分析当前局面或持续分析只为已采样的局面发布胜率点，并按手数排序；界面绘制散点及点之间的连线，未分析位置不伪造数据。分析期间可通过图表切换局面。试下时 `curve` 使用起点之前的原局采样及独立的试下采样，返回原局后恢复原局数据。单独点击「分析关键手」仍会分析完整棋谱。`candidates` 返回当前选中关键手或 AI 候选点的数组 `[{"point": int, "weight": float}]`。`mistakeSummary` 返回错题本统计 `{"total": int, "unmastered": int, "reviewing": int, "mastered": int, "autoCollect": bool, "puzzleCount": int, "masteryRate": int}`。`puzzleSummary` 返回残局题库统计 `{"total": int, "solved": int, "attempted": int, "unsolved": int, "customCount": int, "solveRate": int, "byGame": {"gomoku_9": {"total": int, "solved": int}, "gomoku_15": ..., "go_9": ..., "go_19": ...}}`。
 
-`variationReview` 含 `canAnalyze`、`busy`、`color`、`count`、`options`、`selected` 和 `preview`。`count` 为本次运行中期望显示的数量，`options` 不超过该数量或已分析的可用项数。候选项含坐标 `point`、显示坐标 `label`、当前行棋方估计胜率 `winrate`、按黑方视角换算的 `blackWinrate`（0–1，缺失为 `null`）及 `preview`；棋盘数字、候选列表和状态文字统一使用 `blackWinrate`，`winrate` 仅保留给分析层兼容；该胜率不是 `candidates.weight` 推荐权重。每项 `preview` 包含按棋规回放后的 `board`、用于显示变化手数的 `movePoints` 和含停着的坐标文字 `sequence`。顶层 `preview` 是选中项的预览，否则为 `null`。变化手数从 1 开始，停着或被提掉的变化棋子对应空项。Web 棋盘悬停仅使用候选项的预览数据，不发送动作，不影响固定选择和棋谱；悬停期间其他候选胜率点由界面暂时隐藏，移开后恢复。切换手数、棋谱、权重或关闭模型后不显示不匹配的结果；后台旧结果按任务编号丢弃。对局和重下分支的 `pv` 最多包含当前玩家的一手推荐，普通复盘教练提示仍可展示完整参考变化。
+`variationReview` 含 `canAnalyze`、`busy`、`color`、`count`、`options`、`selected` 和 `preview`。`count` 为本次运行中期望显示的数量，`options` 不超过该数量或已分析的可用项数。候选项含坐标 `point`、显示坐标 `label`、当前行棋方估计胜率 `winrate`、按黑方视角换算的 `blackWinrate`（0–1，缺失为 `null`）及 `preview`；棋盘数字、候选列表和状态文字统一使用 `blackWinrate`，`winrate` 仅保留给分析层兼容；该胜率不是 `candidates.weight` 推荐权重。每项 `preview` 包含按棋规回放后的 `board`、用于显示变化手数的 `movePoints` 和含停着的坐标文字 `sequence`。顶层 `preview` 是选中项的预览，否则为 `null`。变化手数从 1 开始，停着或被提掉的变化棋子对应空项。Web 棋盘悬停仅使用候选项的预览数据，不发送动作，不影响固定选择和棋谱；悬停期间其他候选胜率点由界面暂时隐藏，移开后恢复。切换手数、棋谱、权重或关闭模型后不显示不匹配的结果；后台旧结果按任务编号丢弃。对局和重下分支的 `pv` 最多包含当前玩家的一手推荐，普通复盘使用 `variationReview` 展示完整参考变化，不再另设教练提示模块。
+
+`continuousAnalysis` 含布尔字段 `enabled` 和本棋谱保留的候选缓存数 `cached`。开启后只对当前局面周期性采样，返回已缓存局面时先恢复候选、再继续采样；切换手数或试下时取消旧任务并采样新的当前局面。选点和变化可在采样过程中查看。离开复盘、换棋谱、关闭或切换模型时自动关闭持续分析；停止和切换后旧任务结果不会回写。围棋使用 KataGo 搜索期间的实际采样，本机五子棋使用搜索树的实际采样，远程五子棋按远端返回的搜索批次采样。
+
+`reviewTrial` 含 `active`、`count`、起点原局手数 `basePly` 及仅记录试下棋子的 `movePoints`。Web 点击棋盘会按当前棋规临时交替落子，编号从 1 起；被提掉的试下棋子对应空项。上一手优先撤回一手试下，重置或切换原局手数后返回原局面。围棋因双方停着结束时，可从该终局恢复试下或分析。试下不写入棋谱或保存分支。
 
 `modelDebug` 含当前 `settings`、`defaults`、`weights`、`weightDefaults`、`weightOptions`、`weightLabels`、`analysisEnabled`、`analysisDefaults`、`analysisBusyGame`、`importMessage` 和 `last`。`weightLabels` 将每个可选标识映射为显示文字，内置围棋模型会显示文件名。`setModelDebug` 的 `settings` 必须完整包含以下两个对象，不接受额外字段：
 

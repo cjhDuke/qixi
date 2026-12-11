@@ -61,6 +61,14 @@ function source(name) {
   return fs.readFileSync(path.join(__dirname, "../app/ui", name), "utf8");
 }
 
+test("正式复盘页保留推荐变化并移除重复的教练提示模块", () => {
+  const html = source("index.html");
+  assert.match(html, /id="variation-review"/);
+  assert.match(html, /id="continuous-analysis"/);
+  assert.doesNotMatch(html, /id="review-coach"/);
+  assert.doesNotMatch(html, /id="review-hint"/);
+});
+
 function boardFixture() {
   const texts = [];
   const board = new Element("canvas", texts);
@@ -138,6 +146,7 @@ function reviewState() {
     game: "go9", size: 9, moves: 1, turn: -1, board, mode: "review", busy: false,
     pv: [], marks: [], candidates: [],
     variationReview: { count: 6, busy: false, canAnalyze: true, color: -1, options, selected: null, preview: null },
+    continuousAnalysis: { enabled: false, cached: 0 },
   };
 }
 
@@ -227,7 +236,7 @@ test("固定变化不被悬停修改，离开后恢复；列表支持停着与�
   assert.equal(ui.last().board, state.variationReview.preview.board);
   assert.equal(ui.last().reviewCandidates.length, 3);
   await pass.dispatch("click");
-  assert.deepEqual(JSON.parse(JSON.stringify(ui.calls)), [{ action: "selectVariation", args: { index: 3 } }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(ui.calls)), [{ action: "selectVariation", args: { index: 3, point: -1 } }]);
 });
 
 test("数量选择提交动作，减少结果时同步棋盘和列表并清除过期悬停", async () => {
@@ -248,6 +257,31 @@ test("数量选择提交动作，减少结果时同步棋盘和列表并清除�
   assert.equal(ui.byId("variation-list").children.length, 1);
   assert.equal(ui.last().reviewCandidates.length, 1);
   assert.equal(ui.last().board, next.board);
+});
+
+test("持续分析按钮切换状态并同步 aria-pressed", async () => {
+  const ui = reviewFixture();
+  const state = reviewState();
+  ui.apply(state);
+  const button = ui.byId("continuous-analysis");
+  assert.equal(button.textContent, "持续分析");
+  assert.equal(button.attributes["aria-pressed"], "false");
+  await button.dispatch("click");
+  assert.deepEqual(JSON.parse(JSON.stringify(ui.calls)), [
+    { action: "setContinuousAnalysis", args: { enabled: true } },
+  ]);
+  const next = structuredClone(state);
+  next.continuousAnalysis = { enabled: true, cached: 2 };
+  next.busy = true;
+  ui.apply(next);
+  assert.equal(button.textContent, "停止持续分析");
+  assert.equal(button.attributes["aria-pressed"], "true");
+  assert.equal(ui.byId("variation-status").textContent,
+    "持续采样中；悬停预览，点击列表固定变化。");
+  await button.dispatch("click");
+  assert.deepEqual(JSON.parse(JSON.stringify(ui.calls.at(-1))), {
+    action: "setContinuousAnalysis", args: { enabled: false },
+  });
 });
 
 test("同手轮询不会丢失悬停，手数、候选或模型状态改变时清除", () => {
@@ -297,4 +331,69 @@ test("沉浸按钮仅对局可用，切换页面或复盘时自动退出并恢�
   assert.equal(button.hidden, true);
   assert.equal(ui.byId("side-rail").hidden, false);
   assert.equal(ui.byId("desk").classes.has("immersive"), false);
+});
+
+test("试下棋子自动从一编号，持续分析时仍可选择变化", async () => {
+  const ui = reviewFixture();
+  const state = reviewState();
+  state.busy = true;
+  state.continuousAnalysis.enabled = true;
+  state.variationReview.busy = true;
+  state.variationReview.canAnalyze = false;
+  state.reviewTrial = { active: true, count: 2, movePoints: [5, 6] };
+  ui.apply(state);
+  assert.equal(ui.last().showMoveNumbers, true);
+  assert.deepEqual(ui.last().movePoints, [5, 6]);
+  const row = ui.byId("variation-list").children[0];
+  assert.equal(row.disabled, false);
+  await row.dispatch("click");
+  assert.deepEqual(JSON.parse(JSON.stringify(ui.calls.at(-1))),
+    { action: "selectVariation", args: { index: 0, point: 0 } });
+});
+
+test("复盘点击候选点也会直接试下", () => {
+  const calls = [];
+  let click;
+  const window = { createQixiBoard: (_canvas, onMove) => { click = onMove; return {}; } };
+  const document = { getElementById: () => ({}), querySelector: () => ({ content: "test" }) };
+  const context = vm.createContext({ window, document, calls });
+  const controller = source("desk.js");
+  const end = controller.indexOf("const gameNames");
+  vm.runInContext(`let state = { mode: "review", variationReview: { options: [{ point: 2 }] } };
+    function clearVariationHover() {}
+    function setVariationHover() {}
+    function runAction(action, args) { calls.push({ action, args }); }
+    ${controller.slice(0, end)}`, context);
+  click(2);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [{ action: "place", args: { point: 2 } }]);
+});
+
+test("试下时预览变化保留试下编号并继续编号", () => {
+  const ui = reviewFixture();
+  const state = reviewState();
+  state.board[5] = -1;
+  state.board[6] = 1;
+  state.reviewTrial = { active: true, count: 2, movePoints: [5, 6] };
+  state.variationReview.options[0].preview.board[5] = -1;
+  state.variationReview.options[0].preview.board[6] = 1;
+  ui.apply(state);
+  ui.hover(0);
+  assert.deepEqual(Array.from(ui.last().movePoints), [5, 6, 0, 1]);
+  assert.equal(ui.byId("variation-sequence").textContent, "变化手数：3. P0  4. P1");
+});
+
+test("持续采样更新胜率时保留相同选点的按钮", () => {
+  const ui = reviewFixture();
+  const state = reviewState();
+  state.busy = true;
+  state.continuousAnalysis.enabled = true;
+  state.variationReview.busy = true;
+  ui.apply(state);
+  const row = ui.byId("variation-list").children[0];
+  const next = structuredClone(state);
+  next.variationReview.options[0].blackWinrate = 0.73;
+  next.variationReview.options[0].preview.sequence = ["A", "B", "C"];
+  ui.apply(next);
+  assert.equal(ui.byId("variation-list").children[0], row);
+  assert.equal(row.children[1].textContent, "黑胜率 73.0%");
 });
