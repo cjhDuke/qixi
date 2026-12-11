@@ -24,11 +24,18 @@ APP_FILES = (
     "engines.py",
     "evaluation.py",
     "game_library.py",
+    "mistakes.py",
+    "puzzles.py",
     "recycle_bin.py",
+    "remote_install.py",
     "rules.py",
     "setup_katago.py",
+    "sgf.py",
+    "ssh_password.py",
     "remote_compute.py",
     "training.py",
+    "training_evaluation.py",
+    "compute_metrics.py",
     "web_desk.py",
     "web_host.py",
     "go_analysis.cfg",
@@ -41,11 +48,15 @@ UI_FILES = (
     "glass.css",
     "desk.js",
     "training.js",
+    "training-room.js",
+    "training-eval.js",
     "board.js",
     "glisse-controls.js",
+    "sound.js",
     "component-template.html",
     "THIRD-PARTY-NOTICES.txt",
 )
+PUZZLE_FILES = ("gomoku_9.json", "gomoku_15.json", "go_9.json", "go_19.json")
 LEGACY_REPORT_FILES = (
     "training-summary.html",
     "metrics.csv",
@@ -91,6 +102,7 @@ def _required_files() -> list[Path]:
     paths = [ROOT / name for name in (*LAUNCHER_FILES, *REMOTE_FILES)]
     paths += [ROOT / "app" / name for name in APP_FILES]
     paths += [ROOT / "app" / "ui" / name for name in UI_FILES]
+    paths += [ROOT / "app" / "puzzles" / name for name in PUZZLE_FILES]
     paths += [ROOT / "app" / "models" / "gomoku-checkpoints" / name for name in GOMOKU_WEIGHTS]
     paths += [ROOT / "app" / "models" / "gomoku-checkpoints" / "manifest.json"]
     paths += [ROOT / "app" / "models" / "katago" / name for name in KATAGO_FILES]
@@ -98,6 +110,11 @@ def _required_files() -> list[Path]:
     paths += [ROOT / "app" / "runs" / "gomoku-v2-50-125-200" / name for name in CURRENT_REPORT_FILES]
     paths += [ROOT / "runtime" / name for name in ("python.exe", "pythonw.exe", "python312.dll", "python312.zip", "python312._pth", "LICENSE.txt")]
     paths += [ROOT / "runtime" / "tcl" / "tcl8.6" / "init.tcl", ROOT / "runtime" / "tcl" / "tk8.6" / "tk.tcl"]
+    paths += [ROOT / "runtime" / "Lib" / "site-packages" / name / "__init__.py"
+              for name in ("paramiko", "cryptography", "bcrypt", "nacl", "invoke", "cffi", "pycparser")]
+    paths += [ROOT / "runtime" / "Lib" / "site-packages" / name for name in (
+        "cryptography/hazmat/bindings/_rust.pyd", "bcrypt/_bcrypt.pyd", "nacl/_sodium.pyd",
+        "_cffi_backend.cp312-win_amd64.pyd")]
     return paths
 
 
@@ -142,6 +159,7 @@ def _source_files() -> list[Path]:
     fixed = [ROOT / name for name in (*LAUNCHER_FILES, *REMOTE_FILES)]
     fixed += [ROOT / "app" / name for name in APP_FILES]
     fixed += [ROOT / "app/ui" / name for name in UI_FILES]
+    fixed += [ROOT / "app/puzzles" / name for name in PUZZLE_FILES]
     fixed += [ROOT / "app/models/gomoku-checkpoints" / name for name in (*GOMOKU_WEIGHTS, "manifest.json")]
     fixed += [ROOT / "app/models/katago" / name for name in KATAGO_FILES]
     fixed += [ROOT / "app/runs/local-4060" / name for name in LEGACY_REPORT_FILES]

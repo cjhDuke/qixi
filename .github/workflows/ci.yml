@@ -43,6 +43,9 @@ jobs:
         working-directory: app/ui
         run: npm.cmd ci
 
+      - name: Run UI interaction tests
+        run: node --test tests/test_compute_ui.js tests/test_winrate_chart.js
+
       - name: Build UI
         working-directory: app/ui
         run: npm.cmd run build

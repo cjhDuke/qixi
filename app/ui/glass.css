@@ -20,7 +20,7 @@ body { isolation:isolate; background:#f8f7f3; }
 .top-actions { width:calc(var(--rail-width) - 2 * var(--rail-inset)); padding:0; }
 .top-actions > button { width:100%; }
 .top-actions .lg-button[data-variant="filled"] { isolation:isolate; }
-#glass-analysis-shortcut { flex:0 1 170px; min-width:0; }
+#glass-analysis-shortcut { flex:0 1 150px; min-width:0; }
 .analysis-shortcut-control { display:grid; justify-items:center; gap:2px; }
 .analysis-shortcut-row { display:flex; align-items:center; justify-content:center; gap:7px; }
 .analysis-indicator { width:11px; height:11px; flex:none; border-radius:50%; background:#f23d38;
@@ -735,3 +735,36 @@ body.liquid-controls dialog[open]:not(.qixi-reveal-modal) .lg-dialog-card.lg-gla
 .cloud-download-progress progress { width:min(210px,55%); }
 .cloud-settings-dialog .cloud-fields { grid-template-columns:repeat(auto-fit,minmax(min(100%,132px),1fr)); }
 @media(max-width:760px) { .cloud-dashboard { grid-template-columns:1fr; } }
+
+.cloud-replay { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+.cloud-replay label { display:flex; align-items:center; flex:1 1 150px; gap:8px; font-size:13px; }
+.cloud-replay input { flex:1; width:100%; min-width:64px; accent-color:#9d4f31; }
+.cloud-candidate-point circle { fill:#fff8e8; stroke:#513c2c; stroke-width:1.1; }
+.cloud-candidate-point text { fill:#34261d; font-size:8px; font-weight:700; text-anchor:middle; dominant-baseline:central; }
+.cloud-candidate-point.picked circle { fill:#9d4f31; stroke:#fff8e8; }
+.cloud-candidate-point.picked text { fill:white; }
+.cloud-winrate circle { fill:#9d4f31; stroke:#fff8e8; stroke-width:1; }
+.cloud-search { display:grid; gap:8px; border:1px solid #dcd0c2; padding:10px; border-radius:10px; }
+.cloud-search ol { display:grid; gap:5px; margin:0; padding-left:28px; }
+.cloud-search li { padding:4px 5px; }
+.cloud-search-row { display:grid; grid-template-columns:minmax(70px,1fr) repeat(2,minmax(40px,1fr)); align-items:center; gap:6px; }
+.cloud-search li.picked { background:#f2e2cf; border-radius:6px; }
+.cloud-search small { margin-left:4px; color:#83452e; white-space:nowrap; }
+.cloud-search-legend { display:grid; grid-template-columns:repeat(3,minmax(40px,1fr)); gap:6px; margin-left:28px; font-size:12px; color:var(--muted); }
+.cloud-search-legend::before { content:"候选"; }
+.cloud-bar { height:4px; margin:3px 0; background:#e4d7c7; border-radius:4px; overflow:hidden; }
+.cloud-bar i { display:block; height:100%; background:#a25131; }
+.cloud-bar.visits i { background:#447261; }
+.cloud-search p { margin:0; }
+
+#glass-contribution-page { display:grid; min-width:0; gap:12px; }
+.cloud-subpane:focus-visible { outline:2px solid var(--action); outline-offset:2px; }
+.cloud-pane-heading { display:grid; gap:4px; }
+.cloud-pane-heading :is(h2,p) { margin:0; }
+.cloud-log-panel pre { margin:0; padding:14px; max-height:50vh; border:1px solid #dcd0c2; border-radius:10px; background:#f7f0e6; }
+
+.cloud-upload-table { overflow-x:auto; }
+.cloud-upload-table table { width:100%; border-collapse:collapse; font-size:13px; text-align:left; }
+.cloud-upload-table caption { text-align:left; margin-bottom:7px; font-weight:700; }
+.cloud-upload-table :is(th,td) { border-bottom:1px solid var(--line); padding:8px; }
+.cloud-upload-table thead th { color:var(--muted); white-space:nowrap; }

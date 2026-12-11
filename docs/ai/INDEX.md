@@ -9,11 +9,12 @@ GitHub 的 `Windows checks` 在针对 `main` 的 PR 和 `main` 更新时运行�
 | 模块 | 入口与约定 |
 | --- | --- |
 | Windows 启动 | `启动棋习.vbs` 和 `备用启动.cmd` 调用 `app/desk.py`，优先打开本地 Edge 应用窗口。Edge 不可用时使用 Tk 桌面。 |
-| 桌面界面 | `app/ui/index.html`、`desk.js` 和 `board.js`。`components.jsx` 和共享动效 `reveal.js` 打包到随软件分发的 `glisse-controls.js`。主题约定和构建命令见 [界面组件](../ui-components.md)。 |
+| 桌面界面 | `app/ui/index.html`、`desk.js`、`board.js` 和 `sound.js`。`components.jsx` 和共享动效 `reveal.js` 打包到随软件分发的 `glisse-controls.js`。支持 5 套差异化材质棋盘样式（本榧金纹 / 古韵红木 / 青花釉瓷 / 鎏金汉白玉 / 大漆描金，`qixi.boardStyle`）、纯离线 Web Audio 落子/提子/禁手/终局音效（`qixi.soundMuted`）、开局可选次数限制的悔棋（`Ctrl+Z` 及实体按钮）与复盘实体导航按钮。主题约定和构建命令见 [界面组件](../ui-components.md)。 |
 | 本机连接 | `app/web_host.py` 负责环回 HTTP、会话鉴权和窗口生命周期，`app/web_desk.py` 将界面操作交给 `Desk`。浏览器请求经队列交到 Tk 主线程，异步引擎结束后同步状态。Edge 棋谱库内的「打开外部 JSON…」文件框使用临时置顶父窗口，选择或取消后释放。 |
-| 对局与文件 | `app/desk.py` 管理开局、棋谱保存、复盘分支和权重导入。`app/game_library.py` 校验 `app/games/` 中的 JSON，并缓存按最后保存时间排序的摘要。围棋和五子棋局面由 `app/rules.py` 回放。Web 模式 `gomoku` 和 `gomoku15` 分别表示 9 路、15 路，棋谱用 `game=gomoku`、`size` 与对应的 `freestyle-9` 或 `freestyle-15` 区分。旧棋谱缺省尺寸为 9。 |
+| 对局与文件 | `app/desk.py` 管理开局、棋谱保存、复盘分支和权重导入。围棋与五子棋棋谱通过 `app/sgf.py` 统一导入导出 SGF（GM[1]/GM[4]），保留贴点、结果与姓名元数据。`app/game_library.py` 校验 `app/games/` 中的 JSON，并缓存按最后保存时间排序的摘要。围棋和五子棋局面由 `app/rules.py` 回放。Web 模式 `gomoku` 和 `gomoku15` 分别表示 9 路、15 路，棋谱用 `game=gomoku`、`size` 与对应的 `freestyle-9`/`freestyle-15` 或禁手规则 `renju-9`/`renju-15` 区分（开局可选禁手，默认关闭；黑棋三三/四四/长连拦截并提示具体原因）。旧棋谱缺省尺寸为 9。 |
 | 引擎与训练报告 | `app/engines.py` 接 KataGo 和五子棋权重。内置五子棋三档是第 50、125、200 轮，目录为 `app/models/gomoku-checkpoints/`。`app/coach.py` 生成提示，内置档及旧实验档的棋谱分析用第 200 轮。原版训练数据在 `app/runs/local-4060/`，新版权重的对局记录在 `app/runs/gomoku-v2-50-125-200/`。 |
 | KataGo 云端训练 | `app/cloud_training.py` 下载校验官方 OpenCL 客户端，管理 `contribute` 子进程及本机管道凭据；Web 和 Tk 共用该管理器。`docs/cloud-training.md` 记录参与方式、显卡与停止语义；`tests/test_cloud_training.py` 验证凭据、安装校验和动作。 |
+| 远程算力 | `app/remote_compute.py` 保留 OpenSSH 别名模式；`app/ssh_password.py` 解析 SSH 命令、核对主机指纹、准备轻量 worker、报告进度并按需同步模型，并在 PATH 之外探测棋习环境和常见 Conda Python（探测后实际运行验证版本）。`app/remote_install.py` 按用户点击安装所选缺失组件，固定下载来源并校验官方包；`tools/remote_worker.py` 检查环境、在没有 FUSE 时解包 AppImage 并执行任务。准备步骤见 `docs/remote-compute.md`，回归见 `tests/test_ssh_password.py` 和 `tests/test_remote_install.py`。 |
 | 离线打包 | 运行 `runtime\python.exe -B tools\build_offline_zip.py`，产物为 `dist/棋习-Windows-x64-离线版.zip`。包根包含启动脚本、`app/` 和随包 `runtime/`，按资源清单收录内置权重、CPU 版 KataGo、界面和两代报告。 |
 
 改界面时，第 1 手落子、回放、分支、原局返回以及开局弹窗的选择都应通过本机接口验证。底图缓存在绘制层，棋规由 Python 后端执行。界面资源和模板均可离线加载。
@@ -47,6 +48,10 @@ Edge 首页和 Tk 共用 `Desk.refresh_recent_records` / `open_recent_record`。
 验证权重升级和旧棋谱时，可用离线版 Python 运行 `runtime\python.exe -B -m unittest discover -s tests -v`。迁移时用相同的 9×9 搜索、每手 64 次访问，对照第 200 轮与旧第 100 轮。Python `random.Random(1605)` 抽取 40 个四手开局，各换先一次，第 200 轮执黑和执白各得 40 胜。
 
 模型控制集中在 `Desk.selected_model`、`Desk.set_model_debug_settings` 和任务票号。分析、对弈和启动共用权重；关停会取消 AI 任务，KataGo 可重新启动，五子棋搜索在下一搜索批次响应取消。当前棋局不会重置。
-远程贡献的逐手局面由 `app/contribution_boards.py` 从 KataGo 官方 JSON 更新棋盘（含初始摆子、提子和停着），再通过 `cloudTraining.boards` 交给 Edge 的独立贡献页绘制。
+远程贡献的逐手局面由 `app/contribution_boards.py` 从 KataGo 官方 JSON 更新棋盘（含初始摆子、提子和停着），再通过 `cloudTraining.boards` 交给训练室的围棋贡献阶段绘制。
 
-Edge 自对弈训练由 `app/training.py` 执行，`app/ui/training.js` 只在训练页可见时轮询可视化数据；切到其他页面不暂停训练。生成的权重独立存放，且不自动激活。三个工作负载可以分别配置 SSH 远程算力；参见[远程算力](../remote-compute.md)。
+Edge 自对弈训练由 `app/training.py` 执行，`app/ui/training.js` 只在训练页可见时轮询可视化数据；切到其他页面不暂停训练。生成的权重独立存放，且不自动激活。两条强化学习观测路径与验收步骤见[强化学习可视化](../rl-visualization.md)。三个工作负载可以分别配置 SSH 远程算力；参见[远程算力](../remote-compute.md)。
+
+个人错题本由 `app/mistakes.py`（`MistakeBook`）管理，原子写入到 `app/training/mistakes.json` 与 `app/training/settings.json`。支持复盘分析完成后自动收录玩家明显恶手（带可持久化开关，删除自动错题后记入忽略键防重复弹回）、复盘关键手/当前手手动收录，以及残局错题联动（`kind="puzzle"`、`puzzleId`、`add_puzzle_mistake`、`has_puzzle_mistake`、`get_puzzle_mistake_id`，删除后以 `puzzle:<id>` 记入 `dismissedAutoKeys` 防自动重收，手动收录可解除忽略）；`summary()` 额外提供 `puzzleCount` 与 `masteryRate`。错题重做复用 `Desk` 的 `practice` 模式（`kind="mistake"`）和内存临时棋谱，残局错题则经 `Desk.start_mistake` 直接跳转对应残局练习并在无失误通关时推进掌握度（`unmastered` → `reviewing` → `mastered`，连对 2 次掌握），绝不向 `app/games/` 写入临时文件，退出时恢复原棋谱上下文。回归测试见 `tests/test_mistakes.py` 和 `tests/test_web_mistakes.py`。
+
+残局练习由 `app/puzzles.py`（`PuzzleBank`）管理，内置题库位于 `app/puzzles/`（`gomoku_9.json`、`gomoku_15.json`、`go_9.json`、`go_19.json` 共 4 份 24 题），自定义题持久化到 `app/training/custom_puzzles.json`（标记 `builtin=False`），做题进度原子写入 `app/training/puzzle_progress.json`。支持自定义 JSON（单题/题包，冲突 ID 自动分配唯一自定义 ID）与围棋 SGF 死活题导入（`import_json_text`、`import_sgf_text`）、JSON 题包导出（`export_json_text`）及自定义题删除（`delete_custom_puzzle`），`summary()` 提供 `customCount`、`solveRate` 与 `byGame` 分类统计，并提供 `puzzle_threat_marks` 计算五子棋后续杀点。残局从摆子局面起步，使用 `app/rules.py` 的 `from_stones` 与 `replay_from` 构建并推进局面；围棋残局失败后请求应手时，经 `coach.practice_reply` 向 `app/engines.py` 的 `KataGo.analyze` 传入 `initial_stones` 与 `initial_player`（映射为 KataGo 查询的 `initialStones` 与 `initialPlayer`）。`app/desk.py` 与 `app/web_desk.py` 支持残局错题自动/手动收录联动（`addPuzzleMistake`、`puzzleInMistakes`、`canCollectPuzzle`）、自定义题包导入/导出/删除转发（`importPuzzles`、`exportPuzzles`、`deleteCustomPuzzle`）、VCF 连五及五子棋通关/演示结尾杀点 `marks` 高亮，复用内存临时棋谱并支持多步应手、提示标点、正解演示、跳转下一题与退出恢复。回归测试见 `tests/test_puzzles.py` 和 `tests/test_web_puzzles.py`。

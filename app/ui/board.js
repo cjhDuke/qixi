@@ -4,6 +4,15 @@
 
   const COLUMNS = 'ABCDEFGHJKLMNOPQRST';
   const EMPTY = 0;
+  const VALID_STYLES = new Set(['kaya', 'rosewood', 'porcelain', 'marble', 'lacquer']);
+
+  function seededRand(seed) {
+    let s = seed % 2147483647;
+    return () => {
+      s = (s * 16807) % 2147483647;
+      return (s - 1) / 2147483646;
+    };
+  }
 
   function createQixiBoard(canvas, onMove, onHover) {
     if (!canvas || typeof canvas.getContext !== 'function') {
@@ -53,36 +62,13 @@
       return { size, width, margin, span, step: span / (size - 1) };
     }
 
-    function drawBase(g) {
-      const key = `${g.size}:${g.width}:${canvas.height}`;
-      if (baseKey === key) return;
-      baseCanvas.width = g.width;
-      baseCanvas.height = canvas.height;
-      baseKey = key;
-      const width = g.width;
-      const end = g.margin + g.span;
-      base.clearRect(0, 0, width, canvas.height);
-      const wood = base.createLinearGradient(0, 0, width, width);
-      wood.addColorStop(0, '#e9c795');
-      wood.addColorStop(.52, '#e5bb85');
-      wood.addColorStop(1, '#dfb17a');
-      base.fillStyle = wood;
-      base.fillRect(0, 0, width, canvas.height);
+    function currentStyle() {
+      return VALID_STYLES.has(state?.boardStyle) ? state.boardStyle : 'kaya';
+    }
 
-      for (let i = 0; i < 134; i += 1) {
-        const y = i * 8.9 + Math.sin(i * 14.16) * 3;
-        base.beginPath();
-        base.moveTo(0, y);
-        base.bezierCurveTo(width * .30, y + Math.sin(i * 71) * 12,
-          width * .68, y + Math.sin(i * 31) * 15, width, y + Math.sin(i) * 6);
-        base.lineWidth = i % 9 === 0 ? 2 : 1;
-        base.strokeStyle = i % 3 === 0 ? '#8e5a2e0e' : '#fef0cd33';
-        base.stroke();
-      }
-      base.strokeStyle = '#80533051';
-      base.lineWidth = 2;
-      base.strokeRect(8, 8, width - 16, width - 16);
-      base.strokeStyle = '#694d34';
+    function drawGridAndStars(g, lineColor, labelColor, starColor, starMode) {
+      const end = g.margin + g.span;
+      base.strokeStyle = lineColor;
       base.lineWidth = g.size === 19 ? 1.9 : 2.25;
       base.beginPath();
       for (let i = 0; i < g.size; i += 1) {
@@ -95,10 +81,11 @@
       base.stroke();
       base.lineWidth = 2.8;
       base.strokeRect(g.margin, g.margin, g.span, g.span);
+
       base.font = '500 23px ' + (getComputedStyle(canvas).getPropertyValue('--board-font').trim() || 'Segoe UI, sans-serif');
       base.textAlign = 'center';
       base.textBaseline = 'middle';
-      base.fillStyle = '#66482e';
+      base.fillStyle = labelColor;
       for (let i = 0; i < g.size; i += 1) {
         const p = g.margin + i * g.step;
         base.fillText(COLUMNS[i], p, g.margin - 34);
@@ -106,16 +93,252 @@
         base.fillText(String(g.size - i), g.margin - 37, p);
         base.fillText(String(g.size - i), end + 37, p);
       }
+
+      const center = Math.floor(g.size / 2);
       const stars = g.size === 19
         ? [3, 9, 15].flatMap(x => [3, 9, 15].map(y => [x, y]))
         : g.size === 15
           ? [[3, 3], [11, 3], [7, 7], [3, 11], [11, 11]]
           : [[2, 2], [6, 2], [4, 4], [2, 6], [6, 6]];
-      base.fillStyle = '#624730';
+      const sr = g.size === 19 ? 5.9 : 7.0;
       for (const [x, y] of stars) {
-        base.beginPath();
-        base.arc(g.margin + x * g.step, g.margin + y * g.step, g.size === 19 ? 5.9 : 7, 0, Math.PI * 2);
-        base.fill();
+        const cx = g.margin + x * g.step;
+        const cy = g.margin + y * g.step;
+        const isCenter = x === center && y === center;
+        if (starMode === 'ring' && isCenter) {
+          base.strokeStyle = starColor;
+          base.lineWidth = 2.4;
+          base.beginPath();
+          base.arc(cx, cy, sr * 1.45, 0, Math.PI * 2);
+          base.stroke();
+          base.fillStyle = starColor;
+          base.beginPath();
+          base.arc(cx, cy, sr * 0.65, 0, Math.PI * 2);
+          base.fill();
+        } else if (starMode === 'diamond') {
+          const s = isCenter ? sr * 1.35 : sr * 1.05;
+          base.fillStyle = starColor;
+          base.beginPath();
+          base.moveTo(cx, cy - s);
+          base.lineTo(cx + s, cy);
+          base.lineTo(cx, cy + s);
+          base.lineTo(cx - s, cy);
+          base.closePath();
+          base.fill();
+        } else if (starMode === 'petal') {
+          base.fillStyle = starColor;
+          base.beginPath();
+          base.arc(cx, cy, isCenter ? sr * 1.05 : sr * 0.85, 0, Math.PI * 2);
+          base.fill();
+          if (isCenter) {
+            base.strokeStyle = 'rgba(31,78,140,0.45)';
+            base.lineWidth = 2.0;
+            base.beginPath();
+            base.arc(cx, cy, sr * 1.65, 0, Math.PI * 2);
+            base.stroke();
+          }
+        } else {
+          base.fillStyle = starColor;
+          base.beginPath();
+          base.arc(cx, cy, sr, 0, Math.PI * 2);
+          base.fill();
+        }
+      }
+    }
+
+    function drawBase(g) {
+      const styleKey = currentStyle();
+      const key = `${styleKey}:${g.size}:${g.width}:${canvas.height}`;
+      if (baseKey === key) return;
+      baseCanvas.width = g.width;
+      baseCanvas.height = canvas.height;
+      baseKey = key;
+      const width = g.width;
+      base.clearRect(0, 0, width, canvas.height);
+
+      if (styleKey === 'rosewood') {
+        const wood = base.createLinearGradient(0, 0, width, width);
+        wood.addColorStop(0, '#7c4734');
+        wood.addColorStop(.52, '#693728');
+        wood.addColorStop(1, '#552a1e');
+        base.fillStyle = wood;
+        base.fillRect(0, 0, width, canvas.height);
+        for (let i = 0; i < 120; i += 1) {
+          const y = i * (width / 118);
+          base.beginPath();
+          base.moveTo(0, y);
+          base.bezierCurveTo(width * .35, y + Math.sin(i * 3.1) * 22,
+            width * .65, y - Math.cos(i * 2.7) * 22, width, y);
+          base.lineWidth = i % 6 === 0 ? 2.4 : 1.1;
+          base.strokeStyle = i % 2 === 0 ? 'rgba(38,14,8,0.18)' : 'rgba(214,158,108,0.08)';
+          base.stroke();
+        }
+        base.strokeStyle = 'rgba(219,179,115,0.68)';
+        base.lineWidth = 3.2;
+        base.strokeRect(14, 14, width - 28, width - 28);
+        base.lineWidth = 1.5;
+        base.strokeRect(24, 24, width - 48, width - 48);
+        const corners = [[24, 24, 1, 1], [width - 24, 24, -1, 1], [24, width - 24, 1, -1], [width - 24, width - 24, -1, -1]];
+        base.lineWidth = 2.2;
+        for (const [cx, cy, sx, sy] of corners) {
+          base.beginPath();
+          base.moveTo(cx, cy + sy * 34);
+          base.lineTo(cx + sx * 18, cy + sy * 34);
+          base.lineTo(cx + sx * 18, cy + sy * 18);
+          base.lineTo(cx + sx * 34, cy + sy * 18);
+          base.lineTo(cx + sx * 34, cy);
+          base.stroke();
+        }
+        drawGridAndStars(g, 'rgba(229,192,134,0.74)', 'rgba(235,204,152,0.9)', '#e6c387', 'ring');
+      } else if (styleKey === 'porcelain') {
+        const glaze = base.createRadialGradient(width * .28, width * .24, width * .05, width * .5, width * .5, width * .85);
+        glaze.addColorStop(0, '#fbfdff');
+        glaze.addColorStop(.55, '#edf3f8');
+        glaze.addColorStop(1, '#dbe6f0');
+        base.fillStyle = glaze;
+        base.fillRect(0, 0, width, canvas.height);
+        const sheen = base.createLinearGradient(0, 0, width, width);
+        sheen.addColorStop(0, 'rgba(255,255,255,0.45)');
+        sheen.addColorStop(.35, 'rgba(255,255,255,0)');
+        sheen.addColorStop(.6, 'rgba(180,206,232,0.12)');
+        sheen.addColorStop(1, 'rgba(255,255,255,0.22)');
+        base.fillStyle = sheen;
+        base.fillRect(0, 0, width, canvas.height);
+        base.strokeStyle = '#1f4e8c';
+        base.lineWidth = 4.2;
+        base.strokeRect(14, 14, width - 28, width - 28);
+        base.strokeStyle = 'rgba(31,78,140,0.45)';
+        base.lineWidth = 1.6;
+        base.strokeRect(24, 24, width - 48, width - 48);
+        base.fillStyle = 'rgba(31,78,140,0.42)';
+        for (let p = 44; p <= width - 44; p += 24) {
+          for (const [bx, by] of [[p, 19], [p, width - 19], [19, p], [width - 19, p]]) {
+            base.beginPath();
+            base.arc(bx, by, 1.8, 0, Math.PI * 2);
+            base.fill();
+          }
+        }
+        const corners = [[28, 28, 1, 1], [width - 28, 28, -1, 1], [28, width - 28, 1, -1], [width - 28, width - 28, -1, -1]];
+        base.strokeStyle = 'rgba(31,78,140,0.65)';
+        base.lineWidth = 2.0;
+        for (const [cx, cy, sx, sy] of corners) {
+          base.beginPath();
+          base.moveTo(cx, cy + sy * 38);
+          base.quadraticCurveTo(cx + sx * 15, cy + sy * 32, cx + sx * 21, cy + sy * 21);
+          base.quadraticCurveTo(cx + sx * 32, cy + sy * 15, cx + sx * 38, cy);
+          base.stroke();
+          base.beginPath();
+          base.arc(cx + sx * 13, cy + sy * 13, 4.4, 0, Math.PI * 2);
+          base.fillStyle = 'rgba(31,78,140,0.55)';
+          base.fill();
+        }
+        drawGridAndStars(g, 'rgba(30,74,132,0.72)', '#1f4b85', '#1f4e8c', 'petal');
+      } else if (styleKey === 'marble') {
+        const stone = base.createLinearGradient(0, 0, width, width);
+        stone.addColorStop(0, '#f5f4f0');
+        stone.addColorStop(.5, '#ebeae4');
+        stone.addColorStop(1, '#e0dfd8');
+        base.fillStyle = stone;
+        base.fillRect(0, 0, width, canvas.height);
+        const rand = seededRand(2026);
+        for (let i = 0; i < 14; i += 1) {
+          const rx = rand() * width, ry = rand() * width, rr = 130 + rand() * 220;
+          const cloud = base.createRadialGradient(rx, ry, 8, rx, ry, rr);
+          cloud.addColorStop(0, i % 2 === 0 ? 'rgba(165,168,172,0.10)' : 'rgba(212,188,136,0.08)');
+          cloud.addColorStop(1, 'rgba(255,255,255,0)');
+          base.fillStyle = cloud;
+          base.fillRect(0, 0, width, canvas.height);
+        }
+        const drawVein = (x0, y0, angle, steps, lw, color, depth) => {
+          let x = x0, y = y0, a = angle;
+          base.beginPath();
+          base.moveTo(x, y);
+          for (let i = 0; i < steps; i += 1) {
+            a += (rand() - 0.5) * 0.45;
+            x += Math.cos(a) * 30;
+            y += Math.sin(a) * 30;
+            base.lineTo(x, y);
+            if (depth > 0 && rand() < 0.14) {
+              base.strokeStyle = color;
+              base.lineWidth = lw;
+              base.stroke();
+              drawVein(x, y, a + (rand() > 0.5 ? 0.55 : -0.55), Math.floor(steps * 0.45), lw * 0.6, color, depth - 1);
+              base.beginPath();
+              base.moveTo(x, y);
+            }
+          }
+          base.strokeStyle = color;
+          base.lineWidth = lw;
+          base.stroke();
+        };
+        drawVein(0, width * .22, 0.32, 42, 3.2, 'rgba(130,134,140,0.22)', 2);
+        drawVein(width * .15, 0, 1.15, 38, 2.0, 'rgba(196,162,92,0.30)', 1);
+        drawVein(width * .65, 0, 1.85, 36, 2.8, 'rgba(120,124,132,0.18)', 2);
+        drawVein(0, width * .78, -0.25, 36, 1.9, 'rgba(198,164,96,0.28)', 1);
+        const metal = base.createLinearGradient(0, 0, width, width);
+        metal.addColorStop(0, '#d8bd84');
+        metal.addColorStop(.25, '#f2e1b6');
+        metal.addColorStop(.5, '#b69454');
+        metal.addColorStop(.75, '#ebd7a4');
+        metal.addColorStop(1, '#9e7e42');
+        base.strokeStyle = metal;
+        base.lineWidth = 12;
+        base.strokeRect(6, 6, width - 12, width - 12);
+        base.strokeStyle = 'rgba(90,74,44,0.45)';
+        base.lineWidth = 1.5;
+        base.strokeRect(13, 13, width - 26, width - 26);
+        drawGridAndStars(g, '#5b5c5e', '#595246', '#a88746', 'diamond');
+      } else if (styleKey === 'lacquer') {
+        const bg = base.createLinearGradient(0, 0, width, width);
+        bg.addColorStop(0, '#242120');
+        bg.addColorStop(.45, '#171515');
+        bg.addColorStop(1, '#110f0f');
+        base.fillStyle = bg;
+        base.fillRect(0, 0, width, canvas.height);
+        const sheen = base.createLinearGradient(0, 0, width * .8, width * .7);
+        sheen.addColorStop(0, 'rgba(255,240,215,0.08)');
+        sheen.addColorStop(.4, 'rgba(255,240,215,0)');
+        sheen.addColorStop(1, 'rgba(218,172,96,0.05)');
+        base.fillStyle = sheen;
+        base.fillRect(0, 0, width, canvas.height);
+        const rand = seededRand(888);
+        for (let i = 0; i < 650; i += 1) {
+          const gx = rand() * width, gy = rand() * width;
+          const alpha = 0.05 + rand() * 0.16;
+          base.fillStyle = i % 5 === 0 ? `rgba(242,208,132,${alpha})` : `rgba(196,154,78,${alpha * 0.7})`;
+          base.fillRect(gx, gy, 2.2, 2.2);
+        }
+        base.strokeStyle = '#8f2c24';
+        base.lineWidth = 9;
+        base.strokeRect(10, 10, width - 20, width - 20);
+        base.strokeStyle = '#d4ae62';
+        base.lineWidth = 2.4;
+        base.strokeRect(16, 16, width - 32, width - 32);
+        base.strokeStyle = 'rgba(212,174,98,0.45)';
+        base.lineWidth = 1.4;
+        base.strokeRect(24, 24, width - 48, width - 48);
+        drawGridAndStars(g, 'rgba(216,178,104,0.68)', 'rgba(228,194,126,0.86)', '#e3c27a', 'ring');
+      } else {
+        const wood = base.createLinearGradient(0, 0, width, width);
+        wood.addColorStop(0, '#e9c795');
+        wood.addColorStop(.52, '#e5bb85');
+        wood.addColorStop(1, '#dfb17a');
+        base.fillStyle = wood;
+        base.fillRect(0, 0, width, canvas.height);
+        for (let i = 0; i < 134; i += 1) {
+          const y = i * 8.9 + Math.sin(i * 14.16) * 3;
+          base.beginPath();
+          base.moveTo(0, y);
+          base.bezierCurveTo(width * .30, y + Math.sin(i * 71) * 12,
+            width * .68, y + Math.sin(i * 31) * 15, width, y + Math.sin(i) * 6);
+          base.lineWidth = i % 9 === 0 ? 2 : 1;
+          base.strokeStyle = i % 3 === 0 ? '#8e5a2e0e' : '#fef0cd33';
+          base.stroke();
+        }
+        base.strokeStyle = '#80533051';
+        base.lineWidth = 2;
+        base.strokeRect(8, 8, width - 16, width - 16);
+        drawGridAndStars(g, '#694d34', '#66482e', '#624730', 'dot');
       }
     }
 
@@ -139,13 +362,14 @@
     let positionKey = '';
 
     function getStoneSprite(g, black) {
+      const styleKey = currentStyle();
       const radius = g.step * .442;
       const blur = g.size === 19 ? 4 : 8;
       const offsetY = g.size === 19 ? 3 : 5;
-      const key = `${g.size}:${radius}:${black ? 1 : 0}`;
+      const key = `${styleKey}:${g.size}:${radius}:${black ? 1 : 0}`;
       if (stoneSprites[key]) return stoneSprites[key];
 
-      const pad = Math.ceil(blur + Math.abs(offsetY) + 2);
+      const pad = Math.ceil(blur + Math.abs(offsetY) + 3);
       const diam = Math.ceil(radius * 2 + pad * 2);
       const spr = document.createElement('canvas');
       spr.width = diam;
@@ -157,16 +381,47 @@
       const cy = diam / 2;
       sCtx.save();
       const face = sCtx.createRadialGradient(cx - radius * .30, cy - radius * .38, 0, cx, cy, radius);
-      face.addColorStop(0, black ? '#4a453e' : '#fffbf0');
-      face.addColorStop(.76, black ? '#2b2926' : '#f6eddf');
-      face.addColorStop(1, black ? '#1b1a18' : '#dfd0b8');
-      sCtx.shadowColor = '#321b1271';
+      if (black) {
+        if (styleKey === 'porcelain') {
+          face.addColorStop(0, '#4a678f'); face.addColorStop(.52, '#192d4a'); face.addColorStop(1, '#0d1829');
+        } else if (styleKey === 'marble') {
+          face.addColorStop(0, '#6c6f75'); face.addColorStop(.40, '#26282c'); face.addColorStop(1, '#0f1012');
+        } else if (styleKey === 'lacquer') {
+          face.addColorStop(0, '#5e5852'); face.addColorStop(.58, '#242120'); face.addColorStop(1, '#121010');
+        } else if (styleKey === 'rosewood') {
+          face.addColorStop(0, '#46504b'); face.addColorStop(.60, '#1f2422'); face.addColorStop(1, '#101714');
+        } else {
+          face.addColorStop(0, '#4a453e'); face.addColorStop(.76, '#2b2926'); face.addColorStop(1, '#1b1a18');
+        }
+      } else {
+        if (styleKey === 'porcelain') {
+          face.addColorStop(0, '#ffffff'); face.addColorStop(.70, '#eef5fc'); face.addColorStop(1, '#c4d7ea');
+        } else if (styleKey === 'marble') {
+          face.addColorStop(0, '#ffffff'); face.addColorStop(.68, '#f4f1ea'); face.addColorStop(1, '#d1c9ba');
+        } else if (styleKey === 'lacquer') {
+          face.addColorStop(0, '#fffdf6'); face.addColorStop(.70, '#f3e9d2'); face.addColorStop(1, '#ceb98f');
+        } else {
+          face.addColorStop(0, '#fffbf0'); face.addColorStop(.76, '#f6eddf'); face.addColorStop(1, '#dfd0b8');
+        }
+      }
+      sCtx.shadowColor = styleKey === 'lacquer' ? 'rgba(0,0,0,0.65)' : '#321b1271';
       sCtx.shadowBlur = blur;
       sCtx.shadowOffsetY = offsetY;
       sCtx.beginPath();
       sCtx.arc(cx, cy, radius, 0, Math.PI * 2);
       sCtx.fillStyle = face;
       sCtx.fill();
+      sCtx.shadowBlur = 0;
+      sCtx.shadowOffsetY = 0;
+      if (black && styleKey === 'lacquer') {
+        sCtx.strokeStyle = 'rgba(222,186,112,0.62)';
+        sCtx.lineWidth = Math.max(1.4, radius * 0.06);
+        sCtx.stroke();
+      } else if (!black && (styleKey === 'porcelain' || styleKey === 'marble')) {
+        sCtx.strokeStyle = styleKey === 'porcelain' ? 'rgba(31,78,140,0.38)' : 'rgba(120,112,98,0.32)';
+        sCtx.lineWidth = 1.2;
+        sCtx.stroke();
+      }
       sCtx.restore();
 
       stoneSprites[key] = { canvas: spr, pad, radius };
@@ -403,7 +658,7 @@
     }
 
     function stateKey(next) {
-      return [next.size, next.board.join(','), next.last == null ? '' : next.last,
+      return [next.boardStyle || 'kaya', next.size, next.board.join(','), next.last == null ? '' : next.last,
         (next.marks || []).join(','), (next.dead || []).join(','), next.mode || '',
         next.ended ? 1 : 0, next.canPass ? 1 : 0,
         next.turn || 1, (next.pv || []).join(','), (next.movePoints || []).join(','),
@@ -414,7 +669,7 @@
     }
 
     function redrawIfChanged() {
-      const key = state ? `${stateKey(state)}|${target == null ? '' : target}|${focused ? 1 : 0}|${pointerInside ? 1 : 0}|${canvas.width}x${canvas.height}` : '';
+      const key = state ? `${state.boardStyle || 'kaya'}|${stateKey(state)}|${target == null ? '' : target}|${focused ? 1 : 0}|${pointerInside ? 1 : 0}|${canvas.width}x${canvas.height}` : '';
       if (key === drawnKey) return;
       drawnKey = key;
       renderNow();
@@ -526,7 +781,8 @@
           candidates: Array.isArray(next.candidates) ? next.candidates.slice() : [],
           reviewCandidates: Array.isArray(next.reviewCandidates) ? next.reviewCandidates.slice() : [],
           variationPreview: Boolean(next.variationPreview),
-          awaitingMove: Boolean(next.practice?.awaitingMove)
+          awaitingMove: Boolean(next.practice?.awaitingMove),
+          boardStyle: next.boardStyle || 'kaya'
         };
         if (key !== previous) drawnKey = '';
         if (target != null && target >= state.size * state.size) target = null;

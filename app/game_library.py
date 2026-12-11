@@ -8,7 +8,7 @@ import tempfile
 import unicodedata
 from pathlib import Path
 
-from rules import RESUME, replay, rules_for
+from rules import RESUME, forbidden_mode, replay, rules_for
 
 _ID_PATTERN = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{8}\Z")
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
@@ -65,12 +65,13 @@ def _read_record(path, *, ignore_unrelated=False):
     if data["game"] not in ("go", "gomoku"):
         raise ValueError("未知棋种")
     size = data.setdefault("size", 9)  # 早期棋谱两种棋均为 9 路。
-    if not _integer(size) or data["rules"] != rules_for(data["game"], size):
+    forbidden = forbidden_mode(data["rules"])
+    if not _integer(size) or data["rules"] != rules_for(data["game"], size, forbidden):
         raise ValueError("棋谱规则不匹配")
     moves = data["moves"]
     if not isinstance(moves, list):
         raise ValueError("棋谱着手列表无效")
-    position = replay(data["game"], moves, size)[-1]
+    position = replay(data["game"], moves, size, forbidden=forbidden)[-1]
     branches = data["branches"]
     if not isinstance(branches, list):
         raise ValueError("重下分支列表无效")
@@ -79,7 +80,7 @@ def _read_record(path, *, ignore_unrelated=False):
             raise ValueError("重下分支格式无效")
         if not 0 <= branch["ply"] <= len(moves):
             raise ValueError("重下分支的起点无效")
-        replay(data["game"], moves[:branch["ply"]] + branch["moves"], size)
+        replay(data["game"], moves[:branch["ply"]] + branch["moves"], size, forbidden=forbidden)
     dead = data["dead"]
     if not isinstance(dead, list) or any(not _integer(p) or not 0 <= p < size * size for p in dead):
         raise ValueError("死子坐标无效")
@@ -91,6 +92,14 @@ def _read_record(path, *, ignore_unrelated=False):
         raise ValueError("陪练对手字段无效")
     if (model := data.setdefault("model", None)) is not None and not isinstance(model, str):
         raise ValueError("陪练权重字段无效")
+    if (komi := data.get("komi")) is not None:
+        if type(komi) not in (int, float) or not 0 <= komi <= 100:
+            raise ValueError("贴点字段无效")
+    if (sgf_meta := data.get("sgf")) is not None:
+        if not isinstance(sgf_meta, dict):
+            raise ValueError("SGF 元数据字段无效")
+        if any(not isinstance(value, str) for value in sgf_meta.values()):
+            raise ValueError("SGF 元数据字段无效")
     return data, position
 
 

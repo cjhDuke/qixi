@@ -53,6 +53,28 @@ class WebModalTests(unittest.TestCase):
         self.assertIsNone(configured[-1])
         self.assertIsNone(training[-1])
 
+    def test_password_session_applies_only_selected_roles(self):
+        configured, training, discarded = [], [], []
+        target = SimpleNamespace(alias="tester@example.com:2222", kind="password", password="test-only-secret")
+        self.web.main_thread = threading.get_ident()
+        self.web.active = False
+        self.web._sync = lambda: None
+        self.web.engines = SimpleNamespace(set_remote=configured.append)
+        self.web.refresh_recent_records = lambda **kwargs: None
+        self.web.training = SimpleNamespace(set_remote=training.append)
+        self.web.remote_sessions = SimpleNamespace(get=lambda token: target, discard=discarded.append)
+        self.web.dispatch("setRemotePasswordCompute", {"sessionId": "prepared", "roles":
+                          {"play": True, "training": False, "contribution": True}})
+        self.assertIs(configured[-1], target)
+        self.assertIsNone(training[-1])
+        self.assertIs(self.web.remote_compute["contribution"], target)
+        self.assertEqual(discarded, ["prepared"])
+        self.web.active = True
+        with self.assertRaises(ValueError):
+            self.web.dispatch("setRemotePasswordCompute", {"sessionId": "prepared", "roles":
+                              {"play": True, "training": False, "contribution": False}})
+        self.assertEqual(discarded, ["prepared"])
+
     def test_dialog_uses_mapped_temporary_owner_and_releases_it(self):
         def open_dialog(**kwargs):
             self.assertEqual(kwargs["parent"], self.owner)
@@ -69,7 +91,11 @@ class WebModalTests(unittest.TestCase):
         self.assertEqual(result, "chosen.json")
         dialog.assert_called_once_with(
             title="打开棋谱", initialdir=desk.SAVES,
-            filetypes=[("棋习棋谱", "*.json")], parent=self.owner)
+            filetypes=[("棋习棋谱与 SGF", "*.json *.sgf"),
+                       ("棋习 JSON 棋谱", "*.json"),
+                       ("SGF 棋谱", "*.sgf"),
+                       ("所有文件", "*.*")],
+            parent=self.owner)
         names = [name for name, _ in self.owner.calls]
         self.assertLess(names.index("update_idletasks"), names.index("update"))
         self.assertIn(("attributes", ("-topmost", False)), self.owner.calls)
@@ -114,6 +140,7 @@ class WebModalTests(unittest.TestCase):
         self.web.review_curve = []
         self.web.recent_records_warning = self.web.recent_record_error = ""
         self.web.opponent_choices = lambda game: ["本地双人"]
+        self.web.remote_compute["training"] = SimpleNamespace(alias="tester@example.com:22", kind="password", password="private-test-secret")
         for size, api_game in ((9, "gomoku"), (15, "gomoku15")):
             self.web.state = SimpleNamespace(
                 game="gomoku", size=size, board=[0] * (size * size), mode="play",
@@ -122,8 +149,21 @@ class WebModalTests(unittest.TestCase):
             self.assertEqual((snapshot["game"], snapshot["size"]), (api_game, size))
             self.assertEqual(snapshot["opponents"]["gomoku"], ["本地双人"])
             self.assertEqual(snapshot["opponents"]["gomoku15"], ["本地双人"])
+            self.assertEqual(snapshot["remoteComputeType"]["training"], "password")
+            self.assertNotIn("private-test-secret", str(snapshot))
         self.assertEqual(web_desk._GAME_NAMES["gomoku"], "五子棋（9路）")
         self.assertEqual(web_desk._GAME_NAMES["gomoku15"], "五子棋")
+
+        # 处于残局练习且缺少 mistake_book / puzzle_bank 时 snapshot() 不报错
+        self.web.mode = "practice"
+        self.web.practice = desk.Practice(
+            start=SimpleNamespace(game="gomoku", size=9, board=[0] * 81, turn=1, ended=False, passes=0, winning=[]),
+            reference=(40,),
+            puzzle_id="gomoku_9_1",
+        )
+        puzzle_snap = self.web.snapshot()
+        self.assertFalse(puzzle_snap["practice"]["puzzleInMistakes"])
+        self.assertTrue(puzzle_snap["practice"]["canCollectPuzzle"])
 
 
 if __name__ == "__main__":

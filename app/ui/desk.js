@@ -33,6 +33,7 @@ let modelDebugTrigger;
 let notice;
 let mainView = "play";
 let immersive = false;
+let trainingMode = "gomoku";
 let pending = false;
 let requestVersion = 0;
 let connectionLost = false;
@@ -45,6 +46,54 @@ let recordLibraryOpen = false;
 let recordLibraryInstance = 0;
 let branchDeleteError = "";
 let branchDeleteTarget = null;
+let lastTrackedGameId = null;
+let mistakeBookOpen = false;
+let mistakeBookInstance = 0;
+let mistakeBookTrigger = null;
+let mistakeBookBusy = false;
+let mistakeBookError = "";
+let mistakes = [];
+let mistakeFilters = { game: "all", status: "all" };
+let mistakeFeedback = "";
+let puzzleBankOpen = false;
+let puzzleBankInstance = 0;
+let puzzleBankTrigger = null;
+let puzzleBankBusy = false;
+let puzzleBankError = "";
+let puzzleBankFeedback = "";
+let puzzles = [];
+let puzzleFilters = { game: "all", difficulty: "all", status: "all" };
+const BOARD_STYLE_ORDER = [
+  { key: "kaya", label: "本榧金纹" },
+  { key: "rosewood", label: "古韵红木" },
+  { key: "porcelain", label: "青花釉瓷" },
+  { key: "marble", label: "鎏金汉白玉" },
+  { key: "lacquer", label: "大漆描金" },
+];
+let boardStyle = "kaya";
+
+function loadBoardStyle() {
+  document.documentElement.dataset.theme = "light";
+  try {
+    const saved = localStorage.getItem("qixi.boardStyle");
+    if (BOARD_STYLE_ORDER.some(item => item.key === saved)) boardStyle = saved;
+  } catch {}
+}
+
+function setBoardStyle(nextKey) {
+  if (!BOARD_STYLE_ORDER.some(item => item.key === nextKey)) return;
+  boardStyle = nextKey;
+  try {
+    localStorage.setItem("qixi.boardStyle", boardStyle);
+  } catch {}
+  render();
+}
+
+function currentBoardStyleLabel() {
+  return (BOARD_STYLE_ORDER.find(item => item.key === boardStyle) || BOARD_STYLE_ORDER[0]).label;
+}
+
+loadBoardStyle();
 let variationHover = null;
 
 function variationContext(next) {
@@ -91,6 +140,47 @@ byId("immersive-toggle").addEventListener("click", () => {
 function applyState(next, origin) {
   const text = JSON.stringify(next);
   if (stateText === text && !connectionLost) return;
+  // Track move / capture / game over sounds
+  const sound = typeof window === "undefined" ? null : window.QixiSound;
+  if (state && next && sound) {
+    const prevGameId = state.recordId || `${state.game}:${state.size}:${state.opponent}:${state.side}`;
+    const nextGameId = next.recordId || `${next.game}:${next.size}:${next.opponent}:${next.side}`;
+    const sameGame = prevGameId === nextGameId && lastTrackedGameId === nextGameId;
+    if (sameGame) {
+      const prevBoard = Array.isArray(state.board) ? state.board : [];
+      const nextBoard = Array.isArray(next.board) ? next.board : [];
+      const prevMoves = state.moves ?? 0;
+      const nextMoves = next.moves ?? 0;
+      if (prevBoard.length === nextBoard.length && nextBoard.length > 0 && nextMoves > prevMoves) {
+        let addedCount = 0;
+        let removedCount = 0;
+        for (let i = 0; i < nextBoard.length; i++) {
+          const p = prevBoard[i];
+          const n = nextBoard[i];
+          if (p && !n) removedCount++;
+          if (!p && n) addedCount++;
+        }
+        if (removedCount > 0 && addedCount > 0) {
+          sound.playCapture();
+        } else if (addedCount > 0) {
+          sound.playStone();
+        }
+      }
+      if (!state.ended && next.ended) {
+        setTimeout(() => {
+          sound.playGameOver();
+        }, 160);
+      }
+      if (next.status && next.status !== state.status
+          && /禁手|不能落子|自杀|重复历史/.test(next.status)) {
+        sound.playInvalid();
+      }
+    }
+    lastTrackedGameId = nextGameId;
+  } else if (next) {
+    lastTrackedGameId = next.recordId || `${next.game}:${next.size}:${next.opponent}:${next.side}`;
+  }
+
   if (variationContext(next) !== variationContext(state)) clearVariationHover();
   state = next;
   stateText = text;
@@ -110,7 +200,11 @@ async function api(endpoint, payload) {
     ...(payload && { body: JSON.stringify(payload) }),
   });
   const body = await response.json();
-  if (!response.ok) throw new Error(body.error || "桌面服务暂时无法完成该操作。");
+  if (!response.ok) {
+    const error = new Error(body.error || "桌面服务暂时无法完成该操作。");
+    error.details = body;
+    throw error;
+  }
   return body;
 }
 
@@ -141,6 +235,9 @@ async function runAction(action, args = {}, origin) {
     applyState(next, origin);
     return true;
   } catch (error) {
+    if (action === "place" && window.QixiSound) {
+      window.QixiSound.playInvalid();
+    }
     notice = { title: "操作未完成", text: error.message };
     render();
     return false;
@@ -181,6 +278,224 @@ async function runLibraryAction(action, args = {}) {
     render();
   }
 }
+
+async function runMistakeAction(action, args = {}) {
+  mistakeBookBusy = true;
+  mistakeBookError = "";
+  render();
+  try {
+    const { mistakes: list, mistakeMessage, ...snapshot } = await api("/api/action", { action, args });
+    if (list) mistakes = list;
+    if (mistakeMessage) mistakeFeedback = mistakeMessage;
+    applyState(snapshot);
+    return true;
+  } catch {
+    mistakeBookError = "错题操作未完成，请重试。";
+    return false;
+  } finally {
+    mistakeBookBusy = false;
+    render();
+  }
+}
+
+async function refreshMistakes() {
+  await runMistakeAction("listMistakes", {});
+}
+
+function openMistakeBook(trigger) {
+  mistakeBookTrigger = trigger || null;
+  mistakeBookInstance += 1;
+  mistakeBookOpen = true;
+  mistakeBookError = "";
+  render();
+  refreshMistakes();
+}
+
+function closeMistakeBook(open) {
+  if (open === false || arguments.length === 0) {
+    mistakeBookOpen = false;
+    render();
+  }
+}
+
+function changeMistakeFilter(field, value) {
+  mistakeFilters = { ...mistakeFilters, [field]: value };
+  render();
+}
+
+async function setAutoCollectMistakes(enabled) {
+  await runMistakeAction("setAutoCollectMistakes", { enabled: Boolean(enabled) });
+}
+
+async function startMistake(id) {
+  if (await runAction("startMistake", { id })) {
+    if (state?.mode === "practice") {
+      mistakeBookOpen = false;
+      reportVisible = false;
+      render();
+      window.scrollTo(0, 0);
+      byId("board")?.focus?.({ preventScroll: true });
+    } else {
+      mistakeBookError = state?.status || "无法开始该错题练习。";
+      render();
+    }
+  }
+}
+
+async function resetMistake(id) {
+  await runMistakeAction("resetMistake", { id });
+}
+
+async function deleteMistake(id) {
+  await runMistakeAction("deleteMistake", { id });
+}
+
+async function addLessonMistake(index) {
+  mistakeFeedback = "";
+  await runMistakeAction("addLessonMistake", { index });
+}
+
+async function addCurrentMistake() {
+  mistakeFeedback = "";
+  await runMistakeAction("addCurrentMistake", {});
+}
+
+async function addPuzzleMistake() {
+  if (!state || pending || !session) return false;
+  pending = true;
+  requestVersion += 1;
+  try {
+    const { mistakeAdded: _added, mistakeMessage: _msg, ...snapshot } = await api("/api/action", { action: "addPuzzleMistake", args: {} });
+    applyState(snapshot);
+    return true;
+  } catch (error) {
+    notice = { title: "操作未完成", text: error.message };
+    render();
+    return false;
+  } finally {
+    pending = false;
+    render();
+  }
+}
+
+async function runPuzzleAction(action, args = {}) {
+  puzzleBankBusy = true;
+  puzzleBankError = "";
+  render();
+  try {
+    const { puzzles: list, ...snapshot } = await api("/api/action", { action, args });
+    if (list) puzzles = list;
+    applyState(snapshot);
+    return true;
+  } catch {
+    puzzleBankError = "残局题库操作未完成，请重试。";
+    return false;
+  } finally {
+    puzzleBankBusy = false;
+    render();
+  }
+}
+
+async function refreshPuzzles() {
+  puzzleBankFeedback = "";
+  await runPuzzleAction("listPuzzles", {});
+}
+
+async function importPuzzles() {
+  if (puzzleBankBusy || pending || !session) return false;
+  puzzleBankBusy = true;
+  pending = true;
+  requestVersion += 1;
+  puzzleBankError = "";
+  puzzleBankFeedback = "";
+  render();
+  try {
+    const { puzzles: list, cancelled, imported, skipped, ...snapshot } = await api("/api/action", { action: "importPuzzles", args: {} });
+    if (list) puzzles = list;
+    applyState(snapshot);
+    if (!cancelled) {
+      const importedCount = Number(imported || 0);
+      const skippedCount = Number(skipped || 0);
+      puzzleBankFeedback = skippedCount > 0
+        ? `已导入 ${importedCount} 道题，跳过 ${skippedCount} 道`
+        : `已导入 ${importedCount} 道题`;
+    }
+    return true;
+  } catch {
+    puzzleBankError = "导入题包失败，请检查文件格式或内容。";
+    return false;
+  } finally {
+    pending = false;
+    puzzleBankBusy = false;
+    render();
+  }
+}
+
+async function exportPuzzles() {
+  if (puzzleBankBusy || pending || !session) return false;
+  puzzleBankBusy = true;
+  pending = true;
+  requestVersion += 1;
+  puzzleBankError = "";
+  puzzleBankFeedback = "";
+  render();
+  try {
+    const { cancelled, count, path: _exportPath, ...snapshot } = await api("/api/action", { action: "exportPuzzles", args: {} });
+    applyState(snapshot);
+    if (!cancelled) {
+      puzzleBankFeedback = `已导出 ${Number(count || 0)} 道题`;
+    }
+    return true;
+  } catch {
+    puzzleBankError = "导出题包未完成，请重试。";
+    return false;
+  } finally {
+    pending = false;
+    puzzleBankBusy = false;
+    render();
+  }
+}
+
+async function deleteCustomPuzzle(id) {
+  puzzleBankFeedback = "";
+  await runPuzzleAction("deleteCustomPuzzle", { id });
+}
+
+function openPuzzleBank(trigger) {
+  puzzleBankTrigger = trigger || null;
+  puzzleBankInstance += 1;
+  puzzleBankOpen = true;
+  puzzleBankError = "";
+  puzzleBankFeedback = "";
+  render();
+  refreshPuzzles();
+}
+
+function closePuzzleBank(open) {
+  if (open === false || arguments.length === 0) {
+    puzzleBankOpen = false;
+    render();
+  }
+}
+
+function changePuzzleFilter(field, value) {
+  puzzleFilters = { ...puzzleFilters, [field]: value };
+  render();
+}
+
+async function startPuzzle(id) {
+  if (await runAction("startPuzzle", { id })) {
+    puzzleBankOpen = false;
+    reportVisible = false;
+    render();
+    window.scrollTo(0, 0);
+    byId("board")?.focus?.({ preventScroll: true });
+  }
+}
+
+const puzzleHint = () => runAction("puzzleHint");
+const puzzleSolution = () => runAction("puzzleSolution");
+const puzzleNext = () => runAction("puzzleNext");
 
 function openRecordLibrary(trigger) {
   if (!state || pending) return;
@@ -228,11 +543,36 @@ function showOpenedGame() {
 
 function openSetup(trigger) {
   if (!state || pending) return;
-  const { game: type, side, opponent } = state;
+  const { game: type, side, opponent, forbidden, undoLimit } = state;
   const options = currentOpponents(type);
-  draft = { type, side, opponent: preferredOpponent(type, opponent, options) };
+  const mode = forbidden === "both" ? "both" : (forbidden === "black" || forbidden === true ? "black" : "off");
+  const limit = [0, 3, 5].includes(undoLimit) ? undoLimit : 3;
+  draft = { type, side, opponent: preferredOpponent(type, opponent, options), forbidden: mode, undoLimit: limit };
   setupTrigger = trigger;
   render();
+}
+
+async function prepareTrainingPlay(runId, trigger) {
+  if (!state || pending || !session) throw new Error("正在处理其他操作，请稍候。");
+  const from = mainView;
+  pending = true;
+  requestVersion += 1;
+  render();
+  try {
+    const { trainingWeight, trainingWeightError, ...snapshot } = await api("/api/action", {
+      action: "importTrainingWeight", args: { runId },
+    });
+    applyState(snapshot);
+    if (!trainingWeight) throw new Error(trainingWeightError || "未能导入该训练权重。");
+    if (mainView === from && !trigger.closest("[hidden]")) {
+      draft = { type: "gomoku", side: snapshot.side === "执白" ? "执白" : "执黑",
+        opponent: trainingWeight, trainingOpponent: trainingWeight };
+      setupTrigger = trigger;
+    }
+  } finally {
+    pending = false;
+    render();
+  }
 }
 
 function preferredOpponent(type, current, options = currentOpponents(type)) {
@@ -261,40 +601,341 @@ function changeSetting(patch) {
 
 async function startGame() {
   if (!draft) return;
-  const { type, side, opponent } = draft;
-  if (await runAction("newGame", { game: type, side, opponent })) {
+  const { type, side, opponent, forbidden, undoLimit, trainingOpponent } = draft;
+  const args = { game: type, side, opponent, forbidden, undoLimit: undoLimit ?? 3 };
+  if (opponent === trainingOpponent && (type === "gomoku" || type === "gomoku15")) args.followChosen = true;
+  if (await runAction("newGame", args)) {
     draft = undefined;
     mainView = "play";
     render();
   }
 }
 
-const trainingView = window.createQixiTraining(api);
+const trainingRoom = window.QixiTrainingRoom.create(document, api);
+const evaluationView = window.createQixiTrainingEvaluation(api, {
+  preparePlay: prepareTrainingPlay,
+  openReport(id, trigger) {
+    trainingView.selectSavedRun(id);
+    actions.report(trigger);
+    byId("report-open-training").focus({ preventScroll: true });
+  },
+});
+const trainingView = window.createQixiTraining(api, snapshot => {
+  trainingRoom.gomoku(snapshot);
+  if (mainView === "training") trainingRoom.render("gomoku", roomSelection.gomoku);
+}, (runs, id) => evaluationView.update(runs, id));
 const computeDialog = byId("compute-dialog");
 const computeForm = byId("compute-form");
 const computeKeys = ["play", "training", "contribution"];
 const computeAliases = () => Object.fromEntries(computeKeys.map(role => [role, computeForm.elements.namedItem(role).value.trim()]));
 let computeRevision = 0;
+let computeAliasRevision = 0;
+let computeFingerprint = "";
+let preparedCompute = null;
+let computeInstalling = false;
+let activeComputeConnect = null;
+let lastDirectCompute = null;
+
+function cancelDirectConnect() {
+  if (!activeComputeConnect) return;
+  const progressId = activeComputeConnect;
+  activeComputeConnect = null;
+  api("/api/compute-connect-cancel", { progressId }).catch(() => {});
+}
+
+function setupBusy(busy) {
+  computeInstalling = busy;
+  for (const id of ["compute-install-python", "compute-install-analysis", "compute-install-model", "compute-install-contribution",
+    "compute-install-gomoku", "compute-recheck", "compute-connect", "compute-check"]) byId(id).disabled = busy;
+  byId("compute-apply-direct").disabled = busy || !preparedCompute
+    || lastDirectCompute?.capabilities?.requirements?.python === false;
+}
+
+function invalidateAliasCheck(disabled = false) {
+  computeAliasRevision += 1;
+  byId("compute-check").disabled = disabled;
+}
+
+function showDirectCompute(result) {
+  const status = result.capabilities;
+  const requirements = status.requirements;
+  const play = computeForm.elements.namedItem("role-play").checked;
+  const training = computeForm.elements.namedItem("role-training").checked;
+  const contribution = computeForm.elements.namedItem("role-contribution").checked;
+  const checks = [["analysis", "围棋", play], ["gomoku", "五子棋", play],
+    ["training", "自对弈训练", training], ["contribution", "官方贡献", contribution]];
+  const lines = checks.filter(([, , enabled]) => enabled)
+    .map(([key, label]) => `${label}：${status[key] ? "可用" : status.details?.[key] || "缺少远程依赖"}`);
+  lastDirectCompute = result;
+  preparedCompute = result.sessionId;
+  computeForm.elements.namedItem("password").value = "";
+  byId("compute-fingerprint").hidden = true;
+  byId("compute-apply-direct").disabled = computeInstalling || requirements?.python === false;
+  const preview = byId("compute-check-result");
+  preview.hidden = false;
+  const gpu = play || training ? [`PyTorch GPU：${status.cuda ? "可用" : "未检测到（五子棋将使用 CPU）"}`] : [];
+  updateText(preview, [`已连接 ${result.host}（Python ${status.python || "未检测到"}）`, ...lines, ...gpu,
+    "选择需要的任务后点击“使用这台主机”。"].join("\n"));
+  byId("compute-setup").hidden = !requirements;
+  if (!requirements) return;
+  const pythonMissing = requirements.python === false;
+  byId("compute-setup-python").hidden = !pythonMissing;
+  byId("compute-setup-analysis").hidden = pythonMissing || !play || requirements.analysisEngine !== false;
+  byId("compute-setup-model").hidden = pythonMissing || !play || requirements.goModel !== false;
+  byId("compute-setup-contribution").hidden = pythonMissing || !contribution || requirements.contributionEngine !== false;
+  byId("compute-setup-gomoku").hidden = pythonMissing || !(play || training) || (requirements.torch !== false && status.cuda);
+  updateText(byId("compute-install-analysis"), requirements.analysisInstalled ? "重新下载" : "下载并安装");
+  updateText(byId("compute-install-contribution"), requirements.contributionInstalled ? "下载其他版本" : "下载并安装");
+  const notes = [];
+  if (pythonMissing) notes.push("未在棋习环境、PATH 或常见 Conda 路径找到 Python 3.10+；"
+    + "可点击安装独立 Python，之后继续安装其他组件。服务器需要 Linux x86_64 和 tar。 ");
+  if (play && requirements.goModel === false) notes.push("首次围棋分析会从本机同步默认模型；若本机缺失，请先点击“准备并上传”。官方贡献不需要它。 ");
+  if (contribution && requirements.memfd === false) notes.push("服务器缺少 Linux memfd 支持，暂不能运行官方贡献。 ");
+  if (contribution && requirements.contributionEngine === false) notes.push(requirements.contributionInstalled
+    ? "引擎已下载，请先处理上面的运行库提示；需要切换后端时可下载其他版本。 "
+    : "显卡驱动与 OpenCL/CUDA/ROCm 运行库需要服务器预先具备。 ");
+  byId("compute-setup-note").hidden = !notes.length;
+  updateText(byId("compute-setup-note"), notes.join(""));
+}
+
+function resetDirectCompute() {
+  computeFingerprint = "";
+  preparedCompute = null;
+  lastDirectCompute = null;
+  setupBusy(false);
+  computeForm.elements.namedItem("password").value = "";
+  byId("compute-fingerprint").hidden = true;
+  byId("compute-setup").hidden = true;
+  byId("compute-install-status").hidden = true;
+  byId("compute-apply-direct").disabled = true;
+  byId("compute-connect").textContent = "连接并检查";
+}
 
 function openCompute() {
   if (!state || computeDialog.open) return;
-  for (const role of computeKeys) computeForm.elements.namedItem(role).value = state.remoteCompute?.[role] || "";
+  for (const role of computeKeys) computeForm.elements.namedItem(role).value =
+    state.remoteComputeType?.[role] === "alias" ? state.remoteCompute?.[role] || "" : "";
+  resetDirectCompute();
   byId("compute-error").hidden = true;
   byId("compute-check-result").hidden = true;
   computeDialog.showModal();
 }
 
 byId("compute-open").addEventListener("click", openCompute);
+byId("training-room-compute").addEventListener("click", openCompute);
 byId("compute-cancel").addEventListener("click", () => computeDialog.close());
-computeForm.addEventListener("input", () => {
+computeDialog.addEventListener("close", () => {
   computeRevision += 1;
-  byId("compute-check-result").hidden = true;
+  invalidateAliasCheck();
+  cancelDirectConnect();
+  resetDirectCompute();
+});
+computeForm.addEventListener("keydown", event => {
+  if (event.key === "Enter" && ["command", "password"].includes(event.target.name)) {
+    event.preventDefault();
+    byId("compute-connect").click();
+  }
+});
+computeForm.addEventListener("input", event => {
+  if (event.target.name?.startsWith("role-")) {
+    if (lastDirectCompute && preparedCompute) {
+      invalidateAliasCheck(Boolean(activeComputeConnect) || computeInstalling);
+      showDirectCompute(lastDirectCompute);
+    }
+    return;
+  }
+  if (["katago-backend", "torch-backend"].includes(event.target.name)) return;
+  if (["play", "training", "contribution"].includes(event.target.name)) {
+    invalidateAliasCheck(Boolean(activeComputeConnect) || computeInstalling);
+    if (!activeComputeConnect && !computeInstalling && !preparedCompute) byId("compute-check-result").hidden = true;
+    return;
+  }
+  if (["command", "password"].includes(event.target.name)) {
+    computeRevision += 1;
+    cancelDirectConnect();
+    invalidateAliasCheck();
+    setupBusy(false);
+    byId("compute-check-result").hidden = true;
+    byId("compute-error").hidden = true;
+    byId("compute-install-status").hidden = true;
+    computeFingerprint = "";
+    preparedCompute = null;
+    lastDirectCompute = null;
+    byId("compute-fingerprint").hidden = true;
+    byId("compute-setup").hidden = true;
+    byId("compute-apply-direct").disabled = true;
+    byId("compute-connect").textContent = "连接并检查";
+  }
+});
+byId("compute-connect").addEventListener("click", async event => {
+  const button = event.currentTarget;
+  const command = computeForm.elements.namedItem("command").value.trim();
+  const password = computeForm.elements.namedItem("password").value;
+  const preview = byId("compute-check-result");
+  const errorBox = byId("compute-error");
+  errorBox.hidden = true;
+  preview.hidden = false;
+  preparedCompute = null;
+  lastDirectCompute = null;
+  byId("compute-setup").hidden = true;
+  byId("compute-install-status").hidden = true;
+  byId("compute-apply-direct").disabled = true;
+  if (!command || !password) { updateText(preview, "请填写 SSH 命令和登录密码。"); return; }
+  const version = ++computeRevision;
+  invalidateAliasCheck(true);
+  button.disabled = true;
+  const progressId = crypto.randomUUID().replaceAll("-", "");
+  activeComputeConnect = progressId;
+  let polling = false;
+  const timer = setInterval(async () => {
+    if (polling || activeComputeConnect !== progressId || version !== computeRevision || !computeDialog.open) return;
+    polling = true;
+    try {
+      const status = await api("/api/compute-connect-progress", { progressId });
+      if (activeComputeConnect === progressId && version === computeRevision && computeDialog.open) updateText(preview, status.message);
+    } catch {} finally { polling = false; }
+  }, 800);
+  updateText(preview, "正在建立 SSH 连接…");
+  try {
+    const result = await api("/api/compute-connect", { command, password, fingerprint: computeFingerprint, progressId });
+    if (version !== computeRevision || !computeDialog.open) return;
+    showDirectCompute(result);
+  } catch (error) {
+    if (version !== computeRevision || !computeDialog.open) return;
+    if (error.details?.fingerprint) {
+      computeFingerprint = error.details.fingerprint;
+      updateText(byId("compute-fingerprint-value"), computeFingerprint);
+      byId("compute-fingerprint").hidden = false;
+      button.textContent = "已核对指纹，继续连接";
+      updateText(preview, "请核对上方指纹；确认一致后点击“已核对指纹，继续连接”。");
+    } else {
+      updateText(errorBox, error.message);
+      errorBox.hidden = false;
+      preview.hidden = true;
+    }
+  } finally {
+    clearInterval(timer);
+    if (activeComputeConnect === progressId) activeComputeConnect = null;
+    if (version === computeRevision) {
+      button.disabled = false;
+      byId("compute-check").disabled = false;
+    }
+  }
+});
+for (const [id, component, variantField] of [
+  ["compute-install-python", "python", null], ["compute-install-analysis", "analysis", null],
+  ["compute-install-model", "model", null],
+  ["compute-install-contribution", "contribution", "katago-backend"],
+  ["compute-install-gomoku", "gomoku", "torch-backend"],
+]) {
+  byId(id).addEventListener("click", async () => {
+    if (!preparedCompute || computeInstalling) return;
+    const variant = variantField ? computeForm.elements.namedItem(variantField).value : component === "analysis" ? "opencl" : "";
+    const version = ++computeRevision;
+    invalidateAliasCheck(true);
+    const progress = byId("compute-install-status");
+    const errorBox = byId("compute-error");
+    errorBox.hidden = true;
+    progress.hidden = false;
+    setupBusy(true);
+    updateText(progress, "正在准备下载安装…");
+    try {
+      const job = await api("/api/compute-install", { sessionId: preparedCompute, component, variant });
+      while (version === computeRevision && computeDialog.open) {
+        const status = await api("/api/compute-install-status", { jobId: job.jobId });
+        if (version !== computeRevision || !computeDialog.open) return;
+        updateText(progress, status.message);
+        if (status.state === "finished") {
+          setupBusy(false);
+          showDirectCompute(status.result);
+          return;
+        }
+        if (status.state === "failed") {
+          if (status.result?.sessionId) {
+            preparedCompute = status.result.sessionId;
+            if (lastDirectCompute) lastDirectCompute = { ...lastDirectCompute, sessionId: preparedCompute };
+          }
+          throw new Error(status.message);
+        }
+        await new Promise(resolve => setTimeout(resolve, 1000));
+      }
+    } catch (error) {
+      if (version === computeRevision && computeDialog.open) {
+        updateText(errorBox, error.message);
+        errorBox.hidden = false;
+      }
+    } finally {
+      if (version === computeRevision && computeDialog.open) {
+        setupBusy(false);
+      }
+    }
+  });
+}
+byId("compute-recheck").addEventListener("click", async () => {
+  if (!preparedCompute || computeInstalling) return;
+  const version = ++computeRevision;
+  invalidateAliasCheck(true);
+  const progress = byId("compute-install-status");
+  const errorBox = byId("compute-error");
+  errorBox.hidden = true;
+  progress.hidden = false;
+  setupBusy(true);
+  updateText(progress, "正在重新检查远程环境（AppImage 首次解包可能稍慢）…");
+  try {
+    const result = await api("/api/compute-refresh", { sessionId: preparedCompute });
+    if (version !== computeRevision || !computeDialog.open) return;
+    setupBusy(false);
+    showDirectCompute(result);
+    updateText(progress, "检查完成。");
+  } catch (error) {
+    if (version === computeRevision && computeDialog.open) {
+      updateText(errorBox, error.message);
+      errorBox.hidden = false;
+    }
+  } finally {
+    if (version === computeRevision && computeDialog.open) {
+      setupBusy(false);
+    }
+  }
+});
+byId("compute-apply-direct").addEventListener("click", async event => {
+  if (!preparedCompute || pending) return;
+  const roles = Object.fromEntries(computeKeys.map(role => [role, computeForm.elements.namedItem(`role-${role}`).checked]));
+  const errorBox = byId("compute-error");
+  if (!Object.values(roles).some(Boolean)) { updateText(errorBox, "请选择至少一个任务。"); errorBox.hidden = false; return; }
+  if (roles.play && state?.busy) { updateText(errorBox, "请等当前 AI 任务结束，再切换对局算力。"); errorBox.hidden = false; return; }
+  const button = event.currentTarget;
+  button.disabled = pending = true;
+  requestVersion += 1;
+  try {
+    applyState(await api("/api/action", { action: "setRemotePasswordCompute", args: { sessionId: preparedCompute, roles } }));
+    computeDialog.close();
+  } catch (error) {
+    updateText(errorBox, error.message === "invalid_action" ? "连接已过期或对局正忙，请重新连接后重试。" : error.message);
+    errorBox.hidden = false;
+    button.disabled = false;
+  } finally { pending = false; render(); }
+});
+byId("compute-local").addEventListener("click", async event => {
+  if (pending) return;
+  const button = event.currentTarget;
+  const errorBox = byId("compute-error");
+  button.disabled = pending = true;
+  requestVersion += 1;
+  try {
+    applyState(await api("/api/action", { action: "setRemoteCompute", args: { play: "", training: "", contribution: "" } }));
+    computeDialog.close();
+  } catch {
+    updateText(errorBox, "切换失败；请等待当前 AI 任务结束后重试。");
+    errorBox.hidden = false;
+  } finally { button.disabled = pending = false; render(); }
 });
 byId("compute-check").addEventListener("click", async event => {
   const button = event.currentTarget;
+  if (button.disabled) return;
   const aliases = [...new Set(Object.values(computeAliases()).filter(Boolean))];
   const preview = byId("compute-check-result");
-  const version = ++computeRevision;
+  const version = ++computeAliasRevision;
   preview.hidden = false;
   if (!aliases.length) {
     updateText(preview, "未填 SSH 别名，三个任务都使用本机。");
@@ -313,9 +954,9 @@ byId("compute-check").addEventListener("click", async event => {
         return `${alias}：${error.message}`;
       }
     }));
-    if (version === computeRevision && computeDialog.open) updateText(preview, messages.join("\n"));
+    if (version === computeAliasRevision && computeDialog.open) updateText(preview, messages.join("\n"));
   } finally {
-    button.disabled = false;
+    if (version === computeAliasRevision) button.disabled = false;
   }
 });
 computeForm.addEventListener("submit", async event => {
@@ -352,12 +993,7 @@ const actions = {
   },
   training(trigger) {
     clearVariationHover();
-    mainView = "training";
-    render(trigger?.getBoundingClientRect());
-  },
-  contribute(trigger) {
-    clearVariationHover();
-    mainView = "contribute";
+    mainView = trainingMode === "go" ? "contribute" : "training";
     render(trigger?.getBoundingClientRect());
   },
   report(trigger) {
@@ -379,6 +1015,27 @@ const actions = {
   practiceLine: line => runAction("practiceLine", { line }),
   openRecordLibrary,
   openRecentRecord,
+  openMistakeBook,
+  closeMistakeBook,
+  refreshMistakes,
+  changeMistakeFilter,
+  setAutoCollectMistakes,
+  startMistake,
+  resetMistake,
+  deleteMistake,
+  addCurrentMistake,
+  addPuzzleMistake,
+  openPuzzleBank,
+  closePuzzleBank,
+  refreshPuzzles,
+  importPuzzles,
+  exportPuzzles,
+  deleteCustomPuzzle,
+  changePuzzleFilter,
+  startPuzzle,
+  puzzleHint,
+  puzzleSolution,
+  puzzleNext,
   manageRecord: (kind, record, title) => runLibraryAction(kind === "rename" ? "renameRecord" : "deleteRecord",
     kind === "rename" ? { id: record.id, revision: record.revision, title } : { id: record.id, revision: record.revision }),
   confirmDeleteBranch(index) {
@@ -426,6 +1083,9 @@ const actions = {
   },
   refreshRecordLibrary: () => runLibraryAction("listRecords"),
   openExternalRecord: () => runLibraryAction("openRecord"),
+  exportSgf: () => runAction("exportSgf"),
+  undo: () => runAction("undo"),
+  setBoardStyle,
   importModels: () => runAction("importModels"),
   toggleModelAnalysis: () => runAction("toggleModelAnalysis"),
   openModelDebug(trigger) {
@@ -455,7 +1115,12 @@ const actions = {
   changeType,
   changeSetting,
   opponents: currentOpponents,
-  rules: type => gameRules[type],
+  rules: type => {
+    if (type.startsWith("gomoku") && draft?.forbidden) {
+      return type === "gomoku15" ? "15 × 15 连珠规则 · 禁手生效" : "9 × 9 连珠规则 · 禁手生效";
+    }
+    return gameRules[type];
+  },
   toggleMoveNumbers() {
     showMoveNumbers = !showMoveNumbers;
     render();
@@ -467,6 +1132,14 @@ const actions = {
   jump(ply) {
     if (state?.mode === "practice") return false;
     return runAction("jump", { ply });
+  },
+  first() {
+    if (state?.mode === "practice" || !state?.total) return;
+    runAction("jump", { ply: 0 });
+  },
+  last() {
+    if (state?.mode === "practice" || !state?.total) return;
+    runAction("jump", { ply: state.total });
   },
   closeNotice() {
     notice = undefined;
@@ -523,9 +1196,10 @@ function setVariationHover(source, point) {
   renderVariationDisplay();
 }
 
-function renderVariationBoard() {
+function renderVariationBoard(style) {
   if (!state) return;
   const { data, options, preview, activeIndex, hovered } = activeVariation();
+  const boardStyle = style || state.boardStyle;
   // 悬停时只看当前这条变化，避免其他胜率点混在编号棋谱上。
   const reviewCandidates = hovered ? [] : options.filter(item => Number.isInteger(item.point) && item.point >= 0)
     .map(item => ({ point: item.point, winrate: variationBlackRate(data, item),
@@ -533,14 +1207,15 @@ function renderVariationBoard() {
   boardView.render(preview
     ? { ...state, board: preview.board, last: null, marks: [], dead: [], pv: [],
       movePoints: preview.movePoints, showMoveNumbers: true, showHeatmap: false,
-      reviewCandidates, variationPreview: true }
+      boardStyle, reviewCandidates, variationPreview: true }
     : { ...state, pv: options.length ? [] : state.pv, marks: options.length ? [] : state.marks,
       showMoveNumbers, showHeatmap: options.length ? false : showHeatmap,
-      candidates: options.length ? [] : state.candidates, reviewCandidates, variationPreview: false });
+      candidates: options.length ? [] : state.candidates, boardStyle,
+      reviewCandidates, variationPreview: false });
 }
 
 // 指针移动只刷新棋盘和变化文案，不重绘 React 控件、不访问后端。
-function renderVariationDisplay() {
+function renderVariationDisplay(style) {
   if (!state) return;
   const { data, options, hovered, preview } = activeVariation();
   if (data) {
@@ -554,7 +1229,7 @@ function renderVariationDisplay() {
     byId("variation-reset").hidden = !data.preview;
     if (preview) updateText(byId("variation-sequence"), "变化手数：" + preview.sequence.map((name, i) => `${i + 1}. ${name}`).join("  "));
   }
-  renderVariationBoard();
+  renderVariationBoard(style);
 }
 
 function renderVariations() {
@@ -610,7 +1285,11 @@ function renderLessons() {
   const signature = JSON.stringify(state.lessons);
   if (signature !== lessonSignature) {
     lessonSignature = signature;
+    const collected = new Set(state.collectedLessonPlies || []);
     lessonList.replaceChildren(...state.lessons.map(({ index, ply }) => {
+      const wrap = document.createElement("div");
+      wrap.className = "lesson-row-wrap";
+      wrap.dataset.index = index;
       const row = document.createElement("button");
       row.type = "button";
       row.className = "lesson glass-control";
@@ -627,29 +1306,187 @@ function renderLessons() {
         }
       });
       row.addEventListener("animationend", () => row.classList.remove("lesson-rebound"));
-      return row;
+      const collectBtn = document.createElement("button");
+      collectBtn.type = "button";
+      collectBtn.className = "lesson-collect-btn glass-control";
+      const isCollected = collected.has(ply);
+      collectBtn.textContent = isCollected ? "已收录" : "收录";
+      collectBtn.setAttribute("aria-pressed", String(isCollected));
+      collectBtn.addEventListener("click", () => {
+        addLessonMistake(index);
+      });
+      wrap.append(row, collectBtn);
+      return wrap;
     }));
   }
-  for (const row of lessonList.children) {
-    row.setAttribute("aria-pressed", String(Number(row.dataset.index) === state.selectedLesson));
+  const collected = new Set(state.collectedLessonPlies || []);
+  for (const wrap of lessonList.children) {
+    const row = wrap.querySelector(".lesson");
+    if (row) {
+      row.setAttribute("aria-pressed", String(Number(row.dataset.index) === state.selectedLesson));
+    }
+    const btn = wrap.querySelector(".lesson-collect-btn");
+    if (btn) {
+      const match = state.lessons.find(item => Number(item.index) === Number(wrap.dataset.index));
+      if (match) {
+        const isCollected = collected.has(match.ply);
+        btn.textContent = isCollected ? "已收录" : "收录";
+        btn.setAttribute("aria-pressed", String(isCollected));
+      }
+    }
+  }
+  const noticeEl = byId("mistake-notice");
+  if (noticeEl) {
+    const text = mistakeFeedback || state.mistakeNotice || "";
+    noticeEl.textContent = text;
+    noticeEl.hidden = !text;
   }
 }
+
+const roomModeButtons = [...document.querySelectorAll("[data-room-mode]")];
+const roomTabs = byId("training-room-tabs");
+const roomPanes = window.QixiTrainingRoom.tabs;
+const roomSelection = { go: "overview", gomoku: "overview" };
+let renderedRoomMode;
+
+function selectRoomPane(key, focus = false) {
+  roomSelection[trainingMode] = key;
+  render();
+  if (focus) byId("room-" + trainingMode + "-tab-" + key)?.focus({ preventScroll: true });
+}
+
+function renderRoomTabs() {
+  const mode = trainingMode;
+  const panes = roomPanes[mode];
+  if (renderedRoomMode !== mode) {
+    renderedRoomMode = mode;
+    const previous = document.activeElement;
+    const keepFocus = roomTabs.contains(previous);
+    updateText(byId("training-sidebar-title"), mode === "go" ? "围棋 / 贡献阶段" : "五子棋 / 训练阶段");
+    roomTabs.replaceChildren(...panes.map(([key, title, target], index) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.id = "room-" + mode + "-tab-" + key;
+      button.setAttribute("role", "tab");
+      button.setAttribute("aria-controls", target);
+      const numeral = document.createElement("span");
+      numeral.className = "training-tab-number";
+      numeral.textContent = String(index + 1).padStart(2, "0");
+      numeral.setAttribute("aria-hidden", "true");
+      const body = document.createElement("span");
+      const label = document.createElement("strong");
+      label.textContent = title;
+      button.setAttribute("aria-label", title);
+      body.append(label);
+      button.append(numeral, body);
+      button.addEventListener("click", () => selectRoomPane(key));
+      button.addEventListener("keydown", event => {
+        let next;
+        switch (event.key) {
+          case "ArrowUp": case "ArrowLeft": next = (index + panes.length - 1) % panes.length; break;
+          case "ArrowDown": case "ArrowRight": next = (index + 1) % panes.length; break;
+          case "Home": next = 0; break;
+          case "End": next = panes.length - 1; break;
+          default: return;
+        }
+        event.preventDefault();
+        selectRoomPane(panes[next][0], true);
+      });
+      return button;
+    }));
+    if (keepFocus) byId("room-" + mode + "-tab-" + roomSelection[mode])?.focus({ preventScroll: true });
+  }
+  for (const [key] of panes) {
+    const button = byId("room-" + mode + "-tab-" + key);
+    const selected = roomSelection[mode] === key;
+    button.setAttribute("aria-selected", String(selected));
+    button.tabIndex = selected ? 0 : -1;
+  }
+  const selected = roomSelection[mode];
+  for (const [key, target] of [["overview", "room-live-overview"], ["compute", "room-compute-pane"]]) {
+    const panel = byId(target);
+    panel.hidden = selected !== key;
+    panel.setAttribute("aria-labelledby", "room-" + mode + "-tab-" + key);
+  }
+  byId("training-overview").hidden = roomSelection.gomoku !== "overview";
+  for (const [key, , target] of roomPanes.gomoku) {
+    if (key !== "overview" && key !== "compute") byId(target).hidden = mode !== "gomoku" || roomSelection.gomoku !== key;
+  }
+}
+for (const button of roomModeButtons) button.addEventListener("click", () => {
+  if (trainingMode === button.dataset.roomMode) return;
+  trainingMode = button.dataset.roomMode;
+  actions.training();
+});
+
+byId("training-room-control").addEventListener("click", () => {
+  selectRoomPane("overview");
+  const control = byId("training-control-title");
+  control.scrollIntoView({ block: "center" });
+  control.focus({ preventScroll: true });
+});
+byId("room-open-evaluation").addEventListener("click", event => {
+  trainingView.showEvaluation();
+  actions.report(event.currentTarget);
+  byId("report-open-training").focus({ preventScroll: true });
+});
+byId("room-history-list").addEventListener("click", event => {
+  const choice = event.target.closest("[data-room-run]");
+  if (!choice) return;
+  trainingView.selectSavedRun(choice.dataset.roomRun);
+  actions.report(choice);
+  byId("report-open-training").focus({ preventScroll: true });
+});
+byId("training-open-report").addEventListener("click", event => {
+  trainingView.openCurrentReport();
+  actions.report(event.currentTarget);
+  byId("report-open-training").focus({ preventScroll: true });
+});
+byId("report-open-training").addEventListener("click", event => {
+  actions.training(event.currentTarget);
+  byId("training-open-report").focus({ preventScroll: true });
+});
 
 function render(origin) {
   const mode = state?.mode || "play";
   const reviewing = mode !== "play";
   const practice = state?.practice || null;
   const route = mainView === "play" && reviewing ? "review" : mainView;
-  const pages = { play: byId("desk"), training: byId("training-view"), contribute: byId("contribution-view"), report: byId("report-view") };
-  const page = pages[mainView];
+  const inRoom = mainView === "training" || mainView === "contribute";
+  const pageName = inRoom ? "room" : mainView;
+  const pages = { play: byId("desk"), room: byId("training-room"), report: byId("report-view") };
+  const page = pages[pageName];
   const pane = byId(reviewing ? "review" : "coach");
   renderImmersive();
   const revealingPage = page.hidden;
   const reveal = revealingPage ? page : mainView === "play" && pane.hidden ? pane : null;
-  for (const [name, element] of Object.entries(pages)) element.hidden = name !== mainView;
+  for (const [name, element] of Object.entries(pages)) element.hidden = name !== pageName;
+  byId("training-room-control").hidden = trainingMode !== "gomoku";
+  byId("training-view").hidden = trainingMode !== "gomoku";
+  byId("contribution-view").hidden = trainingMode !== "go";
+  for (const button of roomModeButtons) {
+    button.setAttribute("aria-pressed", String(button.dataset.roomMode === trainingMode));
+  }
+  renderRoomTabs();
+  const cloudPhase = state?.cloudTraining?.phase;
+  const cloudLabels = { idle: "待启动", installing: "安装中", starting: "准备中", running: "贡献中", stopping: "正在停止", stopped: "已停止", failed: "未完成", error: "未完成" };
+  updateText(byId("room-go-state"), cloudLabels[cloudPhase] || (cloudPhase ? "待启动" : "等待数据"));
   byId("glass-main-actions").hidden = mainView !== "play";
   byId("glass-analysis-shortcut").hidden = mainView !== "play";
-  if (session) trainingView.show(mainView === "training");
+  const roomTab = inRoom && trainingMode === "gomoku" ? roomSelection.gomoku : null;
+  if (session) {
+    evaluationView.show(mainView === "report" ? "report" : roomTab === "evaluation" ? "room" : null);
+    trainingView.show(inRoom
+      ? ["history", "evaluation"].includes(roomTab) ? roomTab : "room"
+      : mainView === "report" ? "report" : null);
+    trainingRoom.monitor(inRoom && roomSelection[trainingMode] === "compute");
+  }
+  if (inRoom) {
+    trainingRoom.go(state?.cloudTraining);
+    trainingRoom.configured("go", state?.remoteCompute?.contribution);
+    trainingRoom.configured("gomoku", state?.remoteCompute?.training);
+    trainingRoom.render(trainingMode, roomSelection[trainingMode]);
+  }
   const trainHost = state?.remoteCompute?.training;
   updateText(byId("training-compute"), trainHost ? `下次训练：远程 · ${trainHost}` : "下次训练：本机 CPU");
   const playHost = state?.remoteCompute?.play;
@@ -661,12 +1498,17 @@ function render(origin) {
     if (coachContent.parentElement !== coachHost) coachHost.append(coachContent);
     byId("coach").hidden = reviewing;
     byId("review").hidden = !reviewing;
-    byId("review-empty").hidden = haveOriginalMoves();
-    byId("review-content").hidden = !haveOriginalMoves() && state.branches.length === 0;
-    updateText(byId("screen-title"), mode === "practice" ? "关键手练习" : mode === "branch" ? "重下分支" : reviewing ? "棋谱复盘" : gameNames[state.game] + "对局");
+    const hasPractice = Boolean(practice);
+    byId("review-empty").hidden = hasPractice || haveOriginalMoves();
+    byId("review-content").hidden = !hasPractice && !haveOriginalMoves() && state.branches.length === 0;
+    const isMistakePractice = Boolean(practice && practice.kind === "mistake");
+    const isPuzzlePractice = Boolean(practice && practice.kind === "puzzle");
+    const practiceHeading = isPuzzlePractice ? (practice.puzzleTitle || "残局练习") : isMistakePractice ? "错题重做" : "关键手练习";
+    const modeText = isPuzzlePractice ? "残局练习" : practiceHeading;
+    updateText(byId("screen-title"), mode === "practice" ? practiceHeading : mode === "branch" ? "重下分支" : reviewing ? "棋谱复盘" : gameNames[state.game] + "对局");
     const modeLabel = byId("mode-label");
     modeLabel.hidden = mode === "play";
-    updateText(modeLabel, mode === "practice" ? "关键手练习" : mode === "branch" ? "重下分支" : "原局回放");
+    updateText(modeLabel, mode === "practice" ? modeText : mode === "branch" ? "重下分支" : "原局回放");
     updateText(byId("turn-label"), state.status);
     byId("turn-stone").hidden = reviewing || state.ended;
     byId("turn-stone").classList.toggle("light", state.turn === -1);
@@ -674,19 +1516,67 @@ function render(origin) {
     byId("last-move").hidden = !state.lastLabel;
     byId("move-separator").hidden = !state.lastLabel;
     updateText(byId("last-move"), state.lastLabel ? "末手 " + state.lastLabel : "");
-    byId("board-tools").hidden = mode === "practice" || (!state.moves && !state.canPass && !state.canScore && !state.canResume && !state.candidates?.length);
+    byId("board-tools").hidden = mode === "practice" || (!state.moves && !state.canPass && !state.canScore && !state.canResume && !state.candidates?.length && !state.canExportSgf);
     updateText(byId("review-step"), state.moves + " / " + state.total);
     byId("review-nav").hidden = mode === "practice";
     byId("practice-panel").hidden = !practice;
+    byId("key-moves").hidden = isMistakePractice || isPuzzlePractice;
     byId("review-coach").hidden = Boolean(practice);
     byId("review-extras").hidden = Boolean(practice);
     const lineNames = { trial: "我的走法", actual: "实战", reference: "参考变化" };
     if (practice) {
-      updateText(byId("practice-line"), "当前线路 · " + lineNames[practice.line]);
-      updateText(byId("practice-instruction"), state.busy ? "正在分析应手…" : state.notes);
+      updateText(byId("practice-line"), isPuzzlePractice ? (practice.puzzleGoal || "") : ("当前线路 · " + lineNames[practice.line]));
+      const instructionEl = byId("practice-instruction");
+      const instructionText = state.busy ? "正在分析应手…" : (state.notes || "");
+      updateText(instructionEl, instructionText);
+      instructionEl.hidden = !instructionText;
+    }
+    const practiceTitleEl = byId("practice-title");
+    if (practiceTitleEl) {
+      practiceTitleEl.textContent = practiceHeading;
+    }
+    const practiceBadgeEl = byId("practice-badge");
+    if (practiceBadgeEl) {
+      if (isPuzzlePractice) {
+        if (practice.puzzleStatus === "solved") {
+          practiceBadgeEl.textContent = "已通过";
+          practiceBadgeEl.dataset.result = "pass";
+          practiceBadgeEl.hidden = false;
+        } else if (practice.puzzleStatus === "failed") {
+          practiceBadgeEl.textContent = "再想想";
+          practiceBadgeEl.dataset.result = "fail";
+          practiceBadgeEl.hidden = false;
+        } else {
+          delete practiceBadgeEl.dataset.result;
+          practiceBadgeEl.hidden = true;
+        }
+      } else if (isMistakePractice) {
+        if (practice.mistakePassed === true) {
+          practiceBadgeEl.textContent = `答对 · 连对 ${practice.mistakeStreak || 0}/2`;
+          practiceBadgeEl.dataset.result = "pass";
+          practiceBadgeEl.hidden = false;
+        } else if (practice.mistakePassed === false) {
+          practiceBadgeEl.textContent = "偏离参考解";
+          practiceBadgeEl.dataset.result = "fail";
+          practiceBadgeEl.hidden = false;
+        } else {
+          delete practiceBadgeEl.dataset.result;
+          practiceBadgeEl.hidden = true;
+        }
+      } else {
+        delete practiceBadgeEl.dataset.result;
+        practiceBadgeEl.hidden = true;
+      }
+    }
+    const saveBtn = byId("practice-save-btn");
+    if (saveBtn) {
+      saveBtn.hidden = state && state.canSave === false;
+      saveBtn.disabled = state && state.canSave === false;
     }
     updateText(byId("coach-message"), state.notes || "落子前可向教练获取提示。");
-    updateText(byId("summary-game"), gameLabels[state.game]);
+    const forbiddenTag = state.forbidden === "both" ? " · 双方禁手"
+      : (state.forbidden === "black" || state.forbidden === true ? " · 黑棋禁手" : "");
+    updateText(byId("summary-game"), gameLabels[state.game] + forbiddenTag);
     updateText(byId("summary-opponent"), state.opponent);
     updateText(byId("summary-side"), state.side);
     byId("side-stone").classList.toggle("light", state.side === "执白");
@@ -696,7 +1586,7 @@ function render(origin) {
     renderRecentRecordMessages();
     renderWinrateChart("winrate-chart-play", reviewing ? [] : state.curve, state.moves, false, state.total);
     renderWinrateChart("winrate-chart-review", reviewing ? state.curve : [], state.moves, true, state.total);
-    renderVariationDisplay();
+    renderVariationDisplay(boardStyle);
   }
 
   window.renderQixiGlass({
@@ -704,6 +1594,7 @@ function render(origin) {
     modelDebug: state?.modelDebug, modelDebugBusy: Boolean(state?.busy),
     analysisShortcut: state?.analysisShortcut,
     cloudTraining: state?.cloudTraining, remoteCompute: state?.remoteCompute,
+    trainingRoomPane: roomSelection.go,
     recordLibraryOpen, recordLibraryInstance, recordLibraryTrigger, recordLibrary, recordLibraryFilters,
     recordLibraryError, recordLibraryBusy, branchDeleteTarget, branchDeleteError, pending,
     canPrevious: Boolean(state?.canPrevious),
@@ -725,7 +1616,44 @@ function render(origin) {
     showMoveNumbers,
     showHeatmap,
     hasMoves: Boolean(state?.moves),
+    canExportSgf: Boolean(state?.canExportSgf),
     hasCandidates: Boolean(state?.candidates?.length),
+    canUndo: Boolean(state?.canUndo),
+    undoLimit: state?.undoLimit ?? 0,
+    undoRemaining: state?.undoRemaining ?? 0,
+    boardStyle,
+    boardStyleLabel: currentBoardStyleLabel(),
+    boardStyles: BOARD_STYLE_ORDER,
+    mistakeBookOpen,
+    mistakeBookInstance,
+    mistakeBookTrigger,
+    mistakeBookBusy,
+    mistakeBookError,
+    mistakes,
+    mistakeFilters,
+    canCollectCurrent: Boolean(state && !state.busy && state.mode === "review" && state.total > 0),
+    mistakeSummary: state?.mistakeSummary || { total: 0, unmastered: 0, reviewing: 0, mastered: 0, autoCollect: true, puzzleCount: 0, masteryRate: 0 },
+    puzzleBankOpen,
+    puzzleBankInstance,
+    puzzleBankTrigger,
+    puzzleBankBusy,
+    puzzleBankError,
+    puzzleBankFeedback,
+    puzzles,
+    puzzleFilters,
+    puzzleSummary: state?.puzzleSummary || {
+      total: 0,
+      solved: 0,
+      attempted: 0,
+      customCount: 0,
+      solveRate: 0,
+      byGame: {
+        gomoku_9: { total: 0, solved: 0 },
+        gomoku_15: { total: 0, solved: 0 },
+        go_9: { total: 0, solved: 0 },
+        go_19: { total: 0, solved: 0 },
+      },
+    },
   }, actions);
   if (origin && reveal) {
     window.qixiAnimateReveal(reveal, origin, { kind: revealingPage ? "page" : "inline" });
@@ -970,6 +1898,42 @@ function bindWinrateScrub(container, maxPly, enabled, svg) {
 document.querySelector(".brand").addEventListener("click", event => {
   event.preventDefault();
   actions.play(event.currentTarget);
+});
+
+window.addEventListener("pointerdown", () => {
+  window.QixiSound?.unlock?.();
+}, { once: true });
+
+window.addEventListener("keydown", event => {
+  window.QixiSound?.unlock?.();
+  const tag = event.target?.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || event.target?.isContentEditable) return;
+  if (draft || recordLibraryOpen || mistakeBookOpen || puzzleBankOpen || notice || branchDeleteTarget || reportVisible) return;
+  if (document.activeElement === byId("board") && (event.key === "ArrowLeft" || event.key === "ArrowRight")) return;
+  if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && (event.key === "z" || event.key === "Z")) {
+    if (state?.canUndo) {
+      event.preventDefault();
+      actions.undo();
+    }
+    return;
+  }
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.key === "ArrowLeft" && state?.canPrevious) {
+    event.preventDefault();
+    actions.previous();
+  } else if (event.key === "ArrowRight" && state?.canNext) {
+    event.preventDefault();
+    actions.next();
+  } else if (event.key === "Home" && state && state.mode !== "practice" && state.total > 0) {
+    event.preventDefault();
+    actions.jump(0);
+  } else if (event.key === "End" && state && state.mode !== "practice" && state.total > 0) {
+    event.preventDefault();
+    actions.jump(state.total);
+  } else if ((event.key === "m" || event.key === "M") && window.QixiSound) {
+    event.preventDefault();
+    window.QixiSound.toggleMuted();
+  }
 });
 
 if (session) {

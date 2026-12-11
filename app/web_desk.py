@@ -3,9 +3,13 @@ import threading
 import tkinter as tk
 from copy import deepcopy
 
-from desk import (Desk, GAMES, MODEL_ANALYSIS_DEFAULTS, MODEL_DEBUG_DEFAULTS,
+from desk import (Desk, FOLLOW_OPPONENT, GAMES, MODEL_ANALYSIS_DEFAULTS, MODEL_DEBUG_DEFAULTS,
                   MODEL_WEIGHT_DEFAULTS, PASS, RESUME, label, replay)
+from rules import forbidden_mode, normalize_forbidden, replay_from
+from engines import GOMOKU_CUSTOM_PREFIX
 from game_library import is_record_id, is_record_revision
+from mistakes import is_mistake_id
+from puzzles import is_puzzle_id, puzzle_threat_marks
 
 
 _GAME_NAMES = {"go19": "围棋", "go9": "围棋（9路）",
@@ -13,8 +17,9 @@ _GAME_NAMES = {"go19": "围棋", "go9": "围棋（9路）",
 
 
 class WebDesk(Desk):
-    def __init__(self, root, on_change=lambda: None, *, training=None):
+    def __init__(self, root, on_change=lambda: None, *, training=None, remote_sessions=None):
         self.training = training
+        self.remote_sessions = remote_sessions
         self.remote_compute = dict.fromkeys(("play", "training", "contribution"), None)
         self.on_change = on_change
         self.main_thread = threading.get_ident()
@@ -30,7 +35,7 @@ class WebDesk(Desk):
     def layout(self):
         pass
 
-    def _with_dialog_owner(self, select):
+    def _with_temp_owner(self, callback):
         owner = tk.Toplevel(self.root)
         try:
             owner.overrideredirect(True)
@@ -40,7 +45,7 @@ class WebDesk(Desk):
             owner.deiconify()
             owner.update_idletasks()
             owner.update()
-            return select(owner)
+            return callback(owner)
         finally:
             try:
                 owner.attributes("-topmost", False)
@@ -48,10 +53,28 @@ class WebDesk(Desk):
                 owner.destroy()
 
     def select_record_file(self):
-        return self._with_dialog_owner(lambda owner: super(WebDesk, self).select_record_file(parent=owner))
+        return self._with_temp_owner(lambda owner: super(WebDesk, self).select_record_file(parent=owner))
+
+    def select_sgf_save_file(self):
+        return self._with_dialog_owner(lambda owner: super(WebDesk, self).select_sgf_save_file(parent=owner))
 
     def select_model_weight_file(self, game, *, parent=None):
-        return self._with_dialog_owner(lambda owner: super(WebDesk, self).select_model_weight_file(game, parent=owner))
+        return self._with_temp_owner(lambda owner: super(WebDesk, self).select_model_weight_file(game, parent=owner))
+
+    def select_sgf_open_file(self):
+        return self._with_temp_owner(lambda owner: super(WebDesk, self).select_sgf_open_file(parent=owner))
+
+    def select_sgf_save_file(self):
+        return self._with_temp_owner(lambda owner: super(WebDesk, self).select_sgf_save_file(parent=owner))
+
+    def select_puzzles_open_file(self):
+        return self._with_temp_owner(lambda owner: super(WebDesk, self).select_puzzles_open_file(parent=owner))
+
+    def select_puzzles_save_file(self):
+        return self._with_temp_owner(lambda owner: super(WebDesk, self).select_puzzles_save_file(parent=owner))
+
+    def select_models_folder(self):
+        return self._with_temp_owner(lambda owner: super(WebDesk, self).select_models_folder(parent=owner))
 
     def set_opponent_choices(self, options):
         self.opponent_options = list(options)
@@ -61,6 +84,8 @@ class WebDesk(Desk):
 
     def show_review(self):
         self.view = "review"
+        if getattr(self, "mode", None) == "practice":
+            self.view = "practice"
 
     def clear_lessons(self):
         self.review_curve = []
@@ -92,8 +117,22 @@ class WebDesk(Desk):
         self.status.set(message)
 
     def update_board(self):
+        if self.mode == "practice" and getattr(self, "practice", None) and getattr(self.practice, "puzzle_id", None):
+            seq = (list(self.practice.reference[:self.practice.reference_steps])
+                   if self.practice.puzzle_solution_mode else list(self.practice.puzzle_moves))
+            self.state = replay_from(self.practice.start, seq)[-1]
+            if self.practice.puzzle_status == "solved":
+                self.status.set("本题通过")
+            elif self.practice.puzzle_solution_mode:
+                self.status.set(f"正解演示 · {self.practice.reference_steps} / {len(self.practice.reference)} 手")
+            elif self.practice.puzzle_status == "failed":
+                self.status.set("偏离正解")
+            else:
+                self.status.set("轮到" + ("黑" if self.state.turn == 1 else "白") + "方落子")
+            return
         moves = self.history()
-        self.state = replay(self.record["game"], moves, self.record["size"])[-1]
+        forbidden = forbidden_mode(self.record.get("rules", ""))
+        self.state = replay(self.record["game"], moves, self.record["size"], forbidden=forbidden)[-1]
         s = self.state
         if s.result is not None:
             self.status.set("和棋" if s.result == 0 else ("黑" if s.result == 1 else "白") + "方连五获胜")
@@ -136,26 +175,82 @@ class WebDesk(Desk):
             raise ValueError(f"{field} 索引无效")
         return value
 
+    def _import_training_weight(self, run_id):
+        from training_evaluation import trained_checkpoint
+
+        def failure(message):
+            return {"trainingWeight": None, "trainingWeightError": message}
+
+        if self.training is None:
+            return failure("训练报告未就绪，请重新打开棋习。")
+        if self.active:
+            return failure("请等当前对局或分析结束后再导入。")
+        if self.engines.remote is not None:
+            return failure("请先在「远程算力」中将对局改为本机，再导入本机训练权重。")
+        try:
+            _, checkpoint = trained_checkpoint(self.training, run_id)
+        except ValueError as error:
+            return failure(str(error))
+        except OSError:
+            return failure("找不到该训练结果的本机权重文件。")
+        try:
+            opponent = self.engines.import_weight("gomoku", checkpoint)
+        except Exception:
+            # Torch and the filesystem can attach internal paths to errors. Do
+            # not publish those paths (or any untrusted content) to the UI.
+            return failure("训练权重无法加载或复制，请检查文件是否完好、输出目录能否写入。")
+        return {"trainingWeight": opponent}
+
     def dispatch(self, action, args):
         if threading.get_ident() != self.main_thread:
             raise RuntimeError("dispatch 必须在 Tk 主线程调用")
         if type(action) is not str:
             raise ValueError("action 必须是字符串")
         if action == "newGame":
-            self._args(args, ("game", "side", "opponent"))
+            self._args(args, ("game", "side", "opponent"),
+                       ("forbidden", "undoLimit", "followChosen"))
             game, side, opponent = args["game"], args["side"], args["opponent"]
+            forbidden = normalize_forbidden(args.get("forbidden", "off"))
+            undo_limit = args.get("undoLimit", 3)
+            follow = args.get("followChosen", False)
+            if type(undo_limit) is not int or undo_limit not in (0, 3, 5):
+                raise ValueError("悔棋次数设置无效")
             if (type(game) is not str or game not in _GAME_NAMES
                     or type(side) is not str or side not in ("执黑", "执白")
-                    or type(opponent) is not str):
+                    or type(opponent) is not str or type(follow) is not bool):
                 raise ValueError("棋种或执子字段无效")
             canonical = GAMES[_GAME_NAMES[game]][0]
             available = self.opponent_choices(canonical)
             if opponent not in available:
                 raise ValueError("陪练对手无效或模型不可用")
+            if follow and (canonical != "gomoku" or not opponent.startswith(GOMOKU_CUSTOM_PREFIX)
+                           or self.engines.remote is not None):
+                raise ValueError("所选训练权重只能用于本机五子棋新对局")
+            old_game, old_side, old_opponent = self.game_var.get(), self.side.get(), self.opponent.get()
+            old_record, old_weights = self.record, self.model_debug_weights
             self.game_var.set(_GAME_NAMES[game])
             self.side.set(side)
             self.opponent.set(opponent)
-            self.new_game()
+            if hasattr(self, "forbidden_var"):
+                self.forbidden_var.set(forbidden if canonical == "gomoku" else "off")
+            if hasattr(self, "undo_limit_var"):
+                self.undo_limit_var.set(undo_limit)
+            if follow:
+                # Change the override without touching the previous position or
+                # launching an AI action on it. new_game saves the prior record.
+                self.model_debug_weights = {**old_weights, "gomoku": FOLLOW_OPPONENT}
+            try:
+                self.new_game()
+            except Exception:
+                if self.record is old_record:
+                    self.model_debug_weights = old_weights
+                    self.game_var.set(old_game)
+                    self.side.set(old_side)
+                    self.opponent.set(old_opponent)
+                raise
+        elif action == "importTrainingWeight":
+            self._args(args, ("runId",))
+            return self._import_training_weight(args["runId"])
         elif action == "setModelDebug":
             self._args(args, ("settings",), ("weights", "analysis"))
             if "weights" in args and args["weights"] is None:
@@ -175,6 +270,14 @@ class WebDesk(Desk):
             self._args(args)
             opened, error = self.open_game()
             return {"recordOpened": opened, "recordOpenError": error}
+        elif action == "importSgf":
+            self._args(args)
+            opened, error = self.import_sgf()
+            return {"recordOpened": opened, "recordOpenError": error}
+        elif action == "exportSgf":
+            self._args(args)
+            exported, error = self.export_sgf()
+            return {"sgfExported": exported, "sgfExportError": error}
         elif action == "listRecords":
             self._args(args)
             return {"recordLibrary": self.list_records()}
@@ -214,6 +317,28 @@ class WebDesk(Desk):
             if self.training is not None:
                 self.training.set_remote(targets["training"])
             self.remote_compute = targets
+        elif action == "setRemotePasswordCompute":
+            self._args(args, ("sessionId", "roles"))
+            roles = args["roles"]
+            if (not isinstance(roles, dict) or set(roles) != {"play", "training", "contribution"}
+                    or any(type(value) is not bool for value in roles.values()) or not any(roles.values())):
+                raise ValueError("请选择至少一个需要远程算力的任务。")
+            if self.remote_sessions is None:
+                raise ValueError("远程连接不可用，请重新连接。")
+            target = self.remote_sessions.get(args["sessionId"])
+            if roles["play"] and self.active:
+                raise ValueError("请等本次 AI 任务结束，再切换对局算力。")
+            targets = dict(self.remote_compute)
+            for role, enabled in roles.items():
+                if enabled:
+                    targets[role] = target
+            if roles["play"]:
+                self.engines.set_remote(target)
+                self.refresh_recent_records(clear_error=False)
+            if self.training is not None:
+                self.training.set_remote(targets["training"])
+            self.remote_compute = targets
+            self.remote_sessions.discard(args["sessionId"])
         elif action == "installCloudEngine":
             self._args(args)
             self.cloud_training.install()
@@ -245,6 +370,120 @@ class WebDesk(Desk):
         elif action in ("stopCloudTraining", "forceStopCloudTraining"):
             self._args(args)
             self.cloud_training.stop(force=action == "forceStopCloudTraining")
+        elif action == "undo":
+            self._args(args)
+            self.undo_move()
+        elif action == "listMistakes":
+            self._args(args)
+            return {"mistakes": self.list_mistakes(), "mistakeSummary": self.mistake_summary()}
+        elif action == "setAutoCollectMistakes":
+            self._args(args, ("enabled",))
+            enabled = args["enabled"]
+            if type(enabled) is not bool:
+                raise ValueError("enabled 必须是布尔值")
+            self.set_auto_collect_mistakes(enabled)
+            return {"mistakeSummary": self.mistake_summary()}
+        elif action == "addLessonMistake":
+            self._args(args, ("index",))
+            index = args["index"]
+            cards = getattr(self, "cards", [])
+            idx = self._index(index, len(cards), "lesson")
+            created, message = self.collect_lesson_mistake(idx)
+            return {"mistakeAdded": created, "mistakeMessage": message}
+        elif action == "addCurrentMistake":
+            self._args(args)
+            created, message = self.collect_current_mistake()
+            return {"mistakeAdded": created, "mistakeMessage": message}
+        elif action == "addPuzzleMistake":
+            self._args(args)
+            if not (self.mode == "practice" and self.practice and getattr(self.practice, "puzzle_id", None)):
+                raise ValueError("当前未进入残局练习")
+            created, message = self.collect_puzzle_mistake()
+            return {"mistakeAdded": created, "mistakeMessage": message, "mistakeSummary": self.mistake_summary()}
+        elif action == "startMistake":
+            self._args(args, ("id",))
+            m_id = args["id"]
+            if not is_mistake_id(m_id):
+                raise ValueError("错题编号无效")
+            self.start_mistake(m_id)
+        elif action == "deleteMistake":
+            self._args(args, ("id",))
+            m_id = args["id"]
+            if not is_mistake_id(m_id):
+                raise ValueError("错题编号无效")
+            if not self.delete_mistake(m_id):
+                raise ValueError("错题不存在")
+            return {"mistakes": self.list_mistakes(), "mistakeSummary": self.mistake_summary()}
+        elif action == "resetMistake":
+            self._args(args, ("id",))
+            m_id = args["id"]
+            if not is_mistake_id(m_id):
+                raise ValueError("错题编号无效")
+            if self.reset_mistake(m_id) is None:
+                raise ValueError("错题不存在")
+            return {"mistakes": self.list_mistakes(), "mistakeSummary": self.mistake_summary()}
+        elif action == "listPuzzles":
+            self._args(args)
+            return {"puzzles": self.list_puzzles(), "puzzleSummary": self.puzzle_summary()}
+        elif action == "importPuzzles":
+            self._args(args, (), ("path",))
+            if "path" in args:
+                path = args["path"]
+                if type(path) is not str or not path.strip():
+                    raise ValueError("导入路径无效")
+                res = self.import_puzzles_from_path(path)
+            else:
+                res = self.import_puzzles_dialog()
+                if res is None:
+                    return {"cancelled": True}
+            return {
+                "cancelled": False,
+                "imported": res["imported"],
+                "skipped": res["skipped"],
+                "puzzles": self.list_puzzles(),
+                "puzzleSummary": self.puzzle_summary(),
+            }
+        elif action == "exportPuzzles":
+            self._args(args, (), ("customOnly", "path"))
+            custom_only = args.get("customOnly", False)
+            if type(custom_only) is not bool:
+                raise ValueError("customOnly 必须是布尔值")
+            if "path" in args:
+                path = args["path"]
+                if type(path) is not str or not path.strip():
+                    raise ValueError("导出路径无效")
+                count = self.export_puzzles_to_path(path, custom_only=custom_only)
+                return {"cancelled": False, "count": count, "path": str(path)}
+            res = self.export_puzzles_dialog(custom_only=custom_only)
+            if res is None:
+                return {"cancelled": True}
+            return {"cancelled": False, "count": res["count"], "path": res["path"]}
+        elif action == "deleteCustomPuzzle":
+            self._args(args, ("id",))
+            p_id = args["id"]
+            if not is_puzzle_id(p_id):
+                raise ValueError("残局编号无效")
+            if not self.delete_custom_puzzle(p_id):
+                raise ValueError("内置题不可删除或题目不存在")
+            return {"puzzles": self.list_puzzles(), "puzzleSummary": self.puzzle_summary()}
+        elif action == "startPuzzle":
+            self._args(args, ("id",))
+            p_id = args["id"]
+            if not is_puzzle_id(p_id):
+                raise ValueError("残局编号无效")
+            self.start_puzzle(p_id)
+        elif action in ("puzzleHint", "puzzleSolution", "puzzleNext"):
+            self._args(args)
+            if not (self.mode == "practice" and self.practice and getattr(self.practice, "puzzle_id", None)):
+                raise ValueError("当前未进入残局练习")
+            if action == "puzzleHint":
+                self.puzzle_hint()
+            elif action == "puzzleSolution":
+                self.puzzle_solution()
+            else:
+                if not getattr(self.practice, "puzzle_next_id", None):
+                    raise ValueError("当前没有下一题")
+                self.puzzle_next()
         elif action == "place":
             self._args(args, ("point",))
             p = args["point"]
@@ -363,6 +602,18 @@ class WebDesk(Desk):
         if self.card and self.stage >= 2:
             marks.update(point for point in self.card.region
                          if self.mode not in ("play", "branch") or s.board[point] != 0 or point in self.card.pv[:1])
+        if self.mode == "practice" and getattr(self, "practice", None) and getattr(self.practice, "puzzle_id", None):
+            seq = (list(self.practice.reference[:self.practice.reference_steps])
+                   if self.practice.puzzle_solution_mode else list(self.practice.puzzle_moves))
+            last = seq[-1] if seq else None
+            if (self.practice.puzzle_hint_shown and not self.practice.puzzle_solution_mode
+                    and len(self.practice.puzzle_moves) < len(self.practice.reference)):
+                marks.add(self.practice.reference[len(self.practice.puzzle_moves)])
+            done_play = not self.practice.puzzle_solution_mode and self.practice.puzzle_status == "solved"
+            done_demo = (self.practice.puzzle_solution_mode
+                         and self.practice.reference_steps >= len(self.practice.reference))
+            if (done_play or done_demo) and s.game == "gomoku" and not s.winning:
+                marks.update(puzzle_threat_marks(s, self.practice.puzzle_turn))
         cursor = self.record["branches"][self.branch]["ply"] if self.mode == "branch" else self.cursor
         line = self.card.pv[:1] if self.card and self.mode in ("play", "branch") else self.card.pv if self.card else []
         pv = [p for p in line if p != PASS] if self.stage >= 3 else []
@@ -380,8 +631,10 @@ class WebDesk(Desk):
         shortcut = self.analysis_shortcut_status()
         self._last_analysis_shortcut = shortcut
         return {
+            "recordId": self.record.get("id", ""),
             "game": game, "size": s.size, "board": list(s.board), "mode": self.mode,
             "turn": s.turn, "ended": s.ended, "moves": len(counted), "total": len(original),
+            "forbidden": normalize_forbidden(getattr(s, "forbidden", forbidden_mode(self.record.get("rules", "")))),
             "last": last, "lastLabel": "" if last is None else label(last, s.size),
             "status": self.status.get(), "notes": self.notes.get(), "marks": sorted(marks),
             "dead": list(self.record["dead"] if scoring or self.at_final_score() else []),
@@ -394,7 +647,12 @@ class WebDesk(Desk):
             "canNext": practice is None and cursor < len(self.record["moves"]),
             "hintLabel": ("获取提示", "标出区域", "查看变化", "已显示变化")[step],
             "hintDisabled": hint_disabled, "canAnalyze": bool(self.record["moves"]) and not self.active and practice is None,
+            "canExportSgf": bool(original),
             "canPass": self.can_pass(),
+            "canUndo": self.can_undo(),
+            "undoLimit": int(self.record.get("undo_limit", 0)),
+            "undoUsed": int(self.record.get("undo_used", 0)),
+            "undoRemaining": max(0, int(self.record.get("undo_limit", 0)) - int(self.record.get("undo_used", 0))),
             "canScore": scoring and not self.record["scored"], "canResume": scoring,
             "busy": self.active,
             "analysisShortcut": shortcut,
@@ -409,7 +667,7 @@ class WebDesk(Desk):
                            "analysisEnabled": dict(getattr(self, "model_analysis_enabled", MODEL_ANALYSIS_DEFAULTS)),
                            "analysisDefaults": dict(MODEL_ANALYSIS_DEFAULTS),
                            "analysisBusyGame": (getattr(self, "active_analysis_game", None)
-                                                if self.active and getattr(self, "active_kind", None) in ("analysis", "analysis_start")
+                                                if self.active and getattr(self, "active_kind", None) in ("ai", "analysis", "analysis_start")
                                                 else None),
                            "importMessage": getattr(self, "model_debug_import_message", ""),
                            "last": deepcopy(getattr(self, "model_debug_last", None))},
@@ -428,6 +686,12 @@ class WebDesk(Desk):
             "cloudTraining": self.cloud_training.snapshot(),
             "remoteCompute": {role: target.alias if target else ""
                               for role, target in self.remote_compute.items()},
+            "mistakeSummary": self.mistake_summary(),
+            "collectedLessonPlies": self.collected_lesson_plies(),
+            "mistakeNotice": getattr(self, "last_mistake_notice", ""),
+            "puzzleSummary": self.puzzle_summary(),
+            "remoteComputeType": {role: getattr(target, "kind", "alias") if target else "local"
+                                  for role, target in self.remote_compute.items()},
         }
 
     web_snapshot = snapshot
