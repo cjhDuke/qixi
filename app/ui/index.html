@@ -32,7 +32,9 @@
     <button id="compute-open" class="glass-control compute-button" type="button" aria-haspopup="dialog">远程算力</button>
   </div>
 </header>
-<dialog id="compute-dialog" class="compute-dialog" aria-labelledby="compute-title">
+<dialog id="compute-dialog" class="compute-dialog glass-setup-dialog qixi-reveal-modal qixi-dialog-scope" aria-labelledby="compute-title">
+  <div class="lg-dialog-scrim" aria-hidden="true"></div>
+  <div class="compute-dialog-card lg-modal-card lg-glass">
   <form id="compute-form">
     <h2 id="compute-title">远程算力</h2>
     <p>粘贴服务器提供的 SSH 命令并输入登录密码。连接后会自动准备棋习组件。</p>
@@ -54,7 +56,8 @@
       <label><input type="checkbox" name="check-analysis" checked> 围棋</label>
       <label><input type="checkbox" name="check-gomoku" checked> 五子棋</label>
       <details class="go-backends">
-        <summary>查看围棋分析包版本</summary>
+        <summary class="glass-control">查看围棋分析包版本</summary>
+        <div class="reveal-content">
         <table>
           <caption>KataGo v1.16.3 围棋分析 · Linux x86_64</caption>
           <thead><tr><th scope="col">计算后端</th><th scope="col">官方包标注版本</th></tr></thead>
@@ -66,12 +69,13 @@
           </tbody>
         </table>
         <p class="compute-hint">表中列出棋习接入的官方包。CUDA 和 cuDNN 是编译版本，其他小版本也可能可用，以实际推理为准。官方另有 TensorRT 和 CPU 包。</p>
+        </div>
       </details>
     </fieldset>
     <p id="compute-play-note" class="compute-hint">对局算力同时作用于两种棋；棋种勾选只决定本次检查和准备的内容。</p>
     <p class="compute-hint">未勾选的任务保留原有设置；已经运行的任务不会迁移。</p>
     <div class="compute-actions compute-direct-actions">
-      <button class="glass-control" id="compute-connect" type="button">连接并检查</button>
+      <button class="glass-control" id="compute-connect" type="button" data-variant="filled">连接并检查</button>
       <button class="glass-control" id="compute-apply-direct" type="button" disabled>使用这台主机</button>
     </div>
     <p id="compute-check-result" role="status" hidden></p>
@@ -109,29 +113,32 @@
       <p id="compute-setup-note" class="compute-hint" hidden></p>
       <p id="compute-install-status" role="status" hidden></p>
       <div class="compute-setup-actions">
-        <button id="compute-prepare-all" class="glass-control" type="button" hidden>准备所需缺失项</button>
+        <button id="compute-prepare-all" class="glass-control" type="button" data-variant="filled" hidden>准备所需缺失项</button>
         <button id="compute-recheck" class="glass-control" type="button">重新检查</button>
       </div>
     </div>
     <p id="compute-error" role="alert" hidden></p>
-    <details class="compute-advanced"><summary>使用已配置的 SSH 别名</summary>
+    <details class="compute-advanced"><summary class="glass-control">使用已配置的 SSH 别名</summary>
+      <div class="reveal-content">
       <p>分别填写本机 SSH 配置中的别名；留空使用本机。应用后会替换全部任务设置。</p>
       <label>对局与分析 <input name="play" maxlength="128" autocomplete="off" placeholder="本机"></label>
       <label>自对弈训练 <input name="training" maxlength="128" autocomplete="off" placeholder="本机"></label>
       <label>远程贡献 <input name="contribution" maxlength="128" autocomplete="off" placeholder="本机"></label>
-      <div class="compute-actions"><button class="glass-control" id="compute-check" type="button">测试别名</button><button class="glass-control" type="submit">应用别名</button></div>
+      <div class="compute-actions"><button class="glass-control" id="compute-check" type="button">测试别名</button><button class="glass-control" type="submit" data-variant="filled">应用别名</button></div>
+      </div>
     </details>
     <div class="compute-actions">
       <button class="glass-control" id="compute-local" type="button">全部使用本机</button>
       <button class="glass-control" id="compute-cancel" type="button">关闭</button>
     </div>
   </form>
+  </div>
 </dialog>
 <main class="main">
   <section id="desk" class="view">
     <div class="page-head">
       <h1 id="screen-title">围棋对局</h1>
-      <div class="page-head-actions">
+      <div class="page-head-actions qixi-dialog-scope">
         <span class="sample-label glass-chip" id="mode-label" hidden></span>
         <button type="button" class="glass-control immersive-toggle" id="immersive-toggle" aria-pressed="false" hidden>进入沉浸</button>
         <div id="glass-model-debug"></div>
@@ -204,6 +211,7 @@
               <div class="lessons" aria-label="关键手" id="lessons"></div>
             </section>
             <section class="review-group" id="variation-review" aria-labelledby="variation-title">
+              <div class="glass-layer-host" id="glass-variation-surface" aria-hidden="true"></div>
               <header class="review-head">
                 <h2 id="variation-title">推荐变化</h2>
                 <div class="variation-head-actions">
@@ -256,7 +264,7 @@
       <div class="recent-records-footer" id="glass-open-record-library"></div>
     </section>
   </section>
-<section id="training-room" class="view report-view training-room" aria-labelledby="training-room-title" hidden>
+<section id="training-room" class="view report-view training-room qixi-dialog-scope" aria-labelledby="training-room-title" hidden>
   <header class="training-room-intro">
     <div>
       <h1 class="report-title" id="training-room-title">训练室</h1>
@@ -281,7 +289,7 @@
     <div id="room-gomoku-controls" class="training-actions">
       <label for="training-rounds">训练轮数</label>
       <input id="training-rounds" type="number" min="1" max="20" step="1" value="3" required>
-      <button class="glass-control" id="training-start" type="button" disabled>开始训练</button>
+      <button class="glass-control" id="training-start" type="button" data-variant="filled" disabled>开始训练</button>
       <button class="glass-control" id="training-stop" type="button" disabled>停止</button>
       <span class="training-launch-compute" id="training-compute">下次训练：本机 CPU</span>
     </div>
@@ -361,7 +369,7 @@
     </div>
   </div>
 </section>
-<section id="report-view" class="view report-view" hidden>
+<section id="report-view" class="view report-view qixi-dialog-scope" hidden>
   <div class="report-shell">
     <header class="report-heading">
       <div><h1 class="report-title">训练报告</h1><p>自对弈任务结果、保存位置与模型评测</p></div>
@@ -448,14 +456,14 @@
     </div>
   </div>
 </section>
-  <section class="report-panel checkpoint-eval" id="checkpoint-eval" aria-labelledby="checkpoint-eval-title" hidden>
+  <section class="report-panel checkpoint-eval qixi-dialog-scope" id="checkpoint-eval" aria-labelledby="checkpoint-eval-title" hidden>
     <div class="report-panel-head">
       <h2 class="report-panel-title" id="checkpoint-eval-title">新权重评估与对弈</h2>
       <label id="checkpoint-eval-picker">训练任务 <select id="checkpoint-eval-run" aria-label="选择要评估的训练任务"></select></label>
     </div>
     <p id="checkpoint-eval-source" class="dashboard-note"></p>
     <div class="training-actions">
-      <button class="glass-control dashboard-jump" id="checkpoint-eval-start" type="button" disabled>开始换色评估</button>
+      <button class="glass-control dashboard-jump" id="checkpoint-eval-start" type="button" data-variant="filled" disabled>开始换色评估</button>
       <button class="glass-control dashboard-jump" id="checkpoint-eval-stop" type="button" hidden>停止评估</button>
       <button class="glass-control dashboard-jump" id="checkpoint-eval-play" type="button" disabled>用此权重开新局</button>
       <button class="glass-control dashboard-jump" id="checkpoint-eval-report" type="button" hidden>查看这次训练报告</button>

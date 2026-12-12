@@ -842,8 +842,25 @@ function resetDirectCompute() {
   if (analysisBackend) analysisBackend.value = "auto";
 }
 
-function openCompute() {
+let computeTrigger = null;
+let computeClosing = false;
+let cancelComputeReveal = null;
+
+function setComputeRevealAttr(name, value) {
+  if (!computeDialog?.dataset) return;
+  if (value === null) delete computeDialog.dataset[name];
+  else computeDialog.dataset[name] = value;
+}
+
+function openCompute(event) {
   if (!state || computeDialog.open) return;
+  const candidate = event?.currentTarget && typeof event.currentTarget.getBoundingClientRect === "function"
+    ? event.currentTarget
+    : byId("compute-open");
+  computeTrigger = candidate && typeof candidate.getBoundingClientRect === "function" ? candidate : null;
+  computeClosing = false;
+  setComputeRevealAttr("qixiRevealLanded", null);
+  setComputeRevealAttr("qixiRevealing", null);
   for (const role of computeKeys) computeForm.elements.namedItem(role).value =
     state.remoteComputeType?.[role] === "alias" ? state.remoteCompute?.[role] || "" : "";
   resetDirectCompute();
@@ -852,12 +869,91 @@ function openCompute() {
   byId("compute-play-games").hidden = !computeForm.elements.namedItem("role-play").checked;
   byId("compute-play-note").hidden = byId("compute-play-games").hidden;
   computeDialog.showModal();
+  const animate = typeof window !== "undefined" ? window.qixiAnimateReveal : null;
+  const card = computeDialog.querySelector?.(".compute-dialog-card");
+  const scrim = computeDialog.querySelector?.(".lg-dialog-scrim") || null;
+  if (typeof animate === "function" && card) {
+    setComputeRevealAttr("qixiRevealing", "");
+    cancelComputeReveal?.();
+    const runReveal = () => {
+      if (!computeDialog.open) return;
+      const rect = computeTrigger?.getBoundingClientRect?.() || null;
+      try {
+        cancelComputeReveal = animate(card, rect, {
+          kind: "modal",
+          closing: false,
+          scrim,
+          onFinish: () => {
+            cancelComputeReveal = null;
+            setComputeRevealAttr("qixiRevealing", null);
+            setComputeRevealAttr("qixiRevealLanded", "");
+          },
+        });
+      } catch {
+        setComputeRevealAttr("qixiRevealing", null);
+        setComputeRevealAttr("qixiRevealLanded", "");
+      }
+    };
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(runReveal);
+    else runReveal();
+  } else {
+    setComputeRevealAttr("qixiRevealLanded", "");
+  }
+}
+
+function closeComputeDialog() {
+  if (!computeDialog.open) return;
+  const animate = typeof window !== "undefined" ? window.qixiAnimateReveal : null;
+  const card = computeDialog.querySelector?.(".compute-dialog-card");
+  const scrim = computeDialog.querySelector?.(".lg-dialog-scrim") || null;
+  const rect = computeTrigger?.getBoundingClientRect?.() || null;
+  const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (typeof animate === "function" && card && rect?.width && rect?.height && !reduced && !computeClosing) {
+    computeClosing = true;
+    setComputeRevealAttr("qixiRevealing", "");
+    cancelComputeReveal?.();
+    card.inert = true;
+    try {
+      cancelComputeReveal = animate(card, rect, {
+        kind: "modal",
+        closing: true,
+        scrim,
+        onFinish: () => {
+          cancelComputeReveal = null;
+          card.inert = false;
+          setComputeRevealAttr("qixiRevealing", null);
+          setComputeRevealAttr("qixiRevealLanded", null);
+          computeClosing = false;
+          if (computeDialog.open) computeDialog.close();
+        },
+      });
+      return;
+    } catch {
+      card.inert = false;
+      computeClosing = false;
+    }
+  }
+  setComputeRevealAttr("qixiRevealing", null);
+  setComputeRevealAttr("qixiRevealLanded", null);
+  computeDialog.close();
 }
 
 byId("compute-open").addEventListener("click", openCompute);
 byId("training-room-compute").addEventListener("click", openCompute);
-byId("compute-cancel").addEventListener("click", () => computeDialog.close());
+byId("compute-cancel").addEventListener("click", closeComputeDialog);
+computeDialog.querySelector?.(".lg-dialog-scrim")?.addEventListener("click", closeComputeDialog);
+computeDialog.addEventListener("cancel", event => {
+  event.preventDefault();
+  closeComputeDialog();
+});
 computeDialog.addEventListener("close", () => {
+  cancelComputeReveal?.();
+  cancelComputeReveal = null;
+  const card = computeDialog.querySelector?.(".compute-dialog-card");
+  if (card) card.inert = false;
+  setComputeRevealAttr("qixiRevealing", null);
+  setComputeRevealAttr("qixiRevealLanded", null);
+  computeClosing = false;
   computeRevision += 1;
   invalidateAliasCheck();
   cancelDirectConnect();

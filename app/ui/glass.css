@@ -775,10 +775,215 @@ body.liquid-controls dialog[open]:not(.qixi-reveal-modal) .lg-dialog-card.lg-gla
 .cloud-subpane:focus-visible { outline:2px solid var(--action); outline-offset:2px; }
 .cloud-pane-heading { display:grid; gap:4px; }
 .cloud-pane-heading :is(h2,p) { margin:0; }
-.cloud-log-panel pre { margin:0; padding:14px; max-height:50vh; border:1px solid #dcd0c2; border-radius:10px; background:#f7f0e6; }
+.cloud-log-panel pre { margin:0; padding:14px; max-height:50vh; border:1px solid var(--qixi-glass-edge); border-radius:12px; background:rgb(246 242 234 / .62); }
 
 .cloud-upload-table { overflow-x:auto; }
 .cloud-upload-table table { width:100%; border-collapse:collapse; font-size:13px; text-align:left; }
 .cloud-upload-table caption { text-align:left; margin-bottom:7px; font-weight:700; }
 .cloud-upload-table :is(th,td) { border-bottom:1px solid var(--line); padding:8px; }
 .cloud-upload-table thead th { color:var(--muted); white-space:nowrap; }
+
+/* --- PR #9 Unified Styling, Modals, and Animations --- */
+.liquid-controls .qixi-dialog-scope :is(button, summary, a).glass-control {
+  background: var(--lg-dialog-action);
+  border: 0;
+  border-radius: 12px;
+  color: var(--lg-foreground);
+  box-shadow: var(--qixi-dialog-action-edge, inset 0 1px 0 rgb(255 255 255 / .75), 0 1px 2px rgb(44 34 27 / .06));
+}
+.liquid-controls .qixi-dialog-scope :is(button, summary, a).glass-control:not(:disabled):is(:hover, :active, [data-pressed]) {
+  background: var(--lg-dialog-action-active, rgb(240 234 224 / .85));
+}
+.liquid-controls .qixi-dialog-scope :is(button, summary).glass-control[aria-pressed="true"] {
+  color: var(--lg-fill);
+  background: color-mix(in srgb, var(--lg-fill) 13%, transparent);
+}
+.liquid-controls .qixi-dialog-scope button.glass-control[data-variant="filled"],
+button.glass-control[data-variant="filled"] {
+  background: var(--lg-fill);
+  color: #fffdf9;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / .24), 0 1px 3px rgb(44 34 27 / .18);
+}
+.liquid-controls .qixi-dialog-scope button.glass-control[data-variant="filled"]:not(:disabled):hover {
+  background: #a95234;
+}
+.liquid-controls .qixi-dialog-scope button.glass-control[data-variant="filled"]:disabled {
+  opacity: .5;
+}
+
+#compute-open {
+  min-height: 40px;
+  height: 40px;
+  padding: 0 16px;
+  border-radius: 14px;
+  font-size: 15px;
+  font-family: var(--serif);
+  font-weight: 300;
+  background: var(--lg-dialog-action, rgb(255 253 248 / .76));
+  border: 0;
+  color: var(--lg-foreground);
+  box-shadow: var(--qixi-dialog-action-edge, inset 0 1px 0 rgb(255 255 255 / .75), 0 1px 2px rgb(44 34 27 / .06));
+}
+#compute-open:hover {
+  background: var(--lg-dialog-action-active, rgb(240 234 224 / .85));
+}
+
+.page-head-actions :is(#immersive-toggle, #glass-model-debug .lg-button, .qixi-rounded-action) {
+  min-height: 36px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 12px;
+  font-size: 14px;
+  background: var(--lg-dialog-action, rgb(255 253 248 / .76));
+  border: 0;
+  color: var(--lg-foreground);
+  box-shadow: var(--qixi-dialog-action-edge, inset 0 1px 0 rgb(255 255 255 / .75), 0 1px 2px rgb(44 34 27 / .06));
+}
+.page-head-actions :is(#immersive-toggle, #glass-model-debug .lg-button, .qixi-rounded-action):hover {
+  background: var(--lg-dialog-action-active, rgb(240 234 224 / .85));
+}
+
+dialog.compute-dialog.qixi-reveal-modal {
+  width: auto;
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  overflow: visible;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+dialog.compute-dialog.qixi-reveal-modal[open] {
+  display: grid;
+  place-items: center;
+}
+dialog.compute-dialog.qixi-reveal-modal::backdrop {
+  background: transparent;
+}
+.compute-dialog .lg-dialog-scrim {
+  position: fixed;
+  inset: 0;
+  background: rgb(44 34 27 / .42);
+}
+body.liquid-controls dialog.compute-dialog[open]:not([data-qixi-revealing]) .compute-dialog-card.lg-modal-card.lg-glass {
+  backdrop-filter: blur(11px);
+  -webkit-backdrop-filter: blur(11px);
+}
+.compute-dialog .compute-dialog-card.lg-modal-card.lg-glass {
+  position: relative;
+  z-index: 1;
+  width: min(600px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  padding: 24px 26px;
+  border-radius: 24px;
+  background: rgb(255 253 249 / .9);
+  box-shadow: var(--qixi-confirmation-shadow);
+  color: var(--lg-foreground);
+}
+
+.liquid-controls input[type="checkbox"] {
+  accent-color: var(--lg-fill);
+  width: 15px;
+  height: 15px;
+  cursor: pointer;
+}
+
+.compute-dialog :is(input:not([type="checkbox"]), select),
+#variation-count {
+  border: 1px solid var(--qixi-glass-edge, #d8cec3);
+  border-radius: 10px;
+  background: rgb(255 254 251 / .78);
+  box-shadow: inset 0 1px 2px rgb(44 34 27 / .04);
+  padding: 8px 12px;
+  font-family: var(--serif);
+  color: var(--lg-foreground);
+}
+.compute-dialog :is(input:not([type="checkbox"]), select):focus,
+#variation-count:focus {
+  outline: 2px solid var(--lg-fill);
+  outline-offset: 1px;
+}
+
+.compute-roles, .compute-setup, .compute-fingerprint {
+  background: rgb(255 254 251 / .45);
+  border: 1px solid var(--qixi-glass-edge, #d8cec3);
+  border-radius: 14px;
+  padding: 14px;
+}
+.compute-dialog :is(.go-backends, .compute-advanced) > summary.glass-control {
+  display: list-item;
+  list-style-position: inside;
+  width: fit-content;
+  min-height: 34px;
+  padding: 6px 14px;
+  line-height: 1.45;
+  border-radius: 12px;
+  cursor: pointer;
+}
+
+#variation-review {
+  position: relative;
+  border-radius: 14px;
+  padding: 9px;
+  isolation: isolate;
+  margin-top: 9px;
+}
+#variation-review > :not(.glass-layer-host) { position: relative; }
+.side-rail.qixi-dialog-scope #variation-review,
+.side-rail.qixi-dialog-scope #variation-review > .glass-layer-host {
+  background: transparent;
+  box-shadow: none;
+  border-color: transparent;
+}
+
+.report-view.training-room {
+  background: rgb(255 253 248 / .48);
+  border: 1px solid var(--qixi-glass-edge, #d8cec3);
+  border-radius: 24px;
+  box-shadow: var(--qixi-panel-shadow);
+}
+.training-room .report-panel,
+.training-room-launch,
+.dashboard-subnav,
+#report-view .report-panel,
+.checkpoint-eval {
+  background: rgb(255 254 251 / .62);
+  border: 1px solid var(--qixi-glass-edge, #d8cec3);
+  border-radius: 16px;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / .8), 0 4px 14px rgb(64 48 30 / .055);
+}
+.room-kpis > div,
+.dashboard-metrics > div,
+.cloud-engine,
+.cloud-stat-grid > div {
+  background: rgb(246 242 234 / .52);
+  border: 1px solid var(--qixi-glass-edge, #d8cec3);
+  border-radius: 12px;
+}
+.training-room-modes button,
+#training-room-tabs button,
+.dashboard-subnav button,
+.room-gear {
+  background: var(--lg-dialog-action);
+  border: 0;
+  border-radius: 12px;
+  box-shadow: var(--qixi-dialog-action-edge, inset 0 1px 0 rgb(255 255 255 / .75), 0 1px 2px rgb(44 34 27 / .06));
+  font-family: var(--serif);
+  color: var(--lg-foreground);
+}
+.training-room-modes button:hover,
+#training-room-tabs button:hover,
+.dashboard-subnav button:hover,
+.room-gear:hover {
+  background: var(--lg-dialog-action-active, rgb(240 234 224 / .85));
+}
+.training-room-modes button[aria-pressed="true"],
+#training-room-tabs button[aria-selected="true"],
+.dashboard-subnav button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--lg-fill) 13%, transparent);
+  color: var(--lg-fill);
+}
