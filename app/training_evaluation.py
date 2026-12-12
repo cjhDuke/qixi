@@ -1,4 +1,5 @@
 """Opt-in, CPU-only head-to-head checks of app-owned Gomoku checkpoints."""
+from copy import deepcopy
 import json
 from pathlib import Path
 import re
@@ -6,19 +7,22 @@ import threading
 import time
 from uuid import uuid4
 
-from az import best, load_net, searches
-from rules import Position
+from az import load_net
+from training import (
+    RATING_ANCHOR, RATING_OPENINGS as OPENINGS, RATING_REFERENCE, RATING_VERSION,
+    RATING_VISITS as VISITS, REFERENCE, builtin_models, calibrated_rating, paired_games,
+    performance, random_games,
+)
 
 
-BASELINE = Path(__file__).resolve().parent / "models" / "gomoku-checkpoints" / "round-00200.pt"
+BASELINE = REFERENCE
 BASELINE_NAME = "内置第 200 轮"
 BASELINE_ROUND = 200
-VISITS = 16
-# Points are row-major 9 x 9. For each opening, swap the tested model's color.
-OPENINGS = ((40, 41, 31, 49), (40, 30, 42, 38))
 MAX_WEIGHTS = 32 * 1024 * 1024
 MAX_RESULT = 32 * 1024
 RUN_ID = re.compile(r"[a-f0-9]{12}")
+CUSTOM_WEIGHT = re.compile(r"[^/\\\x00-\x1f]{1,255}\.pt", re.IGNORECASE)
+CUSTOM_ROOT = Path(__file__).resolve().parent / "models" / "gomoku-custom"
 
 
 def _regular(path, root, limit):
@@ -27,18 +31,54 @@ def _regular(path, root, limit):
     return 0 < path.stat().st_size <= limit
 
 
-def _summary(results):
+def _summary(results, random_results=None):
     wins = sum(result["result"] == "win" for result in results)
     draws = sum(result["result"] == "draw" for result in results)
     losses = len(results) - wins - draws
-    return {"games": len(results), "wins": wins, "draws": draws, "losses": losses,
-            "scoreRate": (wins + draws / 2) / len(results) if results else None}
+    reference = "".join(r["result"][0].upper() for r in results) if len(results) == 12 else None
+    random = ("".join(r["result"][0].upper() for r in random_results)
+              if random_results is not None and len(random_results) == 12 else None)
+    rating = calibrated_rating(reference, random) if reference is not None else {
+        "rating": None, "rawRating": None, "ratingAdjustment": 0, "ratingAdjustmentReason": ""}
+    random_wins = sum(result["result"] == "win" for result in random_results or [])
+    random_draws = sum(result["result"] == "draw" for result in random_results or [])
+    return {
+        **_state_defaults(), "rating": rating["rating"], "rawRating": rating["rawRating"],
+        "ratingAdjustment": rating["ratingAdjustment"],
+        "ratingAdjustmentReason": rating["ratingAdjustmentReason"],
+        "ratingVersion": RATING_VERSION if random is not None else 1,
+        "ratingAnchor": RATING_ANCHOR, "referenceRating": _reference_rating(),
+        "games": len(results), "wins": wins, "draws": draws, "losses": losses,
+        "scoreRate": (wins + draws / 2) / len(results) if results else None,
+        "randomResults": random_results or [], "randomGames": len(random_results or []),
+        "randomWins": random_wins, "randomDraws": random_draws,
+        "randomLosses": len(random_results or []) - random_wins - random_draws,
+        "randomScoreRate": ((random_wins + random_draws / 2) / len(random_results)
+                            if random_results else None),
+        "randomRating": performance(random, RATING_ANCHOR) if random is not None else None,
+        "totalGames": len(results) + len(random_results or []),
+    }
+
+
+def _state_defaults():
+    return {
+        "rating": None, "rawRating": None, "ratingAdjustment": 0, "ratingAdjustmentReason": "",
+        "randomResults": [], "randomGames": 0, "randomWins": 0, "randomDraws": 0,
+        "randomLosses": 0, "randomScoreRate": None, "randomRating": None,
+    }
+
+
+def _reference_rating():
+    return next((model["rating"] for model in builtin_models() if model["round"] == BASELINE_ROUND),
+                RATING_REFERENCE)
 
 
 def _state(run_id="", status="idle", **extra):
-    return {"runId": run_id, "status": status, "rounds": 0, "baseline": BASELINE_NAME,
-            "visitsPerMove": VISITS, "totalGames": len(OPENINGS) * 2,
-            **_summary([]), "elapsed": 0, "results": [], "saved": False, "error": "", **extra}
+    return {"runId": run_id, "status": status, "rounds": 0,
+            "baseline": BASELINE_NAME + " + 随机落子基准",
+            "visitsPerMove": VISITS, **_summary([]),
+            "totalGames": len(OPENINGS) * 4, "elapsed": 0, "results": [],
+            "saved": False, "error": "", **extra}
 
 
 def _valid_id(run_id):
@@ -54,7 +94,7 @@ def _output_root(training):
     return output.resolve(strict=True)
 
 
-def trained_checkpoint(training, run_id):
+def trained_checkpoint(training, run_id, index=None):
     """Resolve only an app-owned, completed local checkpoint for import or evaluation."""
     run_id = _valid_id(run_id)
     report = next((report for report in training.reports() if report["id"] == run_id), None)
@@ -66,6 +106,11 @@ def trained_checkpoint(training, run_id):
     if (report["status"] not in ("finished", "cancelled") or not report["completedRounds"]
             or report["checkpoint"] != f"app/runs/local-training/{filename}"):
         raise ValueError("此训练没有可用的已保存权重。")
+    if index is not None:
+        if type(index) is not int or not 1 <= index <= report["completedRounds"]:
+            raise ValueError("无效的权重轮次。")
+        if index != report["completedRounds"]:
+            filename = f"{run_id}-r{index}.pt"
     try:
         root = _output_root(training)
         path = root / filename
@@ -76,6 +121,20 @@ def trained_checkpoint(training, run_id):
     return report, path
 
 
+def custom_checkpoint(name):
+    """Resolve a filename from the app-owned imported-model directory."""
+    if not isinstance(name, str) or Path(name).name != name or not CUSTOM_WEIGHT.fullmatch(name):
+        raise ValueError("无效的五子棋权重文件名。")
+    try:
+        root = CUSTOM_ROOT.resolve(strict=True)
+        path = root / name
+        if not _regular(path, root, MAX_WEIGHTS):
+            raise OSError
+    except OSError:
+        raise ValueError("找不到可读取的已导入五子棋权重。") from None
+    return path
+
+
 class TrainingEvaluation:
     def __init__(self, training, baseline=BASELINE):
         self.training = training
@@ -84,14 +143,25 @@ class TrainingEvaluation:
         self.cancelled = threading.Event()
         self.closed = False
         self.state = _state()
+        self.index = None
 
-    def _paths(self, run_id):
+    @staticmethod
+    def _result_name(run_id, index, legacy=False):
+        suffix = "" if index is None else f"-r{index}"
+        kind = "evaluation" if legacy else "rating-v2"
+        return f"{run_id}{suffix}-{kind}.json"
+
+    def _paths(self, run_id, index=None):
         root = _output_root(self.training)
-        return root, root / f"{run_id}-evaluation.json"
+        return root, root / self._result_name(run_id, index)
 
-    def _load(self, run_id):
+    def _load(self, run_id, index=None):
         try:
-            root, path = self._paths(run_id)
+            root, path = self._paths(run_id, index)
+            if not path.exists():
+                path = root / f"{run_id}{'' if index is None else f'-r{index}'}-rating.json"
+            if not path.exists():
+                path = root / self._result_name(run_id, index, legacy=True)
             if not _regular(path, root, MAX_RESULT):
                 return None
             with path.open("rb") as file:
@@ -99,53 +169,188 @@ class TrainingEvaluation:
             if len(raw) > MAX_RESULT:
                 return None
             payload = json.loads(raw)
-            if payload["runId"] != run_id or payload["version"] != 1:
+            version = payload["version"]
+            if payload["runId"] != run_id or version not in (1, 2):
                 return None
             rounds, elapsed, visits = (payload[key] for key in ("rounds", "elapsed", "visitsPerMove"))
-            if (type(rounds) is not int or not 1 <= rounds <= 20 or type(elapsed) not in (int, float)
+            if (type(rounds) is not int or not 0 <= rounds <= 10**9 or (index is not None and rounds != index)
+                    or type(elapsed) not in (int, float)
                     or not 0 <= elapsed <= 86400 or type(visits) is not int or not 1 <= visits <= 128):
                 return None
             results = payload["results"]
-            if not isinstance(results, list) or len(results) != len(OPENINGS) * 2:
+            if not isinstance(results, list) or len(results) not in (4, len(OPENINGS) * 2):
                 return None
-            cleaned = []
-            for i, row in enumerate(results):
-                opening, side, result, plies = (row[k] for k in ("opening", "side", "result", "plies"))
-                if (type(opening) is not int or opening != i // 2 + 1 or
-                        side != ("black" if i % 2 == 0 else "white") or
-                        result not in ("win", "loss", "draw") or
-                        type(plies) is not int or not len(OPENINGS[opening - 1]) <= plies <= 81):
+            cleaned = self._clean_results(results)
+            if cleaned is None:
+                return None
+            random_results = []
+            if version == 2:
+                if len(results) != len(OPENINGS) * 2 or not isinstance(payload.get("randomResults"), list):
                     return None
-                cleaned.append({"opening": opening, "side": side, "result": result, "plies": plies})
+                random_results = self._clean_results(payload["randomResults"])
+                if random_results is None or len(random_results) != len(OPENINGS) * 2:
+                    return None
             return _state(run_id, "finished", rounds=rounds, visitsPerMove=visits, elapsed=elapsed,
-                          results=cleaned, saved=True, **_summary(cleaned))
+                          results=cleaned, saved=True,
+                          **_summary(cleaned, random_results))
         except (OSError, TypeError, KeyError, ValueError, RecursionError):
             return None
 
-    def snapshot(self, run_id=None):
+    @staticmethod
+    def _clean_results(results):
+        cleaned = []
+        for i, row in enumerate(results):
+            if not isinstance(row, dict):
+                return None
+            opening, side, result, plies = (row.get(k) for k in ("opening", "side", "result", "plies"))
+            if (i >= len(OPENINGS) * 2 or type(opening) is not int or opening != i // 2 + 1 or
+                    side != ("black" if i % 2 == 0 else "white") or
+                    result not in ("win", "loss", "draw") or
+                    type(plies) is not int or not len(OPENINGS[opening - 1]) <= plies <= 81):
+                return None
+            cleaned.append({"opening": opening, "side": side, "result": result, "plies": plies})
+        return cleaned
+
+    def _archive_index(self, run_id, index):
+        if index is None:
+            return None
+        if type(index) is not int or not 1 <= index <= 20:
+            raise ValueError("无效的权重轮次。")
+        report = next((r for r in self.training.reports() if r["id"] == run_id), None)
+        if not report or index > report["completedRounds"]:
+            raise ValueError("找不到对应的权重轮次。")
+        return None if index == report["completedRounds"] else index
+
+    def snapshot(self, run_id=None, index=None):
         if run_id is not None:
             run_id = _valid_id(run_id)
+        index = self._archive_index(run_id, index)
         with self.lock:
-            if run_id is None or self.state["runId"] == run_id:
+            if run_id is None or (self.state["runId"] == run_id and self.index == index):
                 return dict(self.state)
-        return self._load(run_id) or _state(run_id)
+        return self._load(run_id, index) or _state(run_id)
 
-    def start(self, run_id):
+    def reports(self):
+        reports = self.training.reports()
+        if not reports:
+            return reports
+        try:
+            root = _output_root(self.training)
+            names = {p.name for p in root.iterdir()}
+        except OSError:
+            return reports
+        for report in reports:
+            if report["location"] != "local" or not report["checkpoint"]:
+                continue
+            count = report["completedRounds"]
+            run_id = report["id"]
+            weights = []
+            for number in range(1, count + 1):
+                index = None if number == count else number
+                filename = f"{run_id}-latest.pt" if index is None else f"{run_id}-r{index}.pt"
+                try:
+                    if filename not in names or not _regular(root / filename, root, MAX_WEIGHTS):
+                        continue
+                except OSError:
+                    continue
+                weight = {"round": number, "filename": filename}
+                metric = report["metrics"][number - 1] if report.get("metrics") else {}
+                rating = metric.get("rating", metric.get("elo"))
+                if rating is not None:
+                    weight.update(rating=rating, ratingVersion=metric.get("ratingVersion", 1),
+                                  ratingSource="training")
+                    for key in ("reference", "random", "ratingAdjustment", "ratingAdjustmentReason"):
+                        if key in metric:
+                            weight[key] = metric[key]
+                names_for_result = (
+                    self._result_name(run_id, index),
+                    f"{run_id}{'' if index is None else f'-r{index}'}-rating.json",
+                    self._result_name(run_id, index, legacy=True),
+                )
+                has_result = any(name in names for name in names_for_result)
+                saved = self._load(run_id, index) if has_result else None
+                if saved and saved["rounds"] == report.get("sourceRound", number):
+                    if saved["rating"] is not None and saved["visitsPerMove"] == VISITS:
+                        weight.update(rating=saved["rating"], ratingVersion=saved["ratingVersion"],
+                                      ratingSource="evaluation",
+                                      ratingAdjustment=saved["ratingAdjustment"],
+                                      ratingAdjustmentReason=saved["ratingAdjustmentReason"])
+                    weight["benchmark"] = {
+                        **{k: saved[k] for k in ("wins", "draws", "losses", "scoreRate")},
+                        "randomWins": saved["randomWins"], "randomDraws": saved["randomDraws"],
+                        "randomLosses": saved["randomLosses"], "randomScoreRate": saved["randomScoreRate"],
+                    }
+                weights.append(weight)
+            report["weights"] = weights
+        return reports
+
+    def models(self):
+        """Return one validated catalog of every locally selectable Gomoku model."""
+        reports = self.reports()
+        models = [{
+            "id": "anchor:random", "key": "", "seedKey": "", "kind": "anchor",
+            "category": "基准", "name": "随机落子基准", "rating": RATING_ANCHOR,
+            "ratingVersion": RATING_VERSION, "ratingSource": "anchor",
+            "seedable": True, "playable": False, "evaluable": False,
+        }]
+        models.extend({
+            **model, "seedable": True, "playable": True, "evaluable": False,
+        } for model in builtin_models())
+        for report in reports:
+            for weight in report.get("weights", []):
+                models.append({
+                    "id": f"{report['id']}:{weight['round']}",
+                    "key": f"{report['id']}:{weight['round']}",
+                    "seedKey": f"{report['id']}:{weight['round']}",
+                    "kind": "upload" if report.get("kind") == "upload" else "training",
+                    "category": "导入模型" if report.get("kind") == "upload" else "自训模型",
+                    "name": (report.get("label") if report.get("kind") == "upload"
+                             else f"自训 {report['id'][:6]} · 第 {weight['round']} 轮"),
+                    "rating": weight.get("rating"), "ratingVersion": weight.get("ratingVersion", 1),
+                    "ratingSource": weight.get("ratingSource", "training"),
+                    "ratingAdjustment": weight.get("ratingAdjustment", 0),
+                    "ratingAdjustmentReason": weight.get("ratingAdjustmentReason", ""),
+                    "reference": weight.get("reference"), "random": weight.get("random"),
+                    "runId": report["id"], "round": weight["round"], "file": weight["filename"],
+                    "seedable": True, "playable": True, "evaluable": True,
+                })
+        try:
+            if CUSTOM_ROOT.is_dir() and not CUSTOM_ROOT.is_symlink():
+                for path in sorted(CUSTOM_ROOT.iterdir(), key=lambda item: item.name.casefold()):
+                    if (path.is_symlink() or not path.is_file() or not CUSTOM_WEIGHT.fullmatch(path.name)
+                            or path.stat().st_size > MAX_WEIGHTS):
+                        continue
+                    models.append({
+                        "id": f"custom:{path.name}", "key": f"custom:{path.name}",
+                        "seedKey": f"custom:{path.name}", "kind": "custom",
+                        "category": "已导入对局模型", "name": path.name, "file": path.name,
+                        "opponent": "自选 · " + path.name, "rating": None, "ratingVersion": 0,
+                        "ratingSource": "unrated", "seedable": True, "playable": True,
+                        "evaluable": False,
+                    })
+        except OSError:
+            pass
+        return models
+
+    def start(self, run_id, index=None):
         run_id = _valid_id(run_id)
         with self.lock:
             if self.closed or self.state["status"] in ("running", "stopping"):
                 raise ValueError("当前已有模型评估，或窗口正在关闭。")
             if self.training.snapshot()["phase"] in ("running", "stopping"):
                 raise ValueError("请先结束当前训练，再执行本机模型评估。")
-            report, candidate = trained_checkpoint(self.training, run_id)
-            _, result_path = self._paths(run_id)
+            report, candidate = trained_checkpoint(self.training, run_id, index)
+            if index == report["completedRounds"]:
+                index = None
+            _, result_path = self._paths(run_id, index)
             try:
                 if not _regular(self.baseline, self.baseline.parent.resolve(strict=True), MAX_WEIGHTS):
                     raise OSError("Missing or invalid checkpoint")
             except OSError:
                 raise ValueError("找不到可读取的内置基准权重。") from None
             self.cancelled.clear()
-            rounds = report["completedRounds"]
+            self.index = index
+            rounds = index or report.get("sourceRound", report["completedRounds"])
             self.state = _state(run_id, "running", rounds=rounds)
             worker = threading.Thread(target=self._run, args=(candidate, result_path, run_id, rounds), daemon=True)
             try:
@@ -154,11 +359,12 @@ class TrainingEvaluation:
                 self.state.update(status="failed", error="无法启动评估工作线程。")
             return dict(self.state)
 
-    def stop(self, run_id=None):
+    def stop(self, run_id=None, index=None):
         if run_id is not None:
             run_id = _valid_id(run_id)
+        index = self._archive_index(run_id, index)
         with self.lock:
-            if run_id is not None and self.state["runId"] != run_id:
+            if run_id is not None and (self.state["runId"] != run_id or self.index != index):
                 raise ValueError("该训练记录没有正在进行的评估。")
             if self.state["status"] == "running":
                 self.cancelled.set()
@@ -171,31 +377,12 @@ class TrainingEvaluation:
             self.cancelled.set()
 
     def _matches(self, candidate, baseline):
-        for opening_index, opening in enumerate(OPENINGS, 1):
-            positions = [Position(), Position()]
-            for point in opening:
-                positions = [position.play(point) for position in positions]
-            while not all(position.ended for position in positions):
-                if self.cancelled.is_set():
-                    return
-                for net, is_candidate in ((candidate, True), (baseline, False)):
-                    active = [i for i, position in enumerate(positions) if not position.ended and
-                              (position.turn == (1 if i == 0 else -1)) == is_candidate]
-                    if not active:
-                        continue
-                    roots = searches(net, [positions[i] for i in active], VISITS,
-                                     cancelled=self.cancelled.is_set)
-                    for i, root in zip(active, roots):
-                        positions[i] = positions[i].play(best(root))
-            for i, position in enumerate(positions):
-                result = position.result * (1 if i == 0 else -1)
-                yield {"opening": opening_index, "side": "black" if i == 0 else "white",
-                       "result": "win" if result > 0 else "loss" if result < 0 else "draw",
-                       "plies": sum(stone != 0 for stone in position.board)}
+        return paired_games(candidate, baseline, OPENINGS, VISITS, self.cancelled)
 
     def _run(self, candidate_path, result_path, run_id, rounds):
         started = time.monotonic()
         results = []
+        random_results = []
         status, error, saved = "finished", "", False
         try:
             if self.cancelled.is_set():
@@ -206,8 +393,19 @@ class TrainingEvaluation:
                 raise ValueError("Unexpected checkpoint round")
             for result in self._matches(candidate, baseline):
                 results = [*results, result]
+                summary = _summary(results)
+                summary["totalGames"] = len(OPENINGS) * 4
                 with self.lock:
-                    self.state.update(results=results, elapsed=round(time.monotonic() - started, 3), **_summary(results))
+                    self.state.update(results=results, elapsed=round(time.monotonic() - started, 3),
+                                      **summary)
+            if not self.cancelled.is_set():
+                for result in random_games(deepcopy(candidate).cpu(), self.cancelled, OPENINGS, VISITS):
+                    random_results = [*random_results, result]
+                    summary = _summary(results, random_results)
+                    summary["totalGames"] = len(OPENINGS) * 4
+                    with self.lock:
+                        self.state.update(elapsed=round(time.monotonic() - started, 3),
+                                          **summary)
         except Exception:
             status, error = "failed", "模型评估出错，请检查权重和运行环境。"
         finally:
@@ -216,20 +414,25 @@ class TrainingEvaluation:
                 if self.cancelled.is_set():
                     status, error = "cancelled", ""
                 if status == "finished" and len(results) == len(OPENINGS) * 2:
-                    temporary = result_path.with_name(f".{run_id}-{uuid4().hex}.tmp")
-                    try:
-                        with temporary.open("x", encoding="utf-8") as file:
-                            json.dump({"version": 1, "runId": run_id, "rounds": rounds, "elapsed": elapsed,
-                                       "visitsPerMove": VISITS, "results": results}, file, allow_nan=False)
-                        temporary.replace(result_path)
-                        saved = True
-                    except (OSError, ValueError):
-                        error = "评估已完成，但未能保存评估记录。"
-                    finally:
+                    if len(random_results) != len(OPENINGS) * 2:
+                        status, error = "failed", "随机落子基准对局未生成完整结果。"
+                    else:
+                        temporary = result_path.with_name(f".{run_id}-{uuid4().hex}.tmp")
                         try:
-                            temporary.unlink(missing_ok=True)
-                        except OSError:
-                            pass
+                            with temporary.open("x", encoding="utf-8") as file:
+                                json.dump({"version": 2, "runId": run_id, "rounds": rounds,
+                                           "elapsed": elapsed, "visitsPerMove": VISITS,
+                                           "results": results, "randomResults": random_results},
+                                          file, allow_nan=False)
+                            temporary.replace(result_path)
+                            saved = True
+                        except (OSError, ValueError):
+                            error = "评估已完成，但未能保存评估记录。"
+                        finally:
+                            try:
+                                temporary.unlink(missing_ok=True)
+                            except OSError:
+                                pass
                 elif status == "finished":
                     status, error = "failed", "评估没有生成完整的换色结果。"
                 self.state.update(status=status, error=error, saved=saved, elapsed=elapsed)

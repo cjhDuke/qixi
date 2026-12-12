@@ -56,7 +56,7 @@ class EvaluationTests(unittest.TestCase):
                 self.assertEqual([row["side"] for row in result["results"]], ["black", "white"])
                 self.assertEqual(result["wins"] + result["draws"] + result["losses"], 2)
                 self.assertEqual(result["scoreRate"], (result["wins"] + result["draws"] / 2) / 2)
-                saved = Path(folder) / f"{RUN_ID}-evaluation.json"
+                saved = Path(folder) / f"{RUN_ID}-rating-v2.json"
                 self.assertTrue(saved.is_file())
                 restarted = TrainingEvaluation(evaluation.training)
                 self.assertEqual(restarted.snapshot(RUN_ID), result)

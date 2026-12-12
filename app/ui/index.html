@@ -230,7 +230,9 @@
   <div class="training-room-launch" role="region" aria-label="训练操作">
     <div id="room-go-controls" hidden><div id="glass-contribution-controls"></div></div>
     <div id="room-gomoku-controls" class="training-actions">
-      <label for="training-rounds">训练轮数</label>
+      <label for="training-seed">起始模型</label>
+      <select id="training-seed" disabled><option value="">从零训练 · 随机初始化</option></select>
+      <label for="training-rounds">轮数</label>
       <input id="training-rounds" type="number" min="1" max="20" step="1" value="3" required>
       <button class="glass-control" id="training-start" type="button" data-variant="filled" disabled>开始训练</button>
       <button class="glass-control" id="training-stop" type="button" disabled>停止</button>
@@ -264,10 +266,20 @@
         <p class="dashboard-note">样本来自自对弈。搜索访问比例给出策略目标，终局结果给出价值目标；已计入和本轮生成分别统计。</p>
       </section>
       <section id="room-evaluation-pane" class="report-panel" role="tabpanel" aria-labelledby="room-gomoku-tab-evaluation" tabindex="0" hidden>
-        <h2 class="report-panel-title">模型评估</h2>
+        <section class="model-catalog" id="model-catalog" aria-labelledby="model-catalog-title">
+          <div class="model-catalog-head">
+            <div><h2 class="report-panel-title" id="model-catalog-title">模型列表</h2><p id="model-catalog-summary" role="status"></p></div>
+            <span class="glass-chip">随机落子基准 · 1000 Elo</span>
+          </div>
+          <div class="report-table-wrap">
+            <table class="report-table model-catalog-table">
+              <thead><tr><th scope="col">模型</th><th scope="col">Elo</th><th scope="col">评分依据</th><th scope="col">操作</th></tr></thead>
+              <tbody id="model-catalog-body"></tbody>
+            </table>
+          </div>
+        </section>
         <div id="room-eval-mount"></div>
-        <p class="dashboard-note">内置模型之间的完整换色对局保留在训练报告里。</p>
-        <button class="glass-control dashboard-jump" id="room-open-evaluation" type="button">查看内置模型评测</button>
+        <button class="glass-control dashboard-jump" id="room-open-evaluation" type="button">查看完整模型评测</button>
       </section>
       <section id="room-history-pane" class="report-panel" role="tabpanel" aria-labelledby="room-gomoku-tab-history" tabindex="0" hidden>
         <h2 class="report-panel-title">训练历史</h2>
@@ -314,28 +326,32 @@
 <section id="report-view" class="view report-view qixi-dialog-scope" hidden>
   <div class="report-shell">
     <header class="report-heading">
-      <div><h1 class="report-title">训练报告</h1><p>自对弈任务结果、保存位置与模型评测</p></div>
+      <div><h1 class="report-title">训练报告</h1><p>本次训练、保存位置与模型评测</p></div>
       <button class="glass-control dashboard-jump" id="report-open-training" type="button">返回训练现场</button>
     </header>
     <nav class="dashboard-subnav" id="report-subnav" aria-label="报告二级导航">
       <button type="button" data-panel="report-runs" aria-pressed="true">训练结果</button>
-      <button type="button" data-panel="report-models" aria-pressed="false">内置模型评测</button>
+      <button type="button" data-panel="report-models" aria-pressed="false">模型与 Elo</button>
       <button type="button" data-panel="report-archive" aria-pressed="false">历史实验</button>
     </nav>
     <div id="report-runs" class="dashboard-stack">
+      <section class="report-panel" id="model-leaders" aria-label="模型排名" hidden></section>
       <section class="report-panel" aria-labelledby="run-report-title">
         <div class="report-panel-head run-report-head">
-          <div><h2 id="run-report-title" class="report-panel-title">自对弈任务结果</h2><p id="run-report-state" role="status">正在读取训练结果…</p></div>
+          <div><h2 id="run-report-title" class="report-panel-title">本次训练</h2><p id="run-report-state" role="status">正在读取训练结果…</p></div>
           <label>任务 <select id="run-report-select" aria-label="选择训练任务" disabled><option value="live">当前任务</option></select></label>
         </div>
         <div id="run-report-summary" class="dashboard-metrics"></div>
-        <dl id="run-report-files" class="dashboard-files" hidden></dl>
+        <details id="run-storage" hidden><summary>训练数据与保存位置</summary>
+          <dl id="run-report-files" class="dashboard-files"></dl>
+        </details>
       </section>
       <section class="report-panel run-report-metrics" id="run-report-metrics" aria-labelledby="run-round-title" hidden>
         <div class="report-panel-head">
           <h2 id="run-round-title" class="report-panel-title">逐轮结果</h2>
           <label>轮次 <select id="run-report-round" aria-label="选择训练轮次"><option value="">最新</option></select></label>
         </div>
+        <div id="run-growth" hidden></div>
         <div id="run-report-losses"></div>
         <p class="dashboard-note">损失用于观察训练过程，不等于棋力评测结果。</p>
       </section>
@@ -400,20 +416,23 @@
 </section>
   <section class="report-panel checkpoint-eval qixi-dialog-scope" id="checkpoint-eval" aria-labelledby="checkpoint-eval-title" hidden>
     <div class="report-panel-head">
-      <h2 class="report-panel-title" id="checkpoint-eval-title">新权重评估与对弈</h2>
-      <label id="checkpoint-eval-picker">训练任务 <select id="checkpoint-eval-run" aria-label="选择要评估的训练任务"></select></label>
+      <h2 class="report-panel-title" id="checkpoint-eval-title">模型评估</h2>
+      <button class="glass-control dashboard-jump" id="checkpoint-upload" type="button">导入 .pt</button>
     </div>
+    <label id="checkpoint-eval-picker">评估模型 <select id="checkpoint-eval-run" aria-label="选择要评估的模型"></select></label>
     <p id="checkpoint-eval-source" class="dashboard-note"></p>
     <div class="training-actions">
-      <button class="glass-control dashboard-jump" id="checkpoint-eval-start" type="button" data-variant="filled" disabled>开始换色评估</button>
+      <button class="glass-control dashboard-jump" id="checkpoint-eval-start" type="button" data-variant="filled" disabled>评估 Elo</button>
       <button class="glass-control dashboard-jump" id="checkpoint-eval-stop" type="button" hidden>停止评估</button>
-      <button class="glass-control dashboard-jump" id="checkpoint-eval-play" type="button" disabled>用此权重开新局</button>
-      <button class="glass-control dashboard-jump" id="checkpoint-eval-report" type="button" hidden>查看这次训练报告</button>
+      <button class="glass-control dashboard-jump" id="checkpoint-eval-play" type="button" disabled>用此模型对弈</button>
+      <button class="glass-control dashboard-jump" id="checkpoint-train" type="button">设为起始模型</button>
+      <button class="glass-control dashboard-jump" id="checkpoint-eval-report" type="button" hidden>查看报告</button>
     </div>
-    <p class="dashboard-note" id="checkpoint-eval-note">用同一开局交换黑白，与内置第 200 轮模型比较。小样本得分率不是 Elo，也不代表总体棋力。</p>
     <p class="dashboard-note" id="checkpoint-eval-status" role="status"></p>
     <dl class="room-kpis" id="checkpoint-eval-results"></dl>
-    <div class="report-table-wrap" id="checkpoint-eval-games"></div>
+    <details id="checkpoint-details" hidden><summary>逐局战绩</summary>
+      <div class="report-table-wrap" id="checkpoint-eval-games"></div>
+    </details>
   </section>
 </main>
 <div id="glisse-root"></div>

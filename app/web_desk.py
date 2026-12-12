@@ -185,7 +185,7 @@ class WebDesk(Desk):
             raise ValueError(f"{field} 索引无效")
         return value
 
-    def _import_training_weight(self, run_id):
+    def _import_training_weight(self, run_id, index=None):
         from training_evaluation import trained_checkpoint
 
         def failure(message):
@@ -198,7 +198,7 @@ class WebDesk(Desk):
         if self.engines.remote is not None:
             return failure("请先在「远程算力」中将对局改为本机，再导入本机训练权重。")
         try:
-            _, checkpoint = trained_checkpoint(self.training, run_id)
+            _, checkpoint = trained_checkpoint(self.training, run_id, index)
         except ValueError as error:
             return failure(str(error))
         except OSError:
@@ -258,9 +258,18 @@ class WebDesk(Desk):
                     self.side.set(old_side)
                     self.opponent.set(old_opponent)
                 raise
+        elif action == "uploadTrainingWeight":
+            self._args(args)
+            source = self.select_model_weight_file("gomoku")
+            if not source:
+                return {"uploadedRun": None}
+            try:
+                return {"uploadedRun": self.training.upload(source)}
+            except Exception:
+                return {"uploadError": "无法导入，请选择完整的棋习 9 路五子棋 .pt 权重（不超过 32 MB），并检查写入权限。"}
         elif action == "importTrainingWeight":
-            self._args(args, ("runId",))
-            return self._import_training_weight(args["runId"])
+            self._args(args, ("runId",), ("round",))
+            return self._import_training_weight(args["runId"], args.get("round"))
         elif action == "setModelDebug":
             self._args(args, ("settings",), ("weights", "analysis"))
             if "weights" in args and args["weights"] is None:

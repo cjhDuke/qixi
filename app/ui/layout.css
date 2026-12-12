@@ -506,6 +506,62 @@ h1,h2,p { margin:0; }
   margin:12px 0;
 }
 #room-eval-mount .checkpoint-eval { padding:14px 0 7px; border:0; }
+.model-catalog { padding-bottom:18px; border-bottom:1px solid var(--room-border); }
+.model-catalog-head { display:flex; align-items:start; justify-content:space-between; gap:14px; flex-wrap:wrap; }
+.model-catalog-head p { margin:5px 0 0; color:var(--room-muted); font-size:.88rem; }
+.model-catalog-table { margin-top:14px; }
+.model-catalog-table th:nth-child(1) { min-width:190px; }
+.model-catalog-table th:nth-child(2) { min-width:84px; }
+.model-catalog-table th:nth-child(3) { min-width:190px; }
+.model-catalog-table th:nth-child(4) { min-width:245px; }
+.model-catalog-table td { vertical-align:top; }
+.model-catalog-table td strong,.model-catalog-table td small,.model-catalog-table td b { display:block; }
+.model-catalog-table td small { margin-top:3px; color:var(--room-muted); font-size:.76rem; line-height:1.4; }
+.model-catalog-table td b { color:#963d26; font-variant-numeric:tabular-nums; }
+.model-catalog-table tr.is-selected { background:#f7eee0; }
+.model-catalog-actions { display:flex; flex-wrap:wrap; gap:6px; }
+.model-catalog-actions button {
+  border:0; padding:0; background:transparent; color:#913923; text-decoration:underline;
+  cursor:pointer; font:inherit; font-size:.82rem;
+}
+.model-catalog-actions button:disabled { color:var(--room-muted); text-decoration:none; cursor:default; opacity:.55; }
 .checkpoint-eval .report-panel-head { flex-wrap:wrap; }
 .checkpoint-eval :is(#checkpoint-eval-source,#checkpoint-eval-note,#checkpoint-eval-status) { margin-block:7px; overflow-wrap:anywhere; }
 .checkpoint-eval select { max-width:min(90%,350px); }
+
+#run-growth { margin-bottom:24px; }
+#run-growth h3 { margin:0; color:var(--report-accent); font-variant-numeric:tabular-nums; }
+#run-growth svg { display:block; width:100%; max-width:900px; margin:8px auto; fill:var(--report-muted); font-size:12px; }
+#run-growth .report-table-wrap { max-height:330px; margin-top:12px; }
+#run-growth thead { position:sticky; top:0; background:#fffdfa; z-index:1; }
+#run-growth .is-selected { background:#f7eee0; }
+#run-growth button { border:0; background:transparent; color:#913923; text-decoration:underline; cursor:pointer; font:inherit; }
+
+#training-seed, #checkpoint-eval-run, #run-report-select {
+  min-width:0; max-width:100%; width:min(330px,100%); padding:8px 10px;
+  font:inherit; color:inherit; background:#fffdf8; border:1px solid #d8c7af; border-radius:8px;
+}
+#checkpoint-eval-picker { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+#checkpoint-eval-picker[hidden] { display:none; }
+#checkpoint-eval-source { font-weight:600; color:var(--report-ink); padding-block:8px; }
+#checkpoint-eval-status:empty, #checkpoint-eval-results:empty { display:none; }
+#model-leaders { background:linear-gradient(115deg,#fffaee,#fffdf9); border-color:#decbad; }
+.leader-summary { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr)); gap:16px; }
+.leader-summary > div { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:5px 14px; padding-right:14px; }
+.leader-summary span { color:var(--report-muted); font-size:.86rem; }
+.leader-summary strong { grid-column:1; overflow-wrap:anywhere; font-size:1.15rem; }
+.leader-summary b { grid-column:2; grid-row:1/3; font:600 1.45rem/1.3 Georgia,serif; color:#9f3e26; }
+#model-leaders ol { margin:12px 0 0; padding-left:28px; max-height:255px; overflow:auto; }
+#model-leaders li { padding:7px; border-bottom:1px solid #eee3d3; overflow-wrap:anywhere; }
+#model-leaders li b { float:right; }
+:is(#model-leaders,#run-storage,#checkpoint-details) summary { cursor:pointer; color:var(--report-muted); font-size:.86rem; margin-top:14px; }
+#run-report-summary dd { font-size:1.03rem; }
+#run-report-summary .dashboard-metrics > div:nth-child(4) dd { color:#963d26; }
+#room-eval-mount .report-panel-head { align-items:center; }
+#room-open-evaluation { margin-top:14px; }
+@media(max-width:750px) {
+  #training-seed, #checkpoint-eval-run { flex:1 1 65%; }
+  #room-gomoku-controls { gap:8px; }
+  #run-report-select { width:100%; }
+  .model-catalog-table { min-width:760px; }
+}

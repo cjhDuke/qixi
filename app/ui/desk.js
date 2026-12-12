@@ -599,7 +599,7 @@ function openSetup(trigger) {
   render();
 }
 
-async function prepareTrainingPlay(runId, trigger) {
+async function prepareTrainingPlay(runId, trigger, round) {
   if (!state || pending || !session) throw new Error("正在处理其他操作，请稍候。");
   const from = mainView;
   pending = true;
@@ -607,7 +607,7 @@ async function prepareTrainingPlay(runId, trigger) {
   render();
   try {
     const { trainingWeight, trainingWeightError, ...snapshot } = await api("/api/action", {
-      action: "importTrainingWeight", args: { runId },
+      action: "importTrainingWeight", args: { runId, round },
     });
     applyState(snapshot);
     if (!trainingWeight) throw new Error(trainingWeightError || "未能导入该训练权重。");
@@ -620,6 +620,21 @@ async function prepareTrainingPlay(runId, trigger) {
     pending = false;
     render();
   }
+}
+
+async function prepareCatalogPlay(model, trigger) {
+  if (!model || model.kind === "anchor") throw new Error("随机落子基准不能直接用于对弈。");
+  if (["training", "upload"].includes(model.kind)) {
+    return prepareTrainingPlay(model.runId, trigger, model.round);
+  }
+  if (!state || pending || !session) throw new Error("正在处理其他操作，请稍候。");
+  if (!model.opponent || !currentOpponents("gomoku").includes(model.opponent)) {
+    throw new Error("该模型尚未加入对局列表，请稍后刷新。");
+  }
+  draft = { type: "gomoku", side: state.side === "执白" ? "执白" : "执黑",
+    opponent: model.opponent, trainingOpponent: model.opponent };
+  setupTrigger = trigger;
+  render();
 }
 
 function preferredOpponent(type, current, options = currentOpponents(type)) {
@@ -661,8 +676,14 @@ async function startGame() {
 const trainingRoom = window.QixiTrainingRoom.create(document, api);
 const evaluationView = window.createQixiTrainingEvaluation(api, {
   preparePlay: prepareTrainingPlay,
-  openReport(id, trigger) {
-    trainingView.selectSavedRun(id);
+  setSeed(id, round, trigger) {
+    trainingMode = "gomoku";
+    actions.training(trigger);
+    trainingView.setSeed(id, round);
+  },
+  uploaded: run => trainingView.rememberUpload(run),
+  openReport(id, trigger, round) {
+    trainingView.selectSavedRun(id, round);
     actions.report(trigger);
     byId("report-open-training").focus({ preventScroll: true });
   },
@@ -670,7 +691,10 @@ const evaluationView = window.createQixiTrainingEvaluation(api, {
 const trainingView = window.createQixiTraining(api, snapshot => {
   trainingRoom.gomoku(snapshot);
   if (mainView === "training") trainingRoom.render("gomoku", roomSelection.gomoku);
-}, (runs, id) => evaluationView.update(runs, id));
+}, (runs, id, round) => evaluationView.update(runs, id, round), {
+  prepareModelPlay: prepareCatalogPlay,
+  evaluateModel: model => evaluationView.evaluateModel(model.runId, model.round),
+});
 const computeDialog = byId("compute-dialog");
 const computeForm = byId("compute-form");
 const computeKeys = ["play", "training", "contribution"];
@@ -1752,6 +1776,7 @@ function render(origin) {
     trainingRoom.render(trainingMode, roomSelection[trainingMode]);
   }
   const trainHost = state?.remoteCompute?.training;
+  trainingView.setRemote(Boolean(trainHost));
   updateText(byId("training-compute"), trainHost ? `下次训练：远程 · ${trainHost}` : "下次训练：本机 CPU");
   const playHost = state?.remoteCompute?.play;
   updateText(byId("compute-open"), playHost && mainView === "play" ? `远程算力 · ${playHost}` : "远程算力");

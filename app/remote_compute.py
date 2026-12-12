@@ -132,7 +132,7 @@ def _clean_learning(data, rounds, board, last):
         return None
     try:
         stage, index = data["stage"], data["round"]
-        if (stage not in ("prepare", "selfplay", "samples", "update", "save", "complete")
+        if (stage not in ("prepare", "selfplay", "samples", "update", "save", "evaluate", "complete")
                 or not integer(index, 1, rounds)):
             return None
         cleaned = {"stage": stage, "round": index}
@@ -249,7 +249,9 @@ def clean_training_snapshot(raw, rounds):
             policy, value = metric["policy"], metric["value"]
             if not all(type(x) in (int, float) and 0 <= x <= 1e9 and math.isfinite(x) for x in (policy, value)):
                 raise ValueError()
-            cleaned.append({"round": i, "policy": policy, "value": value})
+            cleaned.append(metric)
+        from training import rated_metrics
+        cleaned = rated_metrics(cleaned)
         name = checkpoint.rsplit("/", 1)[-1]
         if name and not CHECKPOINT.fullmatch(name):
             raise ValueError()
