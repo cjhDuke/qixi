@@ -1,6 +1,6 @@
 # 开发环境
 
-本文面向从源码开始工作的 Windows 成员。根目录 `requirements.txt` 固定 NumPy 1.26.4 和 PyTorch 2.5.0+cpu，并配置 PyTorch 官方 CPU wheel 索引。
+本文面向从源码开始工作的 Windows 成员。根目录 `requirements.txt` 固定 NumPy 1.26.4、PyTorch 2.5.0+cpu 和用于密码 SSH 的 Paramiko，并配置 PyTorch 官方 CPU wheel 索引。
 
 ## 环境与启动
 
@@ -38,6 +38,12 @@ Remove-Item Env:QIXI_LEGACY_UI
 
 单元测试覆盖业务逻辑和部分界面交互。手动冒烟时，从仓库根启动，依次检查 Edge/Tk 窗口、开新局、双方落子或 AI 应答、提示、保存和打开棋谱、复盘及关闭清理。可以设置上述环境变量来单独检查 Tk。VS Code 或 PyCharm 的解释器设为 `.venv\Scripts\python.exe`，工作目录设为仓库根，入口设为 `app\desk.py`，参数设为 `-B -X utf8`。断点可放在 `Desk` 的动作处理或 `WebDesk.dispatch`。
 
+胜率曲线的界面回归检查使用 Node.js，无需安装前端依赖：
+
+```powershell
+node --test tests/test_compute_ui.js tests/test_winrate_chart.js
+```
+
 ### 模型文件来源
 
 当前开发依赖和离线运行时使用 PyTorch 2.5.0。该版本受 CVE-2025-32434 影响。评测及应用导入功能只应读取团队确认来源的权重。上游在 2.6.0 修复了此问题，升级时应同步验证开发依赖、离线运行时及现有权重。 [PyTorch 官方安全公告](https://github.com/pytorch/pytorch/security/advisories/GHSA-53q9-r3pm-6pq6)
@@ -54,7 +60,7 @@ Remove-Item Env:QIXI_LEGACY_UI
 
 该脚本会将下载的文件解压到 `app/models/katago/`。如果那里已有 CPU 包，请勿运行以免覆盖同名引擎文件。离线包要求的 CPU Eigen 官方发布链接记录在 [第三方说明](../app/第三方说明.txt)，请按该记录准备独立资源。首发素材清单见 [首发发布说明](releases/v0.1.0.md)。
 
-离线包构建器 `tools/build_offline_zip.py` 要求源码树已备齐 CPU Eigen KataGo 及 DLL、预训练网络、三档五子棋权重与 manifest、CPython runtime、Tcl/Tk、CPU PyTorch 和报告等清单文件。仅克隆 Git 仓库不代表这些第三方/运行时资源都已存在。按照 `app/第三方说明.txt`、构建器的 `_required_files()` 和 `app/models/gomoku-checkpoints/manifest.json` 核对输入，再运行：
+离线包构建器 `tools/build_offline_zip.py` 要求源码树已备齐 CPU Eigen KataGo 及 DLL、预训练网络、三档五子棋权重与 manifest、CPython runtime、Tcl/Tk、CPU PyTorch、Paramiko 及其依赖和报告等清单文件。仅克隆 Git 仓库不代表这些第三方/运行时资源都已存在。按照 `app/第三方说明.txt`、构建器的 `_required_files()` 和 `app/models/gomoku-checkpoints/manifest.json` 核对输入，再运行：
 
 ```powershell
 .\runtime\python.exe -B tools/build_offline_zip.py

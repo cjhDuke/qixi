@@ -1,0 +1,274 @@
+"use strict";
+
+(function () {
+  const finite = n => typeof n === "number" && Number.isFinite(n) && n >= 0;
+  const count = n => finite(n) ? n.toLocaleString("zh-CN") : "—";
+  const num = (n, digits = 2) => finite(n) ? n.toFixed(digits) : "—";
+  const stage = (label, status, tone = "idle") => ({ label, status, tone });
+  const tabs = {
+    go: [
+      ["overview", "运行概览", "room-live-overview"],
+      ["search", "自我对弈", "contribute-pane-search"],
+      ["uploads", "数据管理", "contribute-pane-uploads"],
+      ["compute", "算力监控", "room-compute-pane"],
+      ["logs", "运行日志", "contribute-pane-logs"],
+      ["history", "历史记录", "contribute-pane-history"],
+    ],
+    gomoku: [
+      ["overview", "运行概览", "room-live-overview"],
+      ["search", "自我对弈", "training-search"],
+      ["searchDetail", "模型推理", "training-inference"],
+      ["samples", "数据管理", "room-samples-pane"],
+      ["update", "网络训练", "training-optimization"],
+      ["evaluation", "模型评估", "room-evaluation-pane"],
+      ["compute", "算力监控", "room-compute-pane"],
+      ["history", "历史记录", "room-history-pane"],
+    ],
+  };
+
+  function adaptGo(cloud, configured) {
+    cloud = cloud || {};
+    const games = cloud.boards || [];
+    const active = ["starting", "running", "stopping"].includes(cloud.phase);
+    const playing = active ? Math.max(0, (cloud.started || 0) - (cloud.completed || 0), games.filter(g => g.status === "live").length) : 0;
+    const leadGame = games.find(g => g.status === "live" && g.winrates?.length) || games.find(g => g.winrates?.length);
+    const perf = cloud.performance;
+    const model = cloud.modelName || "";
+    const samples = cloud.trainingRows > 0 ? cloud.trainingRows : null;
+    const onDevice = active || cloud.execution ? (cloud.execution === "remote" ? "SSH 远程" : "本机") : null;
+    return {
+      session: { phase: cloud.phase, active, played: cloud.completed ?? null, open: playing, compute: onDevice },
+      games, search: leadGame?.replay?.at(-1) || null, model: model || null, samples,
+      capabilities: tabs.go,
+      kpis: [["当前模型", model || "未报告"], ["已结束对局", count(cloud.completed)],
+        ["已确认样本行数", count(samples)], ["神经网络评估 / 秒", num(perf?.nnEvalsPerSecond, 1)]],
+      stages: [
+        stage("领取任务 / 加载模型", cloud.started ? "已接收任务" : cloud.phase === "starting" ? "准备中" : "等待开始", cloud.phase === "starting" ? "active" : cloud.started ? "done" : "idle"),
+        stage("自我对弈", playing ? playing + " 局进行中" : cloud.completed ? "已结束 " + cloud.completed + " 局" : "待开局", playing ? "active" : cloud.completed ? "done" : "idle"),
+        stage("数据上传", cloud.uploaded ? cloud.uploaded + " 局已确认" : "等待官方回执", cloud.uploaded ? "done" : "idle"),
+        stage("模型训练 / 更新", "官方服务器处理 · 客户端不可见", "external"),
+      ],
+      compute: [["本次执行位置", onDevice || "未启动"], ["下次计算位置", configured ? "SSH · " + configured : "本机"],
+        ["落子 / 秒", num(perf?.movesPerSecond)], ["神经网络评估 / 秒", num(perf?.nnEvalsPerSecond, 1)]],
+      trend: { title:"围棋自对弈走势", note:"最近有遥测的一局：落子前黑方估计胜率，不是棋力或训练损失。", label:"黑方估计胜率", points:leadGame?.winrates || [], percent:true },
+    };
+  }
+
+  function adaptGomoku(raw, configured) {
+    const snap = raw || {};
+    const learn = snap.learning, info = snap.learner, metrics = snap.metrics || [];
+    const running = snap.phase === "running";
+    const active = running || snap.phase === "stopping";
+    const savedRound = info?.checkpointRound || metrics.at(-1)?.round || 0;
+    const last = info?.latestBatch || metrics.at(-1);
+    const labels = ["selfplay", "samples", "update", "save", "complete"];
+    const step = labels.indexOf(learn?.stage);
+    const phaseStep = (i, label, detail, idle) => stage(label,
+      step > i ? "已完成" : step === i && running ? detail : step === i && snap.phase === "stopping" ? "停止中" : idle,
+      step > i ? "done" : step === i && running ? "active" : "idle");
+    const architecture = info?.architecture;
+    return {
+      session: { id: snap.runId, phase:snap.phase, active, played:snap.games ?? null, compute:snap.compute },
+      games: snap.board?.length ? [{ board:snap.board, last:snap.last, ply:learn?.example?.ply }] : [],
+      search: learn?.example || null,
+      model: savedRound ? "第 " + savedRound + " 轮权重" : architecture ? "新网络 · " + architecture.width + " 通道" : null,
+      samples: snap.samples ?? null, targets:learn?.targets, generated:info?.generatedPositions ?? null,
+      capabilities: tabs.gomoku,
+      kpis: [["当前模型", savedRound ? "第 " + savedRound + " 轮权重" : architecture ? "新网络 · " + architecture.width + " 通道" : "未训练"],
+        ["已计入对局", count(snap.games)], [info?.latestBatch ? "最近批次 Loss" : "最近轮次 Loss", last ? num(last.policy + last.value, 3) : "—"],
+        ["已计入训练局面", count(snap.samples)]],
+      stages:[
+        phaseStep(0, "自我对弈", "搜索与落子中", "等待开始"),
+        phaseStep(1, "数据采集", "整理策略与价值目标", "待生成"),
+        phaseStep(2, "网络训练", "按批次反向传播", "待训练"),
+        phaseStep(3, "保存权重", "写入检查点", "待保存"),
+        stage("模型评估", "本次训练不自动对战评估", "external"),
+      ],
+      compute:[["本次执行位置", snap.compute || "未启动"], ["下次计算位置", configured ? "SSH · " + configured : "本机 CPU"],
+        ["执行设备", info?.device?.toUpperCase() || "未报告"], ["自对弈局面 / 秒", num(info?.positionsPerSecond)],
+        ["已完成优化批次", count(info?.updates)], ["优化器学习率", finite(info?.learningRate) ? String(info.learningRate) : "—"]],
+      trend:{ title:"训练趋势", note:"每轮平均策略损失 + 价值损失。损失不是实测棋力。", label:"总损失",
+        points:metrics.map(m => [m.round, m.policy + m.value]) },
+    };
+  }
+
+  function adapt(mode, raw, configured) {
+    return mode === "go" ? adaptGo(raw, configured) : adaptGomoku(raw, configured);
+  }
+
+  function shouldMonitor(mode, pane, cloud) {
+    return mode === "go" && pane === "compute"
+      && ["starting", "running", "stopping"].includes(cloud?.phase);
+  }
+
+  function create(doc, api) {
+    const byId = id => doc.getElementById(id);
+    const snapshots = { go: null, gomoku: null }, config = { go: null, gomoku: null };
+    const keys = new WeakMap();
+    const utilization = [];
+    let monitorTimer, monitoring = false, monitorGeneration = 0;
+    function node(tag, text, className) {
+      const elem = doc.createElement(tag);
+      if (text !== undefined) elem.textContent = text;
+      if (className) elem.className = className;
+      return elem;
+    }
+    function patch(id, data, draw) {
+      const target = byId(id);
+      const key = JSON.stringify(data);
+      if (keys.get(target) === key) return;
+      keys.set(target, key);
+      target.replaceChildren(...draw(data));
+    }
+    const metricRows = rows => rows.map(([label, value]) => {
+      const tile = node("div");
+      tile.append(node("dt", label), node("dd", value));
+      return tile;
+    });
+    function renderTrend(trend) {
+      const title = node("h2", trend.title, "report-panel-title");
+      const note = node("p", trend.note, "dashboard-note");
+      const points = trend.points.filter(pair => finite(pair[0]) && finite(pair[1]));
+      if (!points.length) return [title, note, node("p", "任务产生实际数据后显示曲线。", "room-trend-empty")];
+      const svg = (tag, attrs = {}) => {
+        const x = doc.createElementNS("http://www.w3.org/2000/svg", tag);
+        for (const [k, v] of Object.entries(attrs)) x.setAttribute(k, v);
+        return x;
+      };
+      const peak = trend.percent ? 1 : Math.max(0.01, ...points.map(([, y]) => y));
+      const x0 = points[0][0], span = points.at(-1)[0] - x0;
+      const pos = ([x, y]) => [span ? 47 + (x - x0) / span * 530 : 312, 128 - y / peak * 102];
+      const view = svg("svg", { viewBox:"0 0 600 158", role:"img", "aria-label":trend.label, class:"room-trend" });
+      for (const fraction of [0, .5, 1]) {
+        const y = 128 - fraction * 102;
+        const label = svg("text", { x:43, y:y + 4, "text-anchor":"end" });
+        label.textContent = trend.percent ? Math.round(fraction * 100) + "%" : (peak * fraction).toFixed(2);
+        view.append(svg("path", { d:"M47 " + y + "H577", class:"room-trend-grid" }), label);
+      }
+      view.append(svg("polyline", { points:points.map(p => pos(p).join(",")).join(" "), class:"room-trend-line" }));
+      points.forEach(point => {
+        const [cx, cy] = pos(point);
+        const dot = svg("circle", { cx, cy, r:points.length >= 18 ? 2 : 3, class:"room-trend-dot" });
+        const marker = svg("title");
+        marker.textContent = "第 " + point[0] + (trend.percent ? " 手：" + (point[1] * 100).toFixed(1) + "%" : " 轮：" + point[1].toFixed(4));
+        dot.append(marker);
+        view.append(dot);
+      });
+      const axis = svg("text", { x:312, y:149, "text-anchor":"middle" });
+      axis.textContent = "第 " + x0 + (span ? "–" + points.at(-1)[0] : "") + (trend.percent ? " 手" : " 轮");
+      view.append(axis);
+      return [title, note, view];
+    }
+
+    function renderHost(sample, failed = false) {
+      const percent = value => finite(value) ? value.toFixed(1) + "%" : "—";
+      const gpuLabel = sample?.gpuScope === "busiest-engine" ? "GPU · 最忙引擎"
+        : sample?.gpuScope === "busiest-device" ? "GPU · 最忙设备" : "GPU";
+      patch("room-host-metrics", [
+        ["CPU · 整机", percent(sample?.cpuPercent)], [gpuLabel, percent(sample?.gpuPercent)],
+      ], metricRows);
+      const trail = utilization.map(entry => [entry.sampledAt, entry.cpuPercent, entry.gpuPercent, entry.gpuSampledAt]);
+      patch("room-host-trend", { trail, failed, hasGpu: finite(sample?.gpuPercent), source: sample?.gpuSource }, data => {
+        const meta = data.failed ? "采样接口暂不可用。"
+          : data.hasGpu ? "GPU 按 " + (data.source === "nvidia-smi" ? "NVIDIA 设备计数" : "Windows 最忙引擎") + " 显示。"
+            : "未读取到有效 GPU 计数，空白不代表 0%。";
+        const note = node("p", meta, "dashboard-note");
+        if (!data.trail.length) return [note];
+        const svg = (tag, attrs = {}) => {
+          const n = doc.createElementNS("http://www.w3.org/2000/svg", tag);
+          for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+          return n;
+        };
+        const graph = svg("svg", { viewBox: "0 0 600 158", role: "img", "aria-label": "近 40 次本机 CPU 与 GPU 采样", class: "room-trend" });
+        for (const mark of [0, 50, 100]) {
+          const y = 127 - mark;
+          const label = svg("text", { x: 42, y: y + 4, "text-anchor": "end" });
+          label.textContent = mark + "%";
+          graph.append(svg("path", { d: "M48 " + y + "H576", class: "room-trend-grid" }), label);
+        }
+        const oldest = data.trail[0][0];
+        const span = Math.max(data.trail.at(-1)[0], data.trail.at(-1)[3] || 0) - oldest;
+        for (const [index, style] of [[1, "cpu"], [2, "gpu"]]) {
+          let previous;
+          data.trail.forEach(row => {
+            const stamp = index === 1 ? row[0] : row[3];
+            if (!finite(row[index]) || !finite(stamp)) { previous = null; return; }
+            if (stamp < oldest || stamp === previous?.ts) return;
+            const x = span ? 48 + (stamp - oldest) * 528 / span : 312;
+            const y = 127 - row[index];
+            if (previous && stamp - previous.ts <= (index === 1 ? 4 : 9)) {
+              graph.append(svg("path", { d: "M" + previous.x + " " + previous.y + "L" + x + " " + y, class: "monitor-" + style + " monitor-line" }));
+            }
+            const dot = svg("circle", { cx: x, cy: y, r: 2.5, class: "monitor-" + style });
+            const hover = svg("title");
+            hover.textContent = style.toUpperCase() + " " + percent(row[index]);
+            dot.append(hover);
+            graph.append(dot);
+            previous = { x, y, ts: stamp };
+          });
+        }
+        const legend = node("div", undefined, "room-monitor-legend");
+        legend.append(node("span", "CPU", "monitor-legend-cpu"), node("span", "GPU", "monitor-legend-gpu"));
+        return [legend, graph, note];
+      });
+    }
+
+    function monitor(active) {
+      if (monitoring === active) return;
+      monitoring = active;
+      const revision = ++monitorGeneration;
+      clearTimeout(monitorTimer);
+      if (!active) return;
+      async function sample() {
+        try {
+          const reading = await api("/api/host-metrics");
+          if (revision !== monitorGeneration) return;
+          if (finite(reading.sampledAt) && reading.sampledAt !== utilization.at(-1)?.sampledAt) {
+            if (utilization.length === 40) utilization.shift();
+            utilization.push(reading);
+          }
+          renderHost(reading);
+        } catch {
+          if (revision === monitorGeneration) renderHost(null, true);
+        } finally {
+          if (revision === monitorGeneration) monitorTimer = setTimeout(sample, 1350);
+        }
+      }
+      sample();
+    }
+
+    function render(mode, pane) {
+      const vm = adapt(mode, snapshots[mode], config[mode]);
+      if (pane === "overview") {
+        patch("room-kpis", vm.kpis, metricRows);
+        patch("room-stage-list", vm.stages, stages => stages.map(({ label, status, tone }) => {
+          const row = node("li");
+          row.dataset.tone = tone;
+          const dot = node("span", "", "room-stage-dot");
+          dot.setAttribute("aria-hidden", "true");
+          row.append(dot, node("strong", label), node("span", status, "room-stage-state"));
+          return row;
+        }));
+        patch("room-trend-panel", vm.trend, renderTrend);
+      } else if (pane === "compute") {
+        patch("room-compute-metrics", vm.compute, metricRows);
+      } else if (pane === "samples" && mode === "gomoku") {
+        const [loss, draw, win] = vm.targets || [];
+        patch("room-sample-metrics", [["已计入训练局面", count(vm.samples)], ["本次已生成局面", count(vm.generated)],
+          ["本轮价值目标：胜 / 和 / 负", vm.targets ? [win, draw, loss].map(count).join(" / ") : "—"]], metricRows);
+      }
+    }
+
+    return {
+      gomoku(snapshot) { snapshots.gomoku = snapshot; },
+      go(snapshot) { snapshots.go = snapshot; },
+      configured(mode, alias) { config[mode] = alias; },
+      render,
+      monitor,
+    };
+  }
+
+  const api = { adapt, tabs, create, shouldMonitor };
+  if (typeof module === "object" && module.exports) module.exports = api;
+  if (typeof window !== "undefined") window.QixiTrainingRoom = api;
+})();

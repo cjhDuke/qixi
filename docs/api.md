@@ -13,7 +13,7 @@ POST 请求必须是 `application/json`，正文上限 64 KiB，顶层必须为�
 | 方法与路径 | 用途及成功响应 |
 | --- | --- |
 | `GET /` | 返回注入会话 meta 的 `app/ui/index.html`。 |
-| `GET /ui/{name}` | 返回静态 UI 白名单文件：`index.html`、`layout.css`、`glass.css`、`desk.js`、`board.js`、`glisse-controls.js`、`component-template.html`。路径不接受子目录。 |
+| `GET /ui/{name}` | 返回静态 UI 白名单文件：`index.html`、`layout.css`、`glass.css`、`desk.js`、`training.js`、`board.js`、`glisse-controls.js`、`component-template.html`。路径不接受子目录。 |
 | `GET /api/state` | 返回当前状态快照 JSON。尚未初始化时返回 503 `starting`。 |
 | `POST /api/action` | 正文形如 `{"action":"…","args":{…}}`。成功返回操作后的状态快照，棋谱库列表和外部文件选择可附带仅供该次调用使用的数据。 |
 | `POST /api/close` | 正文必须是 `{}`。排队关闭窗口/桌面并返回当前快照。 |
@@ -29,16 +29,25 @@ POST 请求必须是 `application/json`，正文上限 64 KiB，顶层必须为�
 | 动作 | 参数 | 说明 |
 | --- | --- | --- |
 | `newGame` | `game`、`side`、`opponent` | `game` 为 `go19`、`go9`、`gomoku`、`gomoku15`。`side` 为 `执黑`/`执白`。`opponent` 必须属于该棋种当前可用对手。 |
-| `place` | `point` | 从 0 开始的线性棋盘索引，必须在当前棋盘范围内。 |
+| `place` | `point` | 从 0 开始的线性棋盘索引，必须在当前棋盘范围内；Web 复盘时在当前局面试下，不修改原棋谱。 |
+| `undoReviewTrial`、`resetReviewTrial` | 无 | 撤回一手试下或返回试下起点；切换原局手数也会退出试下。 |
 | `lesson`、`branch` | `index` | 分别选择提示/复盘条目或棋谱分支，必须是有效的非负整数索引。选择分支后，如果轮到 AI，则调度分支应手。 |
 | `listRecords` | 无 | 刷新本地目录，在动作响应中附加 `recordLibrary`，包含完整的 `records` 与 `warning`。每项多带 `opponent`、`savedAt`（文件修改时间，Unix 毫秒）和管理操作使用的 `revision`。 |
 | `renameRecord` | `id`、`revision`、`title` | 校验列表条目版本后，原子更新棋谱的可选标题。标题去除首尾空白后最多 80 个字符，空串恢复默认标题。响应附加刷新后的 `recordLibrary` 和 `recordManageError`。 |
 | `deleteRecord` | `id`、`revision` | 校验列表条目版本后，把对应的一份 JSON 移到 Windows 回收站。响应同 `renameRecord`。 |
 | `deleteBranch` | `index`、`revision` | 按当前棋谱的 `branchRevision` 校验分支列表版本，只移除该分支并保存。删除活动分支会取消待处理的 AI 应手，回到原局的分支起点。响应附加 `branchDeleteError`。 |
-| `openRecord` | 无 | 从棋谱库显式打开外部 JSON 选择器。响应附加 `recordOpened`（布尔值）与 `recordOpenError`（空字符串表示取消或成功）。 |
+| `openRecord` | 可选布尔值 `review` | 从棋谱库打开外部棋谱选择器，同时接受棋习 JSON 与 SGF。`review` 为 `true` 时 JSON 直接进入复盘；SGF 导入后保存为棋习 JSON 并打开复盘。围棋 SGF 的贴点须在 0 至 100 之间（含端点），非法值在切换棋局和保存前即被拒绝。响应附加 `recordOpened`（布尔值）与 `recordOpenError`（空字符串表示取消或成功）。 |
+| `exportSgf` | 无 | 选择保存路径，把当前棋谱主线导出为 SGF（围棋 GM[1]、五子棋 GM[4]），保留贴点、结果与姓名元数据。响应附加 `sgfExported` 与 `sgfExportError`。 |
 | `importModels` | 无 | 打开模型导入选择器。可能等待用户处理对话框。 |
+| `setModelDebug` | `settings`，可选 `weights`、`analysis` | 同时设置搜索参数、对弈与分析共用的权重及 AI 开关。无效输入整体拒绝；切换当前棋种的权重或关停会取消旧任务，不重开棋局。 |
+| `toggleModelAnalysis` | 无 | 启动或关闭当前棋种的 AI 对弈与分析。关闭时立即取消当前模型任务；开启后如果正轮到 AI，则使用选定权重从当前局面继续。 |
+| `importModelWeight` | `game` | `game` 为 `go` 或 `gomoku`。打开本机文件选择框，异步校验并复制兼容权重；当前有后台任务时拒绝。导入结果通过 `modelDebug.importMessage` 和后续状态发布。 |
+| `installCloudEngine` | 无 | 异步下载并校验官方 Windows OpenCL 训练引擎。 |
+| `selectCloudEngine` | 无 | 打开本机文件选择器，选择已安装的官方 KataGo 可执行文件。 |
+| `startCloudTraining` | `username`、`password`、`games`；可选 `backend`、`device` | 启动官方 `contribute` 进程。`games` 为 1–64；`backend` 为 `opencl`、`cuda`、`rocm` 或 `tensorrt`；`device` 为 0–255 或 `null`，留空时自动选择。账号不写入配置文件或进程命令行，也不进入状态快照。 |
+| `stopCloudTraining`、`forceStopCloudTraining` | 无 | 前者要求引擎结束当前对局并上传，后者立即停止未完成对局；关闭桌面也会立即停止进程。 |
 | `refreshRecentRecords` | 无 | 扫描应用棋谱目录，刷新最近棋谱和继续上局候选。 |
-| `openRecentRecord` | `id` | 以 JSON 内部编号查找应用目录中已索引的棋谱。待数子的围棋回到数子界面，可续下的棋局回到末手，其余棋局打开复盘。 |
+| `openRecentRecord` | `id`；可选布尔值 `review` | 以 JSON 内部编号查找应用目录中已索引的棋谱。`review` 为 `true` 时直接进入复盘；否则待数子的围棋回到数子界面，可续下的棋局回到末手，其余棋局打开复盘。 |
 | `pass`、`score`、`resume`、`previous`、`next`、`play`、`review`、`analyze`、`hint`、`restart`、`compare` | 无 | 具体可用性取决于棋种、当前局面、模式和异步任务状态。无效状态按动作错误返回。 |
 | `practiceStep`、`practiceReset`、`practiceExit`、`practiceSave` | 无 | 分别推进当前变化、从题目起点再试、退出到选中的关键手、保存学生试走。 |
 | `practiceLine` | `line` | 切到学生走法 `trial`、实战对照 `actual` 或参考变化 `reference`。 |
@@ -57,8 +66,42 @@ POST 请求必须是 `application/json`，正文上限 64 KiB，顶层必须为�
 | `puzzleHint` | 无 | 仅在残局练习中可用；将提示语写入 `notes`，置 `puzzleHintShown=true` 并在 `marks` 中标出当前正解落子点。 |
 | `puzzleSolution` | 无 | 仅在残局练习中可用；切入正解演示模式（`puzzleSolutionMode=true`，`line="reference"`），展示第 1 手参考变化与说明，后续手数可用 `practiceStep` 推进。 |
 | `puzzleNext` | 无 | 仅在残局练习且 `puzzleNextId` 非空时可用；跳转到下一道待做或同棋种残局题目。 |
+| `analyzeVariations` | 无 | 在复盘当前可分析局面异步分析候选着法和变化；模型关闭或已有后台任务时拒绝。 |
+| `setContinuousAnalysis` | `enabled` | 布尔值；在复盘的当前可分析局面开启或停止持续分析，周期性采样当前局面的候选、变化和胜率。切换或试下后转而分析新局面，停止时保留已采样结果。 |
+| `setVariationCount` | `count` | 设置复盘显示的候选数量，整数 1–6，默认 6；仅筛选已有结果，不重新计算。隐藏已固定选点时清除固定选择。 |
+| `selectVariation` | `index`、可选 `point` | 选择当前局面的候选变化，`index=null` 返回当前局面；`point` 用于候选实时排序变化时按坐标确认选点，预览不修改棋谱。 |
 
-状态对象由 `WebDesk.snapshot()` 构造。字段为 `game`（上述棋种标识）、`size`、`board`（扁平棋盘）、`mode`、`turn`、`ended`、`moves`、`total`、`last`、`lastLabel`、`status`、`notes`、`marks`、`dead`、`opponent`、`side`、`opponents`、`canPrevious`、`canNext`、`hintLabel`、`hintDisabled`、`canAnalyze`、`canPass`、`canScore`、`canResume`、`busy`、`lessons`、`selectedLesson`、`branches`、`activeBranch`、`practice`、`pv`、`movePoints`、`curve`、`candidates`、`mistakeSummary`、`collectedLessonPlies`、`mistakeNotice`、`puzzleSummary`。`opponents` 按四种棋种标识映射对手列表。`lessons` 和 `branches` 的条目均含 `index` 和 `ply`。`lessons.ply` 是棋面手数，跳过围棋恢复对弈标记。布尔能力字段用于界面显示，后端仍按实际状态校验动作。`pv` 在复盘且 `stage >= 3` 时返回 AI 参考变化点位数组（过滤 `PASS`），否则返回 `[]`。`movePoints` 返回全盘历史落子点位数组（`PASS` 对应 `None`，用于按需绘制手数标记）。`curve` 返回胜率走势数组 `[{"ply": int, "winrate": float}]`。`candidates` 返回当前选中关键手或 AI 候选点的数组 `[{"point": int, "weight": float}]`。`mistakeSummary` 返回错题本统计 `{"total": int, "unmastered": int, "reviewing": int, "mastered": int, "autoCollect": bool, "puzzleCount": int, "masteryRate": int}`。`puzzleSummary` 返回残局题库统计 `{"total": int, "solved": int, "attempted": int, "unsolved": int, "customCount": int, "solveRate": int, "byGame": {"gomoku_9": {"total": int, "solved": int}, "gomoku_15": ..., "go_9": ..., "go_19": ...}}`。
+状态对象由 `WebDesk.snapshot()` 构造。字段为 `game`、`size`、`board`、`mode`、`turn`、`ended`、`moves`、`total`、`last`、`lastLabel`、`status`、`notes`、`marks`、`dead`、`opponent`、`side`、`opponents`、`canPrevious`、`canNext`、`hintLabel`、`hintDisabled`、`canAnalyze`、`canExportSgf`、`canPass`、`canScore`、`canResume`、`busy`、`lessons`、`selectedLesson`、`branches`、`activeBranch`、`practice`、`pv`、`variationReview`、`continuousAnalysis`、`reviewTrial`、`movePoints`、`curve`、`candidates`、`mistakeSummary`、`collectedLessonPlies`、`mistakeNotice`、`puzzleSummary`。`opponents` 按四种棋种标识映射对手列表；`lessons` 和 `branches` 的条目均含 `index` 和 `ply`，`lessons.ply` 是跳过围棋恢复对弈标记的棋面手数。布尔能力字段用于界面显示，后端仍按实际状态校验动作。教练提示首次点击返回提示并把按钮改为「查看变化」，再次点击显示参考变化；`pv` 返回参考点位数组（过滤 `PASS`），对局和重下分支最多包含当前玩家的一手，普通复盘可包含后续变化。`movePoints` 返回历史落子点位数组（`PASS` 对应 `None`）。
+
+`curve` 返回胜率走势数组 `[{"ply": int, "winrate": float}]`，`winrate` 始终是黑方胜率。界面在人机对局和复盘中显示玩家一方的胜率，本地双人对局同时显示黑白双方胜率；本手分析尚未完成时，对局图例沿用最近一手的有效结果，本手数据返回后自动替换。分析当前局面或持续分析只为已采样的局面发布胜率点，界面按手数排序绘制散点及连线，不伪造未分析的数据；分析期间可通过图表切换局面。试下时 `curve` 使用起点之前的原局采样及独立的试下采样，返回原局后恢复原局数据。点击「分析关键手」仍会分析完整棋谱。对局中的「显示胜率 / 隐藏胜率」偏好保存在 `qixi.showLiveWinrate`。
+
+`candidates` 返回当前选中关键手或 AI 候选点的数组 `[{"point": int, "weight": float}]`。`mistakeSummary` 返回错题本统计 `{"total": int, "unmastered": int, "reviewing": int, "mastered": int, "autoCollect": bool, "puzzleCount": int, "masteryRate": int}`。`puzzleSummary` 返回残局题库统计 `{"total": int, "solved": int, "attempted": int, "unsolved": int, "customCount": int, "solveRate": int, "byGame": {"gomoku_9": {"total": int, "solved": int}, "gomoku_15": ..., "go_9": ..., "go_19": ...}}`。
+
+`variationReview` 含 `canAnalyze`、`busy`、`color`、`count`、`options`、`selected` 和 `preview`。`count` 为本次运行中期望显示的数量，`options` 不超过该数量或已分析的可用项数。候选项含坐标 `point`、显示坐标 `label`、当前行棋方估计胜率 `winrate`、按黑方视角换算的 `blackWinrate`（0–1，缺失为 `null`）及 `preview`；棋盘数字、候选列表和状态文字统一使用 `blackWinrate`，`winrate` 仅保留给分析层兼容；该胜率不是 `candidates.weight` 推荐权重。每项 `preview` 包含按棋规回放后的 `board`、用于显示变化手数的 `movePoints` 和含停着的坐标文字 `sequence`。顶层 `preview` 是选中项的预览，否则为 `null`。变化手数从 1 开始，停着或被提掉的变化棋子对应空项。Web 棋盘悬停仅使用候选项的预览数据，不发送动作，不影响固定选择和棋谱；悬停期间其他候选胜率点由界面暂时隐藏，移开后恢复。切换手数、棋谱、权重或关闭模型后不显示不匹配的结果；后台旧结果按任务编号丢弃。对局和重下分支的 `pv` 最多包含当前玩家的一手推荐，普通复盘使用 `variationReview` 展示完整参考变化，不再另设教练提示模块。
+
+`continuousAnalysis` 含布尔字段 `enabled` 和本棋谱保留的候选缓存数 `cached`。开启后只对当前局面周期性采样，返回已缓存局面时先恢复候选、再继续采样；切换手数或试下时取消旧任务并采样新的当前局面。选点和变化可在采样过程中查看。离开复盘、换棋谱、关闭或切换模型时自动关闭持续分析；停止和切换后旧任务结果不会回写。围棋使用 KataGo 搜索期间的实际采样，本机五子棋使用搜索树的实际采样，远程五子棋按远端返回的搜索批次采样。
+
+`reviewTrial` 含 `active`、`count`、起点原局手数 `basePly` 及仅记录试下棋子的 `movePoints`。Web 点击棋盘会按当前棋规临时交替落子，编号从 1 起；被提掉的试下棋子对应空项。上一手优先撤回一手试下，重置或切换原局手数后返回原局面。围棋因双方停着结束时，可从该终局恢复试下或分析。试下不写入棋谱或保存分支。
+
+`modelDebug` 含当前 `settings`、`defaults`、`weights`、`weightDefaults`、`weightOptions`、`weightLabels`、`analysisEnabled`、`analysisDefaults`、`analysisBusyGame`、`importMessage` 和 `last`。`weightLabels` 将每个可选标识映射为显示文字，内置围棋模型会显示文件名。`setModelDebug` 的 `settings` 必须完整包含以下两个对象，不接受额外字段：
+
+```json
+{
+  "go": {"visits": 48, "maxTime": 0, "policyTemperature": 0},
+  "gomoku": {"visits": 64, "maxTime": 0, "exploration": 1.5}
+}
+```
+
+`visits` 围棋为 2–100000、五子棋为 1–100000 的整数；KataGo 需要至少两次访问才能返回候选着法。`maxTime` 是 0–600 秒，0 表示不设时间上限。围棋 `policyTemperature` 为 0（使用引擎默认值）或 0.01–5；五子棋 `exploration` 为 0.1–5。访问数和时间是独立上限，先达到任一上限即结束搜索。五子棋至少完成一次子节点访问，单次网络推理或引擎初始化也可能超过所设时间。参数仅存于本次进程，应用于之后的对弈与普通重下 AI 应手，不改变提示、复盘或棋谱格式。`last` 初始为 `null`，成功返回后包括 `game`、`opponent`、`move`、实际 `visits`（不可得时为 `null`）、总 `elapsed` 秒以及本次任务所用 `settings`。切换局面后被丢弃的结果不会发布。
+
+可选 `weights` 必须完整包含 `go`、`gomoku`，值属于对应 `weightOptions`；默认值均为 `跟随开局选择`。选择具体权重后，Web 新对局弹窗和 Tk 新开局默认选用该对手，用户仍可在开局设置中另选对手。权重选择只影响新对局，不改变当前或已保存棋谱；普通重下和续下继续核对棋谱原有的模型版本。新对局默认选择仅保留至进程退出，导入的文件则保留在本地。
+
+可选 `analysis` 必须完整包含 `go`、`gomoku` 两个布尔字段，默认均为 `true`。设为 `false` 后，该棋种暂停 AI 应手、提示、复盘、练习应手及胜率/候选点模型分析；五子棋仍保留棋规可以直接判定的连五及唯一挡五提示和应手，围棋不生成新的模型提示。更改当前棋种开关会取消正在执行的模型任务并清除已生成的模型分析结果，不改变棋谱；正在进行的练习保留已有内容。`analysisBusyGame` 在 AI 应手、提示、复盘、练习分析或快捷启动进行中为对应棋种，否则为 `null`。开关仅保留至进程退出。
+
+顶栏快捷按钮使用 `analysisShortcut` 对象：`game` 为当前 `go` 或 `gomoku`，`state` 为 `off`、`unloaded`、`loading`、`ready`、`busy` 或 `error`，`label` 是顶栏短提示，`message` 是详细状态说明，`canToggle` 表示当前能否操作。`weight` 是当前实际选用的模型。`ready` 和使用已就绪模型计算时的 `busy` 均亮绿灯；`loading` 提示首次加载可能需要几分钟。围棋须收到有效的 KataGo 搜索结果、五子棋须完成实际网络推理后才可就绪。失败时显示原因并允许重试。AI 计算或加载时可关闭并中断当前任务；其他后台任务不会被启动操作抢占。开关已允许但模型尚未加载时显示 `unloaded`，可通过快捷按钮预加载，也可由提示或复盘按需加载。
+
+围棋自选权重支持 `.bin.gz` 和 `.bin`，通过本机 KataGo 实际载入并搜索以校验；五子棋支持棋习训练格式的 `.pt`，通过网络与棋规载入校验。原文件保留，成功后副本分别位于 `app/models/katago/custom/` 和 `app/models/gomoku-custom/`；相同内容不会重复复制，也不覆盖现有文件。自选权重以 `KataGo · 文件名` 或 `自选 · 文件名` 作为对手标识，棋谱的既有 `model` 字段记录版本与 SHA-256；原先的内置围棋权重版本格式不变。文件删除或内容变化后，原棋谱仍可复盘，但不会用不同权重自动续下。
+`cloudTraining` 为云端训练状态，含 `phase`、`message`、`engine`、`logs` 和本次进程检测到的上传数 `uploaded`。安装、连接和对弈均异步进行；日志由后台线程读取，状态变化经 Tk 主线程发布。`running` 表示客户端已连接服务器，并不证明已经完成上传。上传数量只统计官方客户端报告成功的日志行，最终记录以官方贡献页面为准。用户名和密码不进入快照；密码通过一次性本机命名管道交给训练引擎。
 
 `recentRecords` 含最近保存的至多六份棋谱，按文件修改时间降序排列。每项含 `id`、`game`（`go` 或 `gomoku`）、`size`、`moves`（原局手数，计入停着，跳过恢复对弈标记）、`status`（`playing`、`scoring` 或 `finished`）和 `availability`（`ready`、`legacy` 或 `missing`）。`continueRecordId` 为最近一份可恢复棋谱的编号，候选可在六条以外，无候选时为 `null`。`recentRecordsWarning` 提示目录中无法读取的棋谱，`recentRecordError` 说明单次打开失败，均以空字符串表示无提示。棋谱删除、读入校验失败或切换前无法保存当前对局时，动作返回带反馈的当前快照。
 
@@ -73,3 +116,33 @@ POST 请求必须是 `application/json`，正文上限 64 KiB，顶层必须为�
 错误响应体为 `{"error":"代码"}`。实现中可见的状态码与错误为：421 `invalid_host`。403 `unauthorized`。400 `invalid_json`、`invalid_body`、`invalid_action`、`action_failed`。413 `too_large`。415 `json_required`。404 `not_found`。503 `starting`。500 `invalid_ui`。无法序列化快照时 `_safe_json` 返回 200 和 `state_unavailable` 错误体。动作参数/状态校验失败映射为 `invalid_action`。分发期间其他异常映射为 `action_failed`，均为 400。不要向调用者暴露 Python 异常。
 
 HTTP 处理线程把动作排进队列。Tk 每 40 ms 在主线程处理队列。动作处理后发布快照，再以该快照回应。引擎任务可异步运行：提交后状态可能显示 `busy`，后续 `GET /api/state` 反映完成结果。当前 UI 在忙碌状态延迟 190 ms 轮询，否则延迟 650 ms（`desk.js` 的 `setTimeout`）。这是客户端调度值，不是服务端保证。维护动作分发或快照时，保持 Tk 主线程边界、动作前置条件校验、状态字段与 UI 消费处同步更新。
+
+`cloudTraining.boards` 是当前贡献会话内有限数量的局面快照，按最后收到棋步的新旧排序。每条仅含 `id`、`width`、`height`、棋盘颜色数组 `board`、`moveNumber`、`last`（停着为 `null`）、`lastColor`、`blackWinrate`（落子前黑方估计胜率，可能为 `null`）及 `status`（`live`、`uploaded`、`finished` 或 `ended`）。不传输引擎原始 JSON、账号或任务里的文本字段。
+
+贡献进度另含客户端已确认的 `trainingUploads`、`ratingUploads` 和 `trainingRows`（仅累计日志明确给出行数的训练上传）。每局可含 `taskKind` 和已知的 `trainingRows`；`replay` 保留最近 16 个连续的已观察棋步，包含提子还原信息，以及落子前的胜率、目差、根访问数和最多 5 个有效候选。候选为 `[点位或 null（停着）, 策略先验, 访问次数]`，缺少日志时不补造。官方模型更新不进入状态快照。modelName 仅来自官方开局日志。history 是最近 20 条终态会话的本机汇总，不保存账号、棋谱、主机或原始日志。
+
+### 训练与算力
+
+`GET /api/training` 返回自对弈训练状态（轮次、局数、样本、棋盘、逐轮损失、检查点与计算位置）。`POST /api/training` 接受 `{"action":"start","rounds":1}`（轮数 1–20）或 `{"action":"stop"}`。两者沿用环回服务的会话认证。任务切换页面时继续运行，退出棋习时停止。
+
+可选 `learning` 表示当前轮次的学习细节：`stage`（`prepare`、`selfplay`、`samples`、`update`、`save` 或 `complete`）、`round`、局数、样本数、批次数、价值目标分布（负/和/胜）及近期第 1 局棋步的 `example`。搜索先验含探索噪声，候选访问次数由实际 MCTS 提供；终局前价值目标可为空。旧版 SSH 工作程序未返回 `learning` 时仍显示基础进度。可选 `learner` 提供真实网络结构、学习率、设备、检查点轮次、优化批次损失和实测自对弈吞吐，不包含估算 GPU 利用率。
+
+同一训练任务由实时快照的 `runId` 与报告的 `id` 关联。`GET /api/training-reports` 沿用环回会话鉴权，返回 `{"runs":[...]}`，仅列出最近 30 份通过校验的终态记录。条目含起止时间、状态、计划与完成轮次、局数、样本、损失、耗时、计算位置、相对权重路径及本机结果清单路径；不接受路径参数、也不直接提供文件下载。
+
+`setRemoteCompute` 接受 `play`、`training`、`contribution` 三个 SSH Host 别名字符串，空串表示本机。当前会话的配置在 `remoteCompute` 快照字段中发布；`POST /api/compute-check` 仅在用户点击测试时对 `{"alias":"qixi-gpu"}` 发起 SSH 能力检查。配置本身不包含凭据、不主动连接，也不迁移已经启动的训练任务。对局 AI 正忙时禁止切换其算力，避免已有计算结果混入新配置。
+
+`POST /api/compute-connect` 接受 `command`、`password`、`fingerprint` 三个字符串、可选的 32 位十六进制 `progressId`，以及可选的 `checks`。`checks` 须完整包含 `analysis`、`gomoku`、`training`、`contribution` 四个布尔值，至少一项为真；省略时沿用全部检查。首次遇到未知主机时，在发送密码前返回 409 和 `fingerprint`；用户核对后再次提交该指纹。已知主机密钥变更时返回 409 和新指纹及原指纹 `previousFingerprint`。用户确认后同时提交这两个字符串，原记录与新主机密钥均核对一致且登录成功后才更新记录。验证成功后自动准备轻量的远端工作目录，返回 `sessionId`、`host` 和 `capabilities`。`sessionId` 是仅在本机短暂有效的随机引用，指向只保存在内存中的认证信息。`POST /api/compute-connect-progress` 按 `progressId` 查询阶段；`POST /api/compute-connect-cancel` 取消同一连接并关闭已建立的 SSH 会话。默认围棋和五子棋权重在实际使用时按需同步，官方贡献不需要这些对局权重。
+
+`capabilities.checked` 返回实际检查的任务；未选择的项目不启动对应引擎、不检查模型或导入 PyTorch。`requirements` 另区分 Python、分析引擎、默认模型、贡献引擎、PyTorch 和 Linux memfd；缺少 Python 时 SSH 连接仍可返回。选中五子棋或训练时比较有限数量的现有解释器，优先选择能通过小规模运算的 GPU 环境，训练额外检查反向传播。分析引擎和模型齐备时执行简短推理。官方贡献检查版本、memfd 和官网 TCP 443，账号登录与实际上传保持未验证。`diskFreeBytes` 为工作目录所在磁盘的可用空间。
+
+`cudaVersion`、`cudnnVersion`、`hipVersion` 公布 PyTorch 检测结果；`gpuVendor` 为独立探测到的显卡厂商。`requirements.analysisBackend` 优先返回与系统库匹配的 `cuda128`、`cuda125` 或 `cuda121`，也可根据 NVIDIA 驱动与设备计算能力返回 `cuda121managed`、`cuda128managed`，或在检测到可用 OpenCL GPU 时返回 `opencl`；无法确认时为空串。`requirements.analysisManagedBackend` 是可用的独立 CUDA 运行库方案（未知时为空），供系统库方案失败时继续尝试；`requirements.analysisOpenclGpu` 表示是否检测到可用、支持 OpenCL 1.2 的 GPU，`analysisActiveBackend` 是已准备的分析引擎实际版本（未知时为空）。PyTorch 私有运行库不作为引擎系统库可用的证据，安装后仍需真实推理检查。
+
+`POST /api/compute-install` 接受 `sessionId`、`component`、`variant`，只在用户点击时启动对应后台任务并返回随机 `jobId`。项目白名单为 `python`、`analysis`、`model`、`contribution`、`gomoku`，后端也采用固定白名单。`analysis` 的 `variant` 为 `opencl`、`cuda121`、`cuda125`、`cuda128`、`cuda121managed` 或 `cuda128managed`；自动模式下载 managed 变体前先由界面确认。managed 变体会在该引擎目录内准备已固定版本和哈希的 NVIDIA 运行库。自动模式仅在 GPU 检测支持时选择 OpenCL，CUDA 安装或推理失败后可尝试 OpenCL。`POST /api/compute-install-status` 接受 `jobId`，返回进度和状态；成功后附带重新检查结果和新的 `sessionId`。失败时返回错误及可供重试的新会话引用。`POST /api/compute-refresh` 接受 `sessionId` 和可选的 `checks`，返回重新检查结果。安装任务沿用该会话最近一次的检查范围。安装包来源、校验和及远程路径不由 UI 提供，密码不进入任务状态。
+
+`setRemotePasswordCompute` 接受 `sessionId` 和 `roles`；`roles` 必须完整包含 `play`、`training`、`contribution` 三个布尔值，至少一项为 `true`。被选任务使用已准备好的主机，其他任务保留原设置；新直连会话必须与最近检查范围一致，且所选检查均通过才能应用。`remoteCompute` 仍只公布各任务的主机显示名称，`remoteComputeType` 分别为 `local`、`alias` 或 `password`；均不包含密码。远程主机指纹仅追加保存在当前工作树的 `app/models/remote-ssh/known-hosts.jsonl`，主机指纹变化时拒绝连接。
+
+### 本机训练评估与算力
+
+- GET /api/host-metrics 在本机会话鉴权后返回 CPU、GPU 百分比及各自采样时间。GPU 来源明确为 Windows 最忙 GPU 引擎或 NVIDIA 最忙设备，缺失为 null。
+- GET /api/training-evaluation?runId=… 查询训练任务的当前或持久结果；POST /api/training-evaluation 只接受 action（start 或 stop）与 runId。评估和五子棋训练不可并行启动；仅接受有效本机训练任务的已完成轮次权重。
+- Web 动作 importTrainingWeight 只接受 runId，返回训练模型标识 trainingWeight 或可读的 trainingWeightError，不接受浏览器传入路径，不改变当前棋局。newGame 的可选布尔字段 followChosen 仅用于显式选择本机自选五子棋模型，确认新局时才清除五子棋的调试覆盖。

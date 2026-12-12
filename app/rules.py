@@ -15,6 +15,10 @@ DIRECTIONS = ((1, 0), (0, 1), (1, 1), (1, -1))
 GTP_COLUMNS = "ABCDEFGHJKLMNOPQRST"
 
 
+def valid_komi(value):
+    return type(value) in (int, float) and 0 <= value <= 100
+
+
 @cache
 def neighbors(size):
     return tuple(tuple(y * size + x for x, y in (
@@ -355,7 +359,7 @@ def replay(game, moves, size=None, forbidden=False):
     return states
 
 
-def area_score(board, dead=()):
+def area_score(board, dead=(), komi=KOMI):
     pieces = list(board)
     for point in dead:
         pieces[point] = 0
@@ -370,4 +374,4 @@ def area_score(board, dead=()):
                 black += len(region)
             elif owners == {-1}:
                 white += len(region)
-    return black, white + KOMI
+    return black, white + komi

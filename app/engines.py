@@ -1,12 +1,17 @@
 """本地引擎适配；调用侧在单一后台线程内串行查询。"""
+import hashlib
 import json
+import re
+import shutil
 import subprocess
+import tempfile
 import threading
 from pathlib import Path
 
 from az import load_net
-from rules import GTP_COLUMNS, PASS, RESUME, RULES, KOMI, label
-from setup_katago import ASSETS, NETWORK, ROOT
+from remote_compute import RemoteGomoku
+from rules import GTP_COLUMNS, N, PASS, RESUME, RULES, KOMI, label
+from setup_katago import ASSETS, NETWORK, ROOT, VERSION
 
 LEVELS = ("初级", "中级", "高级")
 CHECKPOINTS = {
@@ -19,6 +24,8 @@ LEGACY_OPPONENTS = {
     "中级实验 · 第30轮": "中级 · 第125轮",
     "高级实验 · 第100轮": "高级 · 第200轮",
 }
+GO_CUSTOM_PREFIX = "KataGo · "
+GOMOKU_CUSTOM_PREFIX = "自选 · "
 
 
 def go_point(name, size=19):
@@ -27,26 +34,65 @@ def go_point(name, size=19):
     return (size - int(name[1:])) * size + GTP_COLUMNS.index(name[0])
 
 
+def warm_gomoku(net):
+    """Complete a real inference before the network is considered available."""
+    import torch
+    device = next(net.parameters()).device
+    with torch.inference_mode():
+        policy, value = net(torch.zeros((1, 3, N, N), dtype=torch.float32, device=device))
+    if tuple(policy.shape) != (1, N * N) or tuple(value.shape) != (1,):
+        raise ValueError("五子棋权重的推理输出格式不兼容")
+
+
 class KataGo:
-    def __init__(self):
+    def __init__(self, remote=None):
+        self.remote = remote
         self.process = None
         self.serial = 0
         self.log = None
         self.start_lock = threading.Lock()
         self.stopping = False
+        self.model_key = None
+        self.ready_model_key = None
 
-    def start(self):
+    def start(self, model_path=None, *, cancelled=None):
         with self.start_lock:
             if self.stopping:
                 raise RuntimeError("围棋引擎已关闭")
-            self._start()
+            if cancelled and cancelled():
+                raise RuntimeError("模型任务已停止")
+            self._start(model_path)
+            if cancelled and cancelled():
+                if self.process and self.process.poll() is None:
+                    self.process.terminate()
+                raise RuntimeError("模型任务已停止")
 
-    def _start(self):
-        if self.process is not None and self.process.poll() is None:
+    def _start(self, model_path=None):
+        exe, net = ASSETS / "katago.exe", Path(model_path or ASSETS / NETWORK).resolve()
+        if self.remote is not None:
+            model_key = self._model_key(model_path)
+            if self.process is not None and self.process.poll() is None and self.model_key == model_key:
+                return
+            self._close_process()
+            ASSETS.mkdir(parents=True, exist_ok=True)
+            if self.log:
+                self.log.close()
+            self.log = (ASSETS / "remote-engine.log").open("a", encoding="utf-8")
+            if model_key[2] == "default":
+                self.process = self.remote.popen("analysis", stderr=self.log, text=True)
+            else:
+                with net.open("rb") as stream:
+                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                self.process = self.remote.custom_analysis(net.name, digest, stderr=self.log)
+            self.model_key = model_key
             return
-        exe, net = ASSETS / "katago.exe", ASSETS / NETWORK
         if not exe.is_file() or not net.is_file():
             raise FileNotFoundError("请运行 python setup_katago.py 下载围棋引擎和权重")
+        stat = net.stat()
+        model_key = (net, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+        if self.process is not None and self.process.poll() is None and self.model_key == model_key:
+            return
+        self._close_process()
         if self.log:
             self.log.close()
         self.log = (ASSETS / "engine.log").open("a", encoding="utf-8")
@@ -55,9 +101,18 @@ class KataGo:
              "-override-config", "homeDataDir=cache"], cwd=ASSETS, stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=self.log, text=True, encoding="utf-8",
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        self.model_key = model_key
 
-    def analyze(self, history, visits, ownership=False, *, size=19, initial_stones=None, initial_player=None):
-        self.start()
+    def analyze(self, history, visits, ownership=False, *, size=19, initial_stones=None, initial_player=None,
+                max_time=0, policy_temperature=0, model_path=None, cancelled=None, progress=None):
+        if cancelled is not None:
+            self.start(model_path, cancelled=cancelled)
+        elif model_path is None:
+            self.start()
+        else:
+            self.start(model_path)
+        if cancelled and cancelled():
+            raise RuntimeError("模型任务已停止")
         self.serial += 1
         turns = []
         if initial_player is not None:
@@ -69,13 +124,23 @@ class KataGo:
         else:
             start_turn_idx = 0
 
-        for idx, point in enumerate(history):
-            if point != RESUME:
-                color = "BW"[(start_turn_idx + idx) % 2]
-                turns.append([color, "pass" if point == PASS else label(point, size)])
+        for point in history:
+            if point == RESUME:
+                # 恢复对弈不会换手；两次停着不改变棋面，送入引擎前去除。
+                if len(turns) >= 2 and all(move[1] == "pass" for move in turns[-2:]):
+                    del turns[-2:]
+                continue
+            color = "BW"[(start_turn_idx + len(turns)) % 2]
+            turns.append([color, "pass" if point == PASS else label(point, size)])
 
         query = dict(id=str(self.serial), boardXSize=size, boardYSize=size, rules=RULES["go"],
                      komi=KOMI, moves=turns, maxVisits=visits, includeOwnership=ownership)
+        if max_time:
+            query["overrideSettings"] = {"maxTime": max_time}
+        if progress is not None:
+            query["reportDuringSearchEvery"] = 0.5
+        if policy_temperature:
+            query["rootPolicyTemperature"] = policy_temperature
         if initial_stones is not None:
             query["initialStones"] = [["B" if c == 1 else "W", "pass" if p == PASS else label(p, size)] for c, p in initial_stones]
         if initial_player is not None:
@@ -83,17 +148,53 @@ class KataGo:
                 query["initialPlayer"] = "B" if initial_player == 1 else "W"
             else:
                 query["initialPlayer"] = str(initial_player).upper()
-
         process = self.process
         process.stdin.write(json.dumps(query) + "\n")
         process.stdin.flush()
+        terminate_sent = False
         for raw in process.stdout:
             reply = json.loads(raw)
+            if cancelled and cancelled():
+                if progress is None or (reply.get("id") == query["id"] and not reply.get("isDuringSearch")):
+                    raise RuntimeError("模型任务已停止")
+                if not terminate_sent:
+                    command = {"id": "stop-" + query["id"], "action": "terminate", "terminateId": query["id"]}
+                    process.stdin.write(json.dumps(command) + "\n")
+                    process.stdin.flush()
+                    terminate_sent = True
+                # 等待原搜索的最终响应；后续搜索不会接收到旧局面结果。
+                continue
             if "error" in reply or "warning" in reply:
                 raise RuntimeError(str(reply))
+            if reply.get("id") == query["id"] and reply.get("isDuringSearch") and progress is not None:
+                root = reply.get("rootInfo") or {}
+                if reply.get("moveInfos") and root.get("visits", 0) > 0:
+                    self.ready_model_key = self.model_key
+                progress(reply)
             if reply["id"] == query["id"] and not reply.get("isDuringSearch"):
+                root = reply.get("rootInfo") or {}
+                self.ready_model_key = self.model_key if reply.get("moveInfos") and root.get("visits", 0) > 0 else None
                 return reply
+        if self.remote is not None:
+            raise RuntimeError(f"远程 KataGo 无响应，请核对 SSH 和远程引擎，日志位于 {ASSETS / 'remote-engine.log'}")
         raise RuntimeError(f"KataGo 已退出，日志位于 {ASSETS / 'engine.log'}")
+
+    def _model_key(self, model_path=None):
+        path = Path(model_path or ASSETS / NETWORK).resolve()
+        if self.remote is not None and path == (ASSETS / NETWORK).resolve():
+            return ("remote", self.remote.alias, "default")
+        stat = path.stat()
+        key = (path, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+        return ("remote", self.remote.alias, key) if self.remote is not None else key
+
+    def is_ready(self, model_path=None):
+        process, key = self.process, self.model_key
+        if process is None or key is None or self.ready_model_key != key or process.poll() is not None:
+            return False
+        try:
+            return key == self._model_key(model_path)
+        except OSError:
+            return False
 
     def stop(self):
         with self.start_lock:
@@ -101,8 +202,21 @@ class KataGo:
             if self.process and self.process.poll() is None:
                 self.process.terminate()
 
-    def close(self):
-        self.stop()
+    def interrupt(self):
+        """Stop the current search, allowing a later start with the same engine object."""
+        with self.start_lock:
+            # TerminateProcess may not have signalled exit yet. The next start
+            # must reap this process instead of treating it as a reusable model.
+            self.model_key = None
+            self.ready_model_key = None
+            process = self.process
+            if process and process.poll() is None:
+                try:
+                    process.terminate()
+                except OSError:
+                    pass
+
+    def _close_process(self):
         if self.process:
             if self.process.poll() is None:
                 self.process.terminate()
@@ -110,6 +224,12 @@ class KataGo:
             self.process.stdout.close()
             self.process.stdin.close()
             self.process = None
+        self.model_key = None
+        self.ready_model_key = None
+
+    def close(self):
+        self.stop()
+        self._close_process()
         if self.log:
             self.log.close()
             self.log = None
@@ -120,9 +240,125 @@ class Engines:
         self.go = KataGo()
         self.folder = Path(folder or ROOT / "models" / "gomoku")
         self.checkpoints = ROOT / "models" / "gomoku-checkpoints"
+        self.custom_go = ASSETS / "custom"
+        self.custom_gomoku = ROOT / "models" / "gomoku-custom"
         self.cache = {}
+        self.hash_cache = {}
+        self.remote_cache = {}
+        self.remote = None
+        self.validation_go = None
+
+    def file_hash(self, path):
+        stat = path.stat()
+        key = (path, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+        if key not in self.hash_cache:
+            with path.open("rb") as stream:
+                self.hash_cache[key] = hashlib.file_digest(stream, "sha256").hexdigest()
+        return self.hash_cache[key]
+
+    def custom_models(self, game):
+        if game == "go":
+            folder, prefix, endings = self.custom_go, GO_CUSTOM_PREFIX, (".bin.gz", ".bin")
+        elif game == "gomoku":
+            folder, prefix, endings = self.custom_gomoku, GOMOKU_CUSTOM_PREFIX, (".pt",)
+        else:
+            raise ValueError("棋种无效")
+        if not folder.is_dir():
+            return []
+        return [prefix + path.name for path in sorted(folder.iterdir(), key=lambda item: item.name.casefold())
+                if not path.is_symlink() and path.is_file() and path.name.lower().endswith(endings)]
+
+    def custom_model_path(self, game, opponent):
+        if opponent not in self.custom_models(game):
+            raise ValueError("所选权重不可用")
+        if game == "go":
+            return self.custom_go / opponent[len(GO_CUSTOM_PREFIX):]
+        return self.custom_gomoku / opponent[len(GOMOKU_CUSTOM_PREFIX):]
+
+    def go_model(self, opponent):
+        if opponent == "KataGo":
+            return ASSETS / NETWORK, f"{VERSION}/{NETWORK}"
+        path = self.custom_model_path("go", opponent)
+        return path, f"{VERSION}/{path.name}/{self.file_hash(path)}"
+
+    def import_weight(self, game, source):
+        """校验并复制用户选择的权重；已存在的文件不会覆盖。"""
+        source = Path(source)
+        name = source.name
+        if not source.is_file():
+            raise ValueError("找不到所选权重文件")
+        if game == "go":
+            if not name.lower().endswith((".bin.gz", ".bin")):
+                raise ValueError("围棋权重须为 .bin.gz 或 .bin 文件")
+            # Validate local imports locally, even when play uses a remote host.
+            if self.remote is None:
+                self.go.analyze([], 1, size=9, model_path=source.resolve())
+            else:
+                validation = self.validation_go = KataGo()
+                try:
+                    validation.analyze([], 1, size=9, model_path=source.resolve())
+                finally:
+                    validation.close()
+                    self.validation_go = None
+            folder, prefix = self.custom_go, GO_CUSTOM_PREFIX
+            extension = ".bin.gz" if name.lower().endswith(".bin.gz") else ".bin"
+        elif game == "gomoku":
+            if not name.lower().endswith(".pt"):
+                raise ValueError("五子棋权重须为棋习训练格式的 .pt 文件")
+            net, _ = load_net(source)
+            warm_gomoku(net)
+            folder, prefix, extension = self.custom_gomoku, GOMOKU_CUSTOM_PREFIX, ".pt"
+        else:
+            raise ValueError("棋种无效")
+        digest = self.file_hash(source)
+        folder.mkdir(parents=True, exist_ok=True)
+        for opponent in self.custom_models(game):
+            path = self.custom_model_path(game, opponent)
+            if self.file_hash(path) == digest:
+                return opponent
+        base = re.sub(r"[^\w.-]", "_", name[:-len(extension)])[:48].strip(". ") or "weight"
+        target = folder / f"{base}-{digest[:12]}{extension}"
+        if target.exists():
+            raise ValueError("同名权重文件已存在，请更换文件名")
+        with tempfile.NamedTemporaryFile(prefix="weight-", suffix=".tmp", dir=folder, delete=False) as tmp:
+            temporary = Path(tmp.name)
+            with source.open("rb") as stream:
+                shutil.copyfileobj(stream, tmp)
+        if self.file_hash(temporary) != digest:
+            raise ValueError("复制时源权重发生变化，请重新导入")
+        temporary.rename(target)
+        return prefix + target.name
+
+    def set_remote(self, remote):
+        if remote == self.remote:
+            return
+        self.close()
+        self.remote = remote
+        self.go = KataGo(remote)
+
+    def stop(self):
+        self.go.stop()
+        validation = self.validation_go
+        if validation is not None:
+            validation.stop()
+        for net in tuple(self.remote_cache.values()):
+            net.stop()
+
+    def interrupt_remote_gomoku(self):
+        for net in tuple(self.remote_cache.values()):
+            net.stop()
+
+    def close(self):
+        self.stop()
+        self.go.close()
+        for net in self.remote_cache.values():
+            net.close()
+        self.remote_cache.clear()
 
     def gomoku_metadata(self, level):
+        if level.startswith(GOMOKU_CUSTOM_PREFIX):
+            path = self.custom_model_path("gomoku", level)
+            return path, {"sha256": self.file_hash(path)}
         folder = self.checkpoints if level in CHECKPOINTS else self.folder
         manifest = folder / "manifest.json"
         if not manifest.is_file():
@@ -141,11 +377,26 @@ class Engines:
     def gomoku(self, level):
         path, record = self.gomoku_metadata(level)
         key = (path, record["sha256"])
+        if self.remote is not None:
+            if key in self.remote_cache and self.remote_cache[key].stopping.is_set():
+                self.remote_cache.pop(key).close()
+            if key not in self.remote_cache:
+                net = RemoteGomoku(self.remote, record["sha256"], path.name)
+                self.remote_cache[key] = net
+                try:
+                    warm_gomoku(net)
+                    net.ready = True
+                except BaseException:
+                    self.remote_cache.pop(key, None)
+                    net.close()
+                    raise
+            return self.remote_cache[key], record
         if key not in self.cache:
-            import hashlib
             with path.open("rb") as stream:
                 if hashlib.file_digest(stream, "sha256").hexdigest() != record["sha256"]:
                     raise ValueError("五子棋权重校验失败，请核对导出目录")
-            self.cache[key] = load_net(path)[0]
+            net, _ = load_net(path)
+            warm_gomoku(net)
+            self.cache[key] = net
         return self.cache[key], record
 

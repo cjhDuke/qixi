@@ -1,0 +1,240 @@
+import http.client
+import io
+import json
+import re
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+from az import load_net
+from remote_compute import clean_training_snapshot
+from training import REPORT_LIMIT, Training
+import web_host
+
+
+class TrainingTests(unittest.TestCase):
+    def until_terminal(self, service):
+        deadline = time.monotonic() + 35
+        while time.monotonic() < deadline:
+            state = service.snapshot()
+            if state["phase"] not in ("running", "stopping"):
+                return state
+            time.sleep(0.015)
+        self.fail("Training did not reach a terminal phase")
+
+    def test_complete_round_and_load_checkpoint(self):
+        with tempfile.TemporaryDirectory() as output:
+            service = Training(Path(output))
+            self.addCleanup(service.close)
+            with patch("training.GAMES", 1), patch("training.VISITS", 2):
+                service.start(1)
+                state = self.until_terminal(service)
+            self.assertEqual(state["phase"], "finished")
+            self.assertEqual(state["games"], 1)
+            self.assertGreater(state["samples"], 0)
+            self.assertEqual([m["round"] for m in state["metrics"]], [1])
+            self.assertGreater(state["metrics"][0]["policy"], 0)
+            self.assertEqual(len(state["board"]), 81)
+            self.assertIsNotNone(state["last"])
+            learning = state["learning"]
+            self.assertEqual((learning["stage"], learning["round"], learning["games"]), ("complete", 1, 1))
+            self.assertEqual(learning["batch"], learning["batches"])
+            self.assertEqual(learning["positions"], state["samples"])
+            self.assertEqual(sum(learning["targets"]), state["samples"])
+            trace = learning["example"]
+            self.assertEqual((trace["move"], trace["ply"], trace["visits"]),
+                             (state["last"], state["samples"], 2))
+            self.assertIn(trace["target"], (-1, 0, 1))
+            chosen = next(row for row in trace["candidates"] if row["move"] == trace["move"])
+            self.assertGreater(chosen["visits"], 0)
+            self.assertEqual(state["board"][trace["move"]], trace["turn"])
+            learner = state["learner"]
+            self.assertEqual(learner["architecture"], {"width": 32, "blocks": 2})
+            self.assertEqual(learner["device"], "cpu")
+            self.assertEqual(learner["learningRate"], 0.002)
+            self.assertEqual(learner["checkpointRound"], 1)
+            self.assertEqual(learner["updates"], learning["batches"])
+            self.assertEqual(learner["generatedPositions"], state["samples"])
+            self.assertGreater(learner["selfPlaySeconds"], 0)
+            self.assertAlmostEqual(learner["positionsPerSecond"],
+                                   learner["generatedPositions"] / learner["selfPlaySeconds"])
+            self.assertEqual(learner["latestBatch"]["batch"], learner["updates"])
+            self.assertGreater(learner["latestBatch"]["policy"], 0)
+            paths = list(Path(output).glob("*.pt"))
+            self.assertEqual(len(paths), 1)
+            _, checkpoint_round = load_net(paths[0])
+            self.assertEqual(checkpoint_round, 1)
+            self.assertFalse(list(Path(output).glob("*.tmp")))
+            restored = Training(Path(output)).reports()
+            self.assertEqual(len(restored), 1)
+            report = restored[0]
+            self.assertEqual(report["id"], state["runId"])
+            self.assertEqual(report["status"], "finished")
+            self.assertEqual(report["completedRounds"], 1)
+            self.assertEqual(report["metrics"], state["metrics"])
+            self.assertEqual(report["checkpoint"], state["checkpoint"])
+            self.assertEqual(report["location"], "local")
+            self.assertTrue((Path(output) / Path(report["manifest"]).name).is_file())
+
+    def test_remote_snapshots_flow_into_training_view(self):
+        payload = {"phase": "finished", "rounds": 1, "metrics": [{"round": 1, "policy": 2.0, "value": 0.5}],
+                   "games": 4, "samples": 40, "elapsed": 3, "board": [0] * 81, "last": None,
+                   "checkpoint": "app/runs/local-training/1234567890ab-latest.pt"}
+        process = SimpleNamespace(stdin=io.BytesIO(), stdout=io.BytesIO(json.dumps(payload).encode() + b"\n"),
+                                  poll=lambda: 0, wait=lambda **kw: 0)
+        with tempfile.TemporaryDirectory() as output:
+            service = Training(Path(output))
+            self.addCleanup(service.close)
+            service.set_remote(SimpleNamespace(alias="training-gpu", training=lambda rounds: process))
+            service.start(1)
+            final = self.until_terminal(service)
+            self.assertEqual((final["phase"], final["compute"], final["samples"]), ("finished", "training-gpu", 40))
+            self.assertTrue(process.stdout.closed)
+            self.assertIsNone(final["learning"])  # Older workers keep working.
+            self.assertIsNone(final["learner"])
+            report, = Training(Path(output)).reports()
+            self.assertEqual(report["id"], final["runId"])
+            self.assertEqual(report["location"], "remote")
+            self.assertEqual(report["checkpoint"], payload["checkpoint"])
+            self.assertEqual(report["elapsed"], 3)
+            self.assertFalse(list(Path(output).glob("*.pt")))
+
+    def test_optional_remote_learning_validation(self):
+        payload = {"phase": "running", "rounds": 1, "games": 0, "samples": 0,
+                   "elapsed": 2, "board": [1] + [0] * 80, "last": 0, "metrics": []}
+        example = {"move": 0, "turn": 1, "ply": 1, "value": 0.4, "target": None, "visits": 8,
+                   "candidates": [{"move": 0, "prior": 0.2, "visits": 4},
+                                  {"move": 1, "prior": 0.19, "visits": 4}]}
+        learning = {"stage": "selfplay", "round": 1, "games": 0, "gameTotal": 4,
+                    "positions": 4, "batch": 0, "batches": 0, "example": example}
+        payload["learning"] = learning
+
+        def cleaned():
+            return clean_training_snapshot(json.dumps(payload).encode(), 1)
+
+        self.assertEqual(cleaned()["learning"], learning)
+        for invalid_visits in (True, 0, 9):
+            example["visits"] = invalid_visits
+            self.assertIsNone(cleaned()["learning"])
+        example["visits"] = 8
+        example["candidates"][0]["prior"] = float("nan")
+        result = cleaned()
+        self.assertEqual(result["board"], payload["board"])
+        self.assertIsNone(result["learning"])
+
+    def test_remote_learner_uses_only_optional_valid_fields(self):
+        learner = {"architecture": {"width": 32, "blocks": 2}, "device": "cuda", "learningRate": 0.002,
+                   "checkpointRound": 1, "updates": 2, "generatedPositions": 100, "selfPlaySeconds": 2.0,
+                   "positionsPerSecond": 50.0, "latestBatch": {"round": 1, "batch": 2, "policy": 1.0, "value": 0.4}}
+        state = {"phase": "finished", "rounds": 1, "games": 4, "samples": 100, "elapsed": 2,
+                 "board": [0] * 81, "last": None, "metrics": [{"round": 1, "policy": 1.1, "value": 0.5}],
+                 "learner": learner}
+
+        def read():
+            return clean_training_snapshot(json.dumps(state).encode(), 1)
+
+        self.assertEqual(read()["learner"], learner)
+        learner["architecture"]["privatePath"] = "not exposed"
+        self.assertNotIn("privatePath", read()["learner"]["architecture"])
+        learner["positionsPerSecond"] = float("inf")
+        self.assertIsNone(read()["learner"])
+        self.assertEqual(read()["metrics"], state["metrics"])
+
+    def test_stop_and_no_overlapping_runs(self):
+        with tempfile.TemporaryDirectory() as output:
+            service = Training(Path(output))
+            self.addCleanup(service.close)
+
+            def wait_for_cancel(*args):
+                service.cancel.wait(10)
+                return None
+
+            with patch.object(service, "_round_data", side_effect=wait_for_cancel):
+                service.start(1)
+                with self.assertRaises(ValueError):
+                    service.start(1)
+                service.stop()
+                state = self.until_terminal(service)
+            self.assertEqual(state["phase"], "cancelled")
+            self.assertFalse(state["metrics"])
+            self.assertFalse(list(Path(output).glob("*.pt")))
+            report, = service.reports()
+            self.assertEqual((report["status"], report["completedRounds"]), ("cancelled", 0))
+            self.assertFalse(report["checkpoint"])
+
+    def test_reports_are_bounded_and_do_not_display_untrusted_paths(self):
+        with tempfile.TemporaryDirectory() as output:
+            directory = Path(output)
+            for index in range(35):
+                run_id = f"{index:012x}"
+                name = f"20261211120000-{run_id}-result.json"
+                report = {"id": run_id, "startedAt": "2026-12-11T11:58:00Z", "finishedAt": "2026-12-11T12:00:00Z",
+                          "status": "finished", "rounds": 1, "games": 4, "samples": 100, "elapsed": 120,
+                          "compute": "本机", "location": "local", "metrics": [{"round": 1, "policy": 0, "value": 0}],
+                          "checkpoint": "C:/outside/secret.pt" if index == 34 else
+                          f"app/runs/local-training/{run_id}-latest.pt", "manifest": "C:/outside/secret.json",
+                          "privateField": "secret"}
+                (directory / name).write_text(json.dumps(report), encoding="utf-8")
+            (directory / "20261211120000-ffffffffffff-result.json").write_bytes(b"x" * 20000)
+            (directory / "unrelated.json").write_bytes(b'{"secret":true}')
+            reports = Training(directory).reports()
+            self.assertEqual(len(reports), REPORT_LIMIT)
+            self.assertEqual(reports[0]["id"], f"{33:012x}")
+            self.assertTrue(reports[0]["manifest"].startswith("app/runs/local-training/"))
+            self.assertNotIn("secret", json.dumps(reports))
+            self.assertNotIn("privateField", reports[0])
+
+    def test_reports_http_requires_session_and_rejects_cross_origin(self):
+        with tempfile.TemporaryDirectory() as output:
+            base = {}
+            close = {}
+            root = SimpleNamespace(
+                after=lambda *args: None, deiconify=lambda: None,
+                protocol=lambda key, *value: close.setdefault(key, value[0]) if value else None)
+            fake_desk = SimpleNamespace(snapshot=lambda: {}, close=lambda: None)
+
+            def fake_spawn(args, **kwargs):
+                base["authority"] = args[1].split("://", 1)[1].strip("/")
+                return SimpleNamespace(poll=lambda: None, terminate=lambda: None)
+
+            def get(path, headers=None):
+                conn = http.client.HTTPConnection(base["authority"], timeout=3)
+                try:
+                    conn.request("GET", path, headers=headers or {})
+                    response = conn.getresponse()
+                    return response.status, response.read()
+                finally:
+                    conn.close()
+
+            with patch.object(web_host, "_find_edge", return_value="edge"), \
+                    patch.object(web_host, "WebDesk", return_value=fake_desk), \
+                    patch.object(web_host, "Training", return_value=Training(Path(output))), \
+                    patch.object(web_host.subprocess, "Popen", side_effect=fake_spawn):
+                self.assertTrue(web_host.launch(root))
+                try:
+                    page_status, body = get("/")
+                    self.assertEqual(page_status, 200)
+                    session = re.search(rb'name="qixi-session" content="([^"]+)"', body)[1].decode()
+                    self.assertEqual(get("/api/training-reports")[0], 403)
+                    self.assertEqual(get("/api/training-reports",
+                                         {"X-Qixi-Session": session, "Origin": "https://example.com"})[0], 403)
+                    status, body = get("/api/training-reports", {"X-Qixi-Session": session})
+                    self.assertEqual(status, 200)
+                    self.assertEqual(json.loads(body), {"runs": []})
+                    self.assertEqual(get("/api/training-reports/arbitrary.json", {"X-Qixi-Session": session})[0], 404)
+                finally:
+                    close["WM_DELETE_WINDOW"]()
+
+    def test_round_limit_and_closed_state(self):
+        service = Training()
+        for invalid in (False, 0, 21, 1.5, "2"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                service.start(invalid)
+        service.close()
+        with self.assertRaises(ValueError):
+            service.start(1)

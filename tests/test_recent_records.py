@@ -63,6 +63,52 @@ class RecentRecordTests(unittest.TestCase):
         self.assertEqual((snapshot["mode"], snapshot["total"], snapshot["canScore"]), ("review", 3, False))
         self.assertEqual(path.stat().st_mtime_ns, saved)
 
+    def test_library_review_opens_each_record_without_resuming(self):
+        playing = self.record_file(1, "go", 9, [0, 1])
+        scoring = self.record_file(2, "go", 9, [0, PASS, PASS])
+        finished = self.record_file(3, "gomoku", 9, [0, 9, 1, 10, 2, 11, 3, 12, 4])
+        empty = self.record_file(4, "go", 9, [])
+        self.refresh()
+        for path, moves in ((playing, [0, 1]), (scoring, [0, PASS, PASS]),
+                            (finished, [0, 9, 1, 10, 2, 11, 3, 12, 4]), (empty, [])):
+            with self.subTest(record=path.stem):
+                content = path.read_bytes()
+                with patch.object(self.web, "submit") as submit:
+                    self.web.dispatch("openRecentRecord", {"id": path.stem, "review": True})
+                snapshot = self.web.snapshot()
+                self.assertFalse(snapshot["recentRecordError"])
+                self.assertEqual(snapshot["mode"], "review")
+                self.assertEqual(self.web.history(), moves)
+                self.assertEqual(path.read_bytes(), content)
+                submit.assert_not_called()
+
+        self.web.dispatch("openRecentRecord", {"id": scoring.stem, "review": True})
+        self.web.dispatch("play", {})
+        self.assertTrue(self.web.snapshot()["canScore"])
+        self.assertEqual(self.open_recent(playing)["mode"], "play")
+
+    def test_external_json_can_open_directly_in_review(self):
+        original = self.record_file(1, "go", 9, [0])
+        folder = self.saves / "external"
+        folder.mkdir()
+        external = folder / "外部棋谱.json"
+        external.write_bytes(original.read_bytes())
+        content = external.read_bytes()
+        with patch.object(self.web, "select_record_file", return_value=str(external)):
+            result = self.web.dispatch("openRecord", {"review": True})
+        self.assertTrue(result["recordOpened"])
+        self.assertEqual((self.web.mode, self.web.history()), ("review", [0]))
+        self.assertEqual(external.read_bytes(), content)
+        self.web.dispatch("play", {})
+        self.assertEqual(self.web.mode, "play")
+
+    def test_review_option_requires_a_boolean(self):
+        path = self.record_file(1, "go", 9, [0])
+        for action, args in (("openRecord", {"review": "true"}),
+                             ("openRecentRecord", {"id": path.stem, "review": 1})):
+            with self.subTest(action=action), self.assertRaises(ValueError):
+                self.web.dispatch(action, args)
+
     def test_old_and_unavailable_models_remain_browsable(self):
         ready = self.record_file(1, "gomoku", 15, [0, 1])
         old = self.record_file(2, "gomoku", 9, [0, 1], opponent=next(iter(desk.LEGACY_OPPONENTS)))

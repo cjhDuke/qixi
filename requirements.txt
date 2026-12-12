@@ -2,3 +2,4 @@
 
 numpy==1.26.4
 torch==2.5.0+cpu
+paramiko==5.1.0

@@ -1,10 +1,14 @@
 """启动本地双棋种陪练桌面。"""
 import json
+import math
 import os
 import queue
+import re
 import sys
 import tempfile
 import threading
+import time
+import webbrowser
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -17,13 +21,17 @@ import torch
 
 from az import best, load_net, searches
 from coach import lessons, practice_commentary, practice_reply
-from engines import CHECKPOINTS, LEGACY_OPPONENTS, Engines, LEVELS, go_point
+from cloud_training import CloudTraining
+from engines import (CHECKPOINTS, GO_CUSTOM_PREFIX, GOMOKU_CUSTOM_PREFIX,
+                     LEGACY_OPPONENTS, Engines, LEVELS, go_point, warm_gomoku)
 from evaluation import qualifies
 from game_library import RecordLibrary, normalize_record_title, read_record, summarize_record
 from mistakes import MistakeBook
 from puzzles import PuzzleBank, puzzle_threat_marks
 from recycle_bin import recycle_file
-from rules import GTP_COLUMNS, PASS, RESUME, Position, area_score, forbidden_mode, from_stones, group, label, normalize_forbidden, replay, replay_from, rules_for
+from rules import (GTP_COLUMNS, KOMI, PASS, RESUME, Position, area_score, forbidden_mode, from_stones,
+                   group, label, normalize_forbidden, replay, replay_from, rules_for)
+from sgf import InvalidKomi, decode_sgf, export_sgf as sgf_export, parse_sgf as sgf_parse, to_record_moves
 from setup_katago import ASSETS, NETWORK, ROOT, VERSION
 
 if __name__ == "__main__":
@@ -40,9 +48,17 @@ SAVES = ROOT / "games"
 TRAINING = ROOT / "training"
 PUZZLES = ROOT / "puzzles"
 RECENT_LIMIT = 6
+VARIATION_LIMIT = 6
 RECORD_GAMES = {"go": "围棋", "gomoku": "五子棋"}
 RECORD_STATES = {"playing": "进行中", "scoring": "待数子", "finished": "已结束"}
 SWITCH_SAVE_ERROR = "当前对局无法保存。请检查棋谱目录后重试。"
+MODEL_DEBUG_DEFAULTS = {
+    "go": {"visits": 48, "maxTime": 0.0, "policyTemperature": 0.0},
+    "gomoku": {"visits": 64, "maxTime": 0.0, "exploration": 1.5},
+}
+FOLLOW_OPPONENT = "跟随开局选择"
+MODEL_WEIGHT_DEFAULTS = {"go": FOLLOW_OPPONENT, "gomoku": FOLLOW_OPPONENT}
+MODEL_ANALYSIS_DEFAULTS = {"go": True, "gomoku": True}
 
 
 @dataclass
@@ -85,17 +101,37 @@ def new_record_id():
 
 
 class Desk:
+    # 供只构造部分状态的测试对象和早期调用读取的默认值。
+    variation_key = None
+    variation_options = ()
+    variation_selected = None
+    variation_pending = None
+    variation_count = VARIATION_LIMIT
+    variation_hover = None
+    _variation_preview_key = None
+    _variation_preview_cache = None
+
     def __init__(self, root, game="围棋"):
         self.root = root
         root.title("棋习 · 对局室")
         root.geometry("1080x705")
         root.minsize(850, 570)
         self.engines = Engines()
+        self.model_debug_settings = deepcopy(MODEL_DEBUG_DEFAULTS)
+        self.model_debug_weights = dict(MODEL_WEIGHT_DEFAULTS)
+        self.model_analysis_enabled = dict(MODEL_ANALYSIS_DEFAULTS)
+        self.analysis_start_error = {game: "" for game in MODEL_ANALYSIS_DEFAULTS}
+        self.model_debug_import_message = ""
+        self.model_debug_last = None
+        self.model_debug_dialog = None
+        self.cloud_training = CloudTraining()
         self.trial_path = ROOT / "runs/local-smoke/round-00003.pt"
         self.trial_net = None
         self.ticket = 0
         self.active = False
-        self.jobs, self.results = queue.Queue(), queue.Queue()
+        self.active_kind = self.active_analysis_game = None
+        self.jobs, self.results, self.progress = queue.Queue(), queue.Queue(), queue.Queue()
+        self.progress_revision = 0
         self.thread = threading.Thread(target=self.worker, daemon=True)
         self.thread.start()
         self.game_var = tk.StringVar(value=game)
@@ -125,6 +161,19 @@ class Desk:
         self.last_mistake_notice = ""
         self._mistake_return = None
         self._policy_cache = (None, [])
+        self.variation_key = None
+        self.variation_options = []
+        self.variation_selected = None
+        self.variation_pending = None
+        self.variation_count = VARIATION_LIMIT
+        self.variation_hover = None
+        self._variation_preview_key = None
+        self._variation_preview_cache = {}
+        self.variation_cache = {}
+        self.review_trial = []
+        self.review_trial_curve = []
+        self.continuous = False
+        self.continuous_scheduled = False
         self.layout()
         self.new_game()
         self.refresh_recent_records()
@@ -171,7 +220,21 @@ class Desk:
         mark.create_oval(11, 11, 23, 23, fill="#faf3d7", outline="")
         tk.Label(header, text="棋习", font=("Microsoft YaHei UI", -24, "bold"), bg=dark, fg=white).pack(side="left")
         tk.Label(header, text="对局室", font=small_font, bg=dark, fg="#ccded3").pack(side="left", padx=12)
-        ttk.Button(header, text="新开一局", command=self.new_game, style="Accent.TButton").pack(side="right")
+        shortcut = tk.Frame(header, bg=dark)
+        shortcut.pack(side="left", padx=(0, 8))
+        shortcut_row = tk.Frame(shortcut, bg=dark)
+        shortcut_row.pack(anchor="w")
+        self.analysis_light = tk.Canvas(shortcut_row, width=14, height=14, bg=dark, highlightthickness=0)
+        self.analysis_light.pack(side="left", padx=(0, 4))
+        self.analysis_dot = self.analysis_light.create_oval(2, 2, 12, 12, fill="#f44336", outline="")
+        self.analysis_button = ttk.Button(shortcut_row, text="启动分析", command=self.toggle_model_analysis,
+                                          style="Header.TButton")
+        self.analysis_button.pack(side="left")
+        self.analysis_shortcut_text = tk.StringVar(value="断开")
+        tk.Label(shortcut, textvariable=self.analysis_shortcut_text, bg=dark, fg="#e7eee8", font=small_font,
+                 wraplength=170, justify="left").pack(anchor="w")
+        ttk.Button(header, text="新开一局", command=lambda: self.new_game(prefer_debug=True), style="Accent.TButton").pack(side="right")
+        ttk.Button(header, text="云端训练", command=self.show_cloud_training, style="Header.TButton").pack(side="right", padx=6)
         report = ROOT / "runs/gomoku-v2-50-125-200/training-summary.html"
         if report.is_file():
             ttk.Button(header, text="训练报告", command=lambda: os.startfile(report), style="Header.TButton").pack(side="right", padx=6)
@@ -188,11 +251,11 @@ class Desk:
             header, text="继续上局", command=lambda: self.open_recent_record(self.continue_record_id),
             style="Header.TButton")
 
-        table = tk.Frame(root, bg=paper, padx=16, pady=14)
+        table = self.table = tk.Frame(root, bg=paper, padx=16, pady=14)
         table.pack(fill="both", expand=True)
         table.columnconfigure(0, weight=1)
         table.rowconfigure(0, weight=1)
-        board = tk.Frame(table, bg=white, padx=12, pady=10, highlightthickness=1, highlightbackground="#ced5ca")
+        board = self.board_frame = tk.Frame(table, bg=white, padx=12, pady=10, highlightthickness=1, highlightbackground="#ced5ca")
         board.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
         caption = tk.Frame(board, bg=white)
         caption.pack(fill="x", pady=(0, 8))
@@ -200,6 +263,9 @@ class Desk:
                  font=("Microsoft YaHei UI", -21, "bold")).pack(side="left")
         self.summary = tk.Label(caption, bg=white, fg=muted, font=small_font)
         self.summary.pack(side="right")
+        self.immersive = False
+        self.immersive_button = ttk.Button(caption, text="沉浸模式", command=self.toggle_immersive)
+        self.immersive_button.pack(side="right", padx=(0, 8))
         # 先为状态文字保留底部空间，让棋盘使用剩余高度。
         footer = tk.Frame(board, bg="#e9f0e7", padx=10, pady=6)
         footer.pack(side="bottom", fill="x", pady=(8, 0))
@@ -218,15 +284,15 @@ class Desk:
         self.canvas.bind("<Configure>", lambda _: self.draw())
         self.canvas.bind("<Button-1>", self.click)
         self.canvas.bind("<Motion>", self.hover)
-        self.canvas.bind("<Leave>", lambda _: self.set_target(None))
-        self.canvas.bind("<FocusOut>", lambda _: self.set_target(None))
+        self.canvas.bind("<Leave>", self.leave_board)
+        self.canvas.bind("<FocusOut>", self.leave_board)
         for key, direction in {"Left": (-1, 0), "Right": (1, 0), "Up": (0, -1), "Down": (0, 1)}.items():
             self.canvas.bind("<"+key+">", lambda e, d=direction: self.move_target(*d))
         for key in ("space", "Return"):
             self.canvas.bind("<"+key+">", self.play_target)
 
-        panel = tk.Frame(table, bg=white, width=310, padx=14, pady=12,
-                         highlightthickness=1, highlightbackground="#ced5ca")
+        panel = self.side_panel = tk.Frame(table, bg=white, width=310, padx=14, pady=12,
+                                           highlightthickness=1, highlightbackground="#ced5ca")
         panel.grid(row=0, column=1, sticky="nsew")
         panel.grid_propagate(False)
         panel.columnconfigure(0, weight=1)
@@ -248,12 +314,13 @@ class Desk:
             combo = ttk.Combobox(self.setup_tab, textvariable=var, values=values, width=5,
                                  state="readonly", font=body_font)
             combo.grid(row=row+1, column=col, columnspan=span, sticky="ew", padx=(0, 4), pady=(3, 8))
-            combo.bind("<<ComboboxSelected>>", lambda _: self.new_game())
+            combo.bind("<<ComboboxSelected>>", lambda _, selected=var: self.new_game(prefer_debug=selected is self.game_var))
             if var is self.opponent:
                 self.opp_box = combo
         self.forbidden_chk = ttk.Checkbutton(self.setup_tab, text="启用禁手规则（仅五子棋）", variable=self.forbidden_var, onvalue="black", offvalue="off", command=self.new_game)
         self.forbidden_chk.grid(row=4, column=0, columnspan=2, sticky="w", pady=(0, 6))
         ttk.Button(self.setup_tab, text="导入三档权重", command=self.import_models).grid(row=5, column=0, columnspan=2, sticky="ew", pady=2)
+        ttk.Button(header, text="模型调试", command=self.show_model_debug, style="Header.TButton").pack(side="right", padx=6)
         self.pass_btn = ttk.Button(self.setup_tab, text="停着", command=lambda: self.place(PASS))
         self.pass_btn.grid(row=6, column=0, columnspan=2, sticky="ew", pady=2)
         self.score_btn = ttk.Button(self.setup_tab, text="确认数子", command=self.confirm_score)
@@ -304,6 +371,25 @@ class Desk:
         for key in ("puzzle_hint", "puzzle_solution", "puzzle_next"):
             self.practice_buttons[key].grid_remove()
 
+        self.variation_button = ttk.Button(self.review_tab, text="分析当前局面", command=self.analyze_variations)
+        self.variation_button.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(6, 3))
+        self.variation_count_var = tk.StringVar(value=str(self.variation_count))
+        count_row = ttk.Frame(self.review_tab)
+        count_row.grid(row=8, column=0, columnspan=2, sticky="ew", pady=(0, 3))
+        ttk.Label(count_row, text="显示推荐点数", font=small_font).pack(side="left")
+        count_box = ttk.Combobox(count_row, textvariable=self.variation_count_var,
+                                 values=tuple(str(n) for n in range(1, VARIATION_LIMIT + 1)),
+                                 width=3, state="readonly", font=small_font)
+        count_box.pack(side="right")
+        count_box.bind("<<ComboboxSelected>>", lambda _: self.set_variation_count(int(self.variation_count_var.get())))
+        self.variation_list = tk.Listbox(self.review_tab, height=3, exportselection=False, font=small_font,
+                                         bg="#f5f6f0", fg=ink, selectbackground=green,
+                                         selectforeground="white", relief="flat")
+        self.variation_list.grid(row=9, column=0, columnspan=2, sticky="ew")
+        self.variation_list.bind("<<ListboxSelect>>", self.pick_variation)
+        ttk.Button(self.review_tab, text="返回当前局面", command=lambda: self.select_variation(None)).grid(
+            row=10, column=0, columnspan=2, sticky="ew", pady=(3, 0))
+
         coach_head = tk.Frame(panel, bg=white)
         coach_head.grid(row=1, column=0, sticky="ew", pady=(10, 6))
         tk.Label(coach_head, text="教练提示", bg=white, fg=ink,
@@ -347,11 +433,12 @@ class Desk:
         self.update_hint_button()
 
     def update_hint_button(self):
-        step = self.stage if getattr(self, "card", None) else 0
-        self.hint_btn.configure(text=("获取提示", "标出区域", "查看变化", "已显示变化")[step])
-        done = step == 3 or (step == 0 and hasattr(self, "state") and self.state.ended)
+        step = min(2, self.stage) if getattr(self, "card", None) else 0
+        self.hint_btn.configure(text=("获取提示", "查看变化", "已显示变化")[step])
+        done = step >= 2 or (step == 0 and hasattr(self, "state") and self.state.ended)
         practice = self.practice_controls()
         self.hint_btn.state(["disabled" if done or self.active or practice else "!disabled"])
+        self.present_variations()
         if not practice:
             self.practice_panel.grid_remove()
             for button in self.review_buttons:
@@ -393,11 +480,373 @@ class Desk:
         ):
             self.practice_buttons[key].state(["!disabled" if enabled else "disabled"])
 
+    def model_weight_options(self, game):
+        return [FOLLOW_OPPONENT] + [value for value in self.opponent_choices(game) if value != HUMAN]
+
+    @staticmethod
+    def model_weight_label(game, value):
+        return f"内置 · {NETWORK}" if game == "go" and value == "KataGo" else value
+
+    def set_model_debug_settings(self, settings, weights=None, analysis=None):
+        """Validate both engines together before publishing an immutable job snapshot."""
+        if type(settings) is not dict or set(settings) != set(MODEL_DEBUG_DEFAULTS):
+            raise ValueError("模型调试参数不完整")
+        checked = {}
+        for game, defaults in MODEL_DEBUG_DEFAULTS.items():
+            values = settings[game]
+            if type(values) is not dict or set(values) != set(defaults):
+                raise ValueError("模型调试参数字段无效")
+            visits = values["visits"]
+            minimum = 2 if game == "go" else 1
+            if type(visits) is not int or not minimum <= visits <= 100000:
+                raise ValueError(f"{'围棋' if game == 'go' else '五子棋'}访问次数须为 {minimum} 至 100000 的整数")
+            for name in set(defaults) - {"visits"}:
+                value = values[name]
+                try:
+                    finite = type(value) in (int, float) and math.isfinite(value)
+                except OverflowError:
+                    finite = False
+                if not finite:
+                    raise ValueError("模型调试参数须为有限数字")
+            seconds = values["maxTime"]
+            if not 0 <= seconds <= 600:
+                raise ValueError("思考时间上限须为 0 至 600 秒")
+            if game == "go":
+                temperature = values["policyTemperature"]
+                if temperature != 0 and not 0.01 <= temperature <= 5:
+                    raise ValueError("围棋搜索宽度须为 0（默认）或 0.01 至 5")
+            elif not 0.1 <= values["exploration"] <= 5:
+                raise ValueError("五子棋探索系数须为 0.1 至 5")
+            checked[game] = dict(values)
+        selected = None
+        if weights is not None:
+            if type(weights) is not dict or set(weights) != set(MODEL_WEIGHT_DEFAULTS):
+                raise ValueError("模型权重选择不完整")
+            selected = {}
+            for game, weight in weights.items():
+                if type(weight) is not str or weight not in self.model_weight_options(game):
+                    raise ValueError("所选模型权重不可用，请重新选择")
+                selected[game] = weight
+        enabled = None
+        if analysis is not None:
+            if type(analysis) is not dict or set(analysis) != set(MODEL_ANALYSIS_DEFAULTS):
+                raise ValueError("模型分析开关不完整")
+            if any(type(value) is not bool for value in analysis.values()):
+                raise ValueError("模型分析开关须为开启或关闭")
+            enabled = dict(analysis)
+        changed = {game for game in MODEL_ANALYSIS_DEFAULTS if
+                   (enabled is not None and enabled[game] != self.model_analysis_enabled[game])
+                   or (selected is not None and selected[game] != self.model_debug_weights[game])}
+        record = getattr(self, "record", None)
+        game = record["game"] if record else None
+        if game in changed:
+            if self.active_kind in ("ai", "analysis", "analysis_start"):
+                self.cancel()
+            if game == "go" and not self.active:
+                self.engines.go.interrupt()
+        self.model_debug_settings = checked
+        if selected is not None:
+            self.model_debug_weights = selected
+        if enabled is not None:
+            self.model_analysis_enabled = enabled
+        if game in changed:
+            self.analysis_start_error[game] = ""
+            self.clear_lessons()
+            self.review_curve = []
+            self.review_candidates = {}
+            self._policy_cache = (None, [])
+            self.variation_key, self.variation_options, self.variation_selected = None, [], None
+            self.variation_hover = None
+            self.variation_cache.clear()
+            if self.record and self.record.get("game") == game:
+                self.continuous = False
+                self.continuous_scheduled = False
+            if self.mode != "practice":
+                self.cards, self.card, self.stage, self.lesson_index = [], None, 0, None
+            else:
+                # Previously shown rules-only/recorded moves remain usable; recompute any
+                # generated trial reply with the new model on the next explicit request.
+                self.practice.replies.pop("trial", None)
+                if self.recorded_practice_reply() is None:
+                    self.practice.replies.pop("actual", None)
+                self.update_board()
+            on = self.model_analysis_enabled[game]
+            self.notes.set("" if on else "AI 已关闭，分析和自动应手已暂停。")
+            self.status.set("已选择 " + self.selected_model(game) if on else "AI 已关闭，当前棋局保留。")
+            self.update_hint_button()
+            self.draw()
+            if on:
+                self.maybe_ai()
+        self.update_analysis_shortcut()
+
+    def gomoku_analysis_level(self, opponent):
+        if opponent == TRIAL:
+            return None
+        if (opponent in CHECKPOINTS or opponent in LEGACY_OPPONENTS
+                or opponent.startswith(GOMOKU_CUSTOM_PREFIX)
+                or (opponent == HUMAN and (not hasattr(self, "engines")
+                    or not (self.engines.folder / "manifest.json").is_file()))):
+            return next(reversed(CHECKPOINTS))
+        return "高级"
+
+    def selected_model(self, game, opponent=None):
+        """One weight choice for AI moves, hints, review, and model warm-up."""
+        if opponent is None:
+            opponent = (getattr(self, "record", None) or {}).get("opponent", HUMAN)
+        selected = getattr(self, "model_debug_weights", MODEL_WEIGHT_DEFAULTS)[game]
+        if selected != FOLLOW_OPPONENT:
+            return selected
+        if game == "go":
+            return "KataGo" if opponent == HUMAN else opponent
+        if opponent == HUMAN or opponent in LEGACY_OPPONENTS:
+            return self.gomoku_analysis_level(opponent)
+        return opponent
+
+    def analysis_model_ready(self, game, opponent=None):
+        if not hasattr(self, "engines"):
+            return False
+        try:
+            chosen = self.selected_model(game, opponent)
+            if game == "go":
+                if chosen == "KataGo":
+                    return self.engines.go.is_ready()
+                return self.engines.go.is_ready(self.engines.go_model(chosen)[0])
+            if game != "gomoku":
+                return False
+            if chosen == TRIAL:
+                return self.trial_net is not None
+            path, meta = self.engines.gomoku_metadata(chosen)
+            if getattr(self.engines, "remote", None) is not None:
+                net = self.engines.remote_cache.get((path, meta["sha256"]))
+                return net is not None and net.is_ready()
+            return (path, meta["sha256"]) in self.engines.cache
+        except (OSError, ValueError, KeyError, TypeError, RecursionError, OverflowError):
+            return False
+
+    def analysis_shortcut_status(self):
+        state = getattr(self, "state", None)
+        game = getattr(state, "game", "go")
+        enabled = getattr(self, "model_analysis_enabled", MODEL_ANALYSIS_DEFAULTS).get(game, False)
+        ready = self.analysis_model_ready(game) if enabled else False
+        active = getattr(self, "active", False)
+        kind = getattr(self, "active_kind", None)
+        active_game = getattr(self, "active_analysis_game", None)
+        busy_model = active and kind in ("ai", "analysis", "analysis_start") and active_game == game
+        error = getattr(self, "analysis_start_error", {}).get(game, "")
+        if not enabled:
+            status, message = "off", "AI 已关闭 · 对弈和分析均暂停"
+        elif busy_model:
+            status = "busy" if ready and kind != "analysis_start" else "loading"
+            message = "AI 正在计算，可随时停止。" if status == "busy" else "正在加载模型，首次加载可能较慢，可能需要几分钟；可随时停止。"
+        elif error:
+            status, message = "error", "启动失败：" + error
+        elif ready:
+            status, message = "ready", "模型已就绪"
+        else:
+            status, message = "unloaded", "模型已开启，尚未加载"
+        label = {"ready": "已连接", "busy": "AI 思考中", "loading": "启动中"}.get(status, "断开")
+        return {"game": game, "state": status, "label": label, "message": message,
+                "canToggle": not active or busy_model,
+                "enabled": enabled, "weight": self.selected_model(game)}
+
+    def update_analysis_shortcut(self):
+        if not hasattr(self, "analysis_button") or not hasattr(self, "state"):
+            return
+        info = self.analysis_shortcut_status()
+        self.analysis_button.configure(text="关闭 AI" if info["state"] in ("ready", "busy", "loading") else "启动 AI")
+        self.analysis_button.state(["!disabled" if info["canToggle"] else "disabled"])
+        colors = {"ready": "#28e16d", "busy": "#28e16d", "loading": "#f0af35"}
+        self.analysis_light.itemconfigure(self.analysis_dot, fill=colors.get(info["state"], "#f44336"))
+        self.analysis_shortcut_text.set(info["label"])
+
+    def toggle_model_analysis(self):
+        info = self.analysis_shortcut_status()
+        if not info["canToggle"]:
+            raise ValueError("当前有其他操作进行中，请稍后再试")
+        game = info["game"]
+        flags = dict(self.model_analysis_enabled)
+        flags[game] = info["state"] not in ("ready", "busy", "loading")
+        self.set_model_debug_settings(self.model_debug_settings, analysis=flags)
+        if flags[game] and not self.active:
+            self.start_selected_model(game, retry=info["state"] == "error")
+
+    def start_selected_model(self, game, *, retry=False):
+        if self.active or not self.model_analysis_enabled[game]:
+            return
+        if self.ai_turn():
+            self.maybe_ai()
+            return
+        if not retry and self.analysis_model_ready(game):
+            self.status.set("AI 已就绪。")
+            return
+        chosen = self.selected_model(game)
+        size = self.state.size
+        ticket = self.ticket + 1
+        cancelled = lambda: self.ticket != ticket
+
+        def load():
+            if game == "go":
+                options = {"model_path": self.engines.go_model(chosen)[0]} if chosen != "KataGo" else {}
+                self.engines.go.analyze([], 2, size=size, cancelled=cancelled, **options)
+                if not self.analysis_model_ready(game):
+                    raise RuntimeError("围棋引擎未返回有效的模型分析结果")
+            else:
+                net = self.analysis_override(chosen, effective=True)
+                from coach import eval_gomoku_policy
+                eval_gomoku_policy(net, replay("gomoku", [], size)[-1])
+
+        def done(_):
+            self.analysis_start_error[game] = ""
+            self.status.set("AI 已就绪。")
+
+        self.submit(load, done, "正在加载模型…", kind="analysis_start", analysis_game=game)
+
+    def model_debug_summary(self):
+        info = self.model_debug_last
+        if not info:
+            return "本次启动后还没有 AI 对弈的思考记录。"
+        game = "围棋" if info["game"] == "go" else "五子棋"
+        visits = info["visits"] if info["visits"] is not None else "未知"
+        return f"{game} · {info['opponent']} · 落子 {info['move']} · 访问 {visits} 次 · 耗时 {info['elapsed']:.2f} 秒"
+
+    def select_model_weight_file(self, game, *, parent=None):
+        types = [("KataGo 权重", "*.bin.gz *.bin")] if game == "go" else [("棋习五子棋权重", "*.pt")]
+        owner = parent or self.model_debug_dialog or self.root
+        return filedialog.askopenfilename(title="选择模型权重文件", filetypes=types, parent=owner)
+
+    def import_model_weight(self, game):
+        if game not in MODEL_WEIGHT_DEFAULTS:
+            raise ValueError("棋种无效")
+        if self.active:
+            raise ValueError("请等待当前任务完成后再导入权重")
+        source = self.select_model_weight_file(game)
+        if not source:
+            return
+        if self.active:
+            raise ValueError("请等待当前任务完成后再导入权重")
+        self.model_debug_import_message = "正在校验并导入权重…"
+        if self.model_debug_dialog is not None and self.model_debug_dialog.winfo_exists():
+            self.model_debug_import_var.set(self.model_debug_import_message)
+
+        def task():
+            try:
+                return self.engines.import_weight(game, source), ""
+            except Exception as exc:
+                return None, str(exc) or "文件格式不兼容"
+
+        def done(result):
+            opponent, error = result
+            self.model_debug_import_message = (f"导入失败：{error}" if error
+                                               else f"导入成功：{opponent}。请在下方选择。")
+            self.status.set(self.model_debug_import_message)
+            if self.model_debug_dialog is not None and self.model_debug_dialog.winfo_exists():
+                self.model_debug_import_var.set(self.model_debug_import_message)
+                for name, combo in self.model_debug_weight_combos.items():
+                    combo["values"] = [self.model_weight_label(name, value) for value in self.model_weight_options(name)]
+        self.submit(task, done, "正在校验并导入模型权重…")
+
+    def show_model_debug(self):
+        if self.model_debug_dialog is not None and self.model_debug_dialog.winfo_exists():
+            self.model_debug_dialog.lift()
+            return
+        window = self.model_debug_dialog = tk.Toplevel(self.root)
+        window.title("模型调试")
+        window.transient(self.root)
+        frame = ttk.Frame(window, padding=16)
+        frame.pack(fill="both", expand=True)
+        ttk.Label(frame, text="对弈和分析共用该棋种的权重。关闭会停止当前 AI 任务；切换权重保留当前棋局。",
+                  wraplength=500).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 10))
+        fields = (
+            ("go", "visits", "围棋访问次数（2–100000）"),
+            ("go", "maxTime", "围棋思考上限（秒，0 不限）"),
+            ("go", "policyTemperature", "围棋搜索宽度（0 为默认）"),
+            ("gomoku", "visits", "五子棋访问次数（1–100000）"),
+            ("gomoku", "maxTime", "五子棋思考上限（秒，0 不限）"),
+            ("gomoku", "exploration", "五子棋探索系数（0.1–5）"),
+        )
+        variables = {}
+        for row, (game, key, name) in enumerate(fields, 1):
+            ttk.Label(frame, text=name).grid(row=row, column=0, sticky="w", padx=(0, 12), pady=3)
+            var = variables[game, key] = tk.StringVar(value=str(self.model_debug_settings[game][key]))
+            ttk.Entry(frame, textvariable=var, width=12).grid(row=row, column=1, sticky="ew", pady=3)
+        weight_vars = {}
+        self.model_debug_weight_combos = {}
+        for row, game, title in ((7, "go", "新围棋对局的权重"), (8, "gomoku", "新五子棋对局的权重")):
+            ttk.Label(frame, text=title).grid(row=row, column=0, sticky="w", padx=(0, 12), pady=3)
+            weight_vars[game] = tk.StringVar(value=self.model_weight_label(game, self.model_debug_weights[game]))
+            labels = [self.model_weight_label(game, value) for value in self.model_weight_options(game)]
+            combo = ttk.Combobox(frame, textvariable=weight_vars[game], values=labels,
+                                 state="readonly", width=30)
+            combo.grid(row=row, column=1, sticky="ew", pady=3)
+            self.model_debug_weight_combos[game] = combo
+        analysis_vars = {game: tk.BooleanVar(value=self.model_analysis_enabled[game]) for game in MODEL_ANALYSIS_DEFAULTS}
+        analysis_frame = ttk.Frame(frame)
+        analysis_frame.grid(row=9, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        self.model_debug_analysis_controls = {}
+        for game, title in (("go", "围棋启用 AI"), ("gomoku", "五子棋启用 AI")):
+            control = ttk.Checkbutton(analysis_frame, text=title, variable=analysis_vars[game])
+            control.pack(side="left", padx=(0, 8))
+            self.model_debug_analysis_controls[game] = control
+        self.update_model_analysis_controls()
+        imports = ttk.Frame(frame)
+        imports.grid(row=10, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        self.model_debug_import_var = tk.StringVar(value=self.model_debug_import_message)
+
+        def choose_weight(game):
+            try:
+                self.import_model_weight(game)
+            except (ValueError, OSError, tk.TclError) as exc:
+                self.model_debug_import_message = str(exc)
+                self.model_debug_import_var.set(self.model_debug_import_message)
+
+        ttk.Button(imports, text="添加围棋权重…", command=lambda: choose_weight("go")).pack(side="left", padx=(0, 4))
+        ttk.Button(imports, text="添加五子棋权重…", command=lambda: choose_weight("gomoku")).pack(side="left")
+        ttk.Label(frame, textvariable=self.model_debug_import_var, wraplength=500).grid(
+            row=11, column=0, columnspan=2, sticky="w")
+        ttk.Label(frame, text="访问次数和时间达到任一上限即停止；模型加载及单次推理可能额外耗时。设置仅在本次启动期间有效。",
+                  wraplength=500).grid(row=12, column=0, columnspan=2, sticky="w", pady=10)
+        self.model_debug_summary_var = tk.StringVar(value=self.model_debug_summary())
+        ttk.Label(frame, textvariable=self.model_debug_summary_var, wraplength=500).grid(
+            row=13, column=0, columnspan=2, sticky="w", pady=(0, 10))
+
+        def restore():
+            for (game, key), var in variables.items():
+                var.set(str(MODEL_DEBUG_DEFAULTS[game][key]))
+            for game, var in weight_vars.items():
+                var.set(MODEL_WEIGHT_DEFAULTS[game])
+            for game, var in analysis_vars.items():
+                if not (self.active and self.active_kind in ("analysis", "analysis_start") and self.active_analysis_game == game):
+                    var.set(MODEL_ANALYSIS_DEFAULTS[game])
+
+        def apply():
+            try:
+                values = {game: {} for game in MODEL_DEBUG_DEFAULTS}
+                for (game, key), var in variables.items():
+                    values[game][key] = int(var.get()) if key == "visits" else float(var.get())
+                weights = {}
+                for game, var in weight_vars.items():
+                    choices = {self.model_weight_label(game, value): value for value in self.model_weight_options(game)}
+                    if var.get() not in choices:
+                        raise ValueError("所选模型权重不可用，请重新选择")
+                    weights[game] = choices[var.get()]
+                self.set_model_debug_settings(values, weights, {game: var.get() for game, var in analysis_vars.items()})
+            except (ValueError, OverflowError) as exc:
+                messagebox.showerror("参数无效", str(exc), parent=window)
+                return
+            window.destroy()
+            self.model_debug_dialog = None
+
+        buttons = ttk.Frame(frame)
+        buttons.grid(row=14, column=0, columnspan=2, sticky="e")
+        ttk.Button(buttons, text="恢复默认", command=restore).pack(side="left", padx=3)
+        ttk.Button(buttons, text="取消", command=window.destroy).pack(side="left", padx=3)
+        ttk.Button(buttons, text="应用", command=apply, style="Accent.TButton").pack(side="left", padx=3)
+
     def worker(self):
         while True:
             task = self.jobs.get()
             if task is None:
-                self.engines.go.close()
+                self.engines.close()
                 return
             ticket, fn, done = task
             if ticket != self.ticket:
@@ -409,25 +858,83 @@ class Desk:
             else:
                 self.results.put((ticket, value, None, done))
 
+    def update_model_analysis_controls(self):
+        if self.model_debug_dialog is None or not self.model_debug_dialog.winfo_exists():
+            return
+        for control in self.model_debug_analysis_controls.values():
+            control.state(["!disabled"])
+
     def poll(self):
+        while not self.progress.empty():
+            ticket, points = self.progress.get()
+            if ticket == self.ticket:
+                if isinstance(points, dict) and points.get("type") == "variation":
+                    self.apply_variation_progress(points)
+                else:
+                    self.apply_curve_progress(points)
         while not self.results.empty():
             ticket, value, error, done = self.results.get()
             if ticket == self.ticket:
+                completed_kind, completed_game = self.active_kind, self.active_analysis_game
                 self.active = False
+                self.active_kind = self.active_analysis_game = None
                 if error:
                     self.status.set(error)
+                    if completed_kind == "analysis" and self.variation_pending is not None:
+                        self.variation_pending = None
+                        self.continuous = False
+                        self.continuous_scheduled = False
+                    if completed_kind in ("ai", "analysis", "analysis_start") and completed_game:
+                        self.analysis_start_error[completed_game] = error[:180]
                 else:
                     done(value)
+                    if completed_kind in ("ai", "analysis") and completed_game and self.analysis_model_ready(completed_game):
+                        self.analysis_start_error[completed_game] = ""
                 self.update_hint_button()
+                self.update_model_analysis_controls()
+        self.update_analysis_shortcut()
         self.poll_id = self.root.after(50, self.poll)
 
+    def apply_curve_progress(self, points):
+        if not isinstance(points, (list, tuple)):
+            return
+        current = {point["ply"]: point["winrate"] for point in self.review_curve}
+        changed = False
+        for point in points:
+            if not isinstance(point, dict):
+                continue
+            ply, rate = point.get("ply"), point.get("winrate")
+            if type(ply) is not int or not isinstance(rate, (int, float)):
+                continue
+            rate = round(max(0.0, min(1.0, float(rate))), 3)
+            if current.get(ply) == rate:
+                continue
+            current[ply] = rate
+            changed = True
+        if not changed:
+            return
+        self.review_curve = [{"ply": ply, "winrate": current[ply]} for ply in sorted(current)]
+        self.progress_revision += 1
+
     def cancel(self):
+        if (self.active and self.active_analysis_game == "gomoku"
+                and getattr(self.engines, "remote", None) is not None):
+            self.engines.interrupt_remote_gomoku()
         self.ticket += 1
         self.active = False
+        self.active_kind = self.active_analysis_game = None
+        self.variation_pending = None
+        self.variation_selected = None
+        self.variation_hover = None
+        self.update_model_analysis_controls()
+        self.update_analysis_shortcut()
 
-    def submit(self, fn, done, status):
+    def submit(self, fn, done, status, *, kind=None, analysis_game=None):
         self.cancel()
         self.active = True
+        self.active_kind, self.active_analysis_game = kind, analysis_game
+        self.update_model_analysis_controls()
+        self.update_analysis_shortcut()
         self.status.set(status)
         self.update_hint_button()
         self.jobs.put((self.ticket, fn, done))
@@ -718,14 +1225,17 @@ class Desk:
 
     def saved_model_version(self, game, opponent):
         try:
-            if game == "go" and opponent == "KataGo":
-                if all(path.is_file() for path in (ASSETS / "katago.exe", ASSETS / NETWORK, ROOT / "go_analysis.cfg")):
-                    return f"{VERSION}/{NETWORK}"
+            remote = getattr(self.engines, "remote", None) is not None
+            if game == "go" and (opponent == "KataGo" or opponent.startswith(GO_CUSTOM_PREFIX)):
+                model_path, version = self.engines.go_model(opponent)
+                if remote or all(path.is_file() for path in (ASSETS / "katago.exe", model_path, ROOT / "go_analysis.cfg")):
+                    return version
             elif game == "gomoku" and opponent == TRIAL and self.trial_path.is_file():
                 return self.trial_path.name
-            elif game == "gomoku" and (opponent in CHECKPOINTS or opponent in LEVELS):
+            elif game == "gomoku" and (opponent in CHECKPOINTS or opponent in LEVELS
+                                       or opponent.startswith(GOMOKU_CUSTOM_PREFIX)):
                 path, meta = self.engines.gomoku_metadata(opponent)
-                if path.is_file() and isinstance(meta["sha256"], str):
+                if (remote or path.is_file()) and isinstance(meta["sha256"], str):
                     return meta["sha256"]
         except (OSError, ValueError, KeyError, TypeError, RecursionError, OverflowError):
             pass  # The record still opens for review when its saved model is unavailable.
@@ -977,11 +1487,14 @@ class Desk:
 
     def opponent_choices(self, game):
         options = ["KataGo"] if game == "go" else []
+        if game == "go":
+            options.extend(self.engines.custom_models("go"))
         if game == "gomoku":
             if (self.engines.checkpoints / "manifest.json").is_file():
                 options.extend(CHECKPOINTS)
             if (self.engines.folder / "manifest.json").is_file():
                 options.extend(LEVELS)
+            options.extend(self.engines.custom_models("gomoku"))
         options.append(HUMAN)
         if game == "gomoku" and self.trial_path.is_file():
             options.append(TRIAL)
@@ -1037,9 +1550,12 @@ class Desk:
         else:
             self.branch_name.set("已保存的重下分支")
 
-    def new_game(self):
+    def new_game(self, *, prefer_debug=False):
         self.save()
         game, size = GAMES[self.game_var.get()]
+        preferred = self.model_debug_weights[game]
+        if prefer_debug and preferred != FOLLOW_OPPONENT and preferred in self.model_weight_options(game):
+            self.opponent.set(preferred)
         self.choices(game)
         forbidden = normalize_forbidden(self.forbidden_var.get()) if hasattr(self, "forbidden_var") and game == "gomoku" else "off"
         undo_limit = int(self.undo_limit_var.get()) if hasattr(self, "undo_limit_var") else 3
@@ -1053,6 +1569,7 @@ class Desk:
 
     def reset_view(self, *, review_only=False):
         self.cancel()
+        self.analysis_start_error[self.record["game"]] = ""
         self.branch_revision += 1
         legacy = self.record["game"] == "gomoku" and self.record["opponent"] in LEGACY_OPPONENTS
         reviewing = legacy or review_only
@@ -1064,6 +1581,12 @@ class Desk:
         self.mistake_book = MistakeBook(TRAINING)
         self._mistake_return = None
         self._policy_cache = (None, [])
+        self.variation_key, self.variation_options, self.variation_selected, self.variation_pending = None, [], None, None
+        self.variation_cache.clear()
+        self.review_trial = []
+        self.review_trial_curve = []
+        self.continuous = False
+        self.continuous_scheduled = False
         self.clear_lessons()
         self.notes.set("")
         if reviewing:
@@ -1121,56 +1644,72 @@ class Desk:
 
     def select_record_file(self, *, parent=None):
         return filedialog.askopenfilename(title="打开棋谱", initialdir=SAVES,
-                                          filetypes=[("棋习棋谱", "*.json")],
+                                          filetypes=[("棋习棋谱与 SGF", "*.json *.sgf"),
+                                                     ("棋习 JSON 棋谱", "*.json"),
+                                                     ("SGF 棋谱", "*.sgf"),
+                                                     ("所有文件", "*.*")],
                                           parent=self.root if parent is None else parent)
 
     def select_sgf_open_file(self, *, parent=None):
-        return filedialog.askopenfilename(title="导入围棋 SGF 棋谱", initialdir=SAVES,
-                                          filetypes=[("SGF 围棋棋谱", "*.sgf"), ("所有文件", "*.*")],
+        return filedialog.askopenfilename(title="导入 SGF 棋谱", initialdir=SAVES,
+                                          filetypes=[("SGF 棋谱", "*.sgf"), ("所有文件", "*.*")],
                                           parent=self.root if parent is None else parent)
 
     def select_sgf_save_file(self, *, parent=None):
-        default_name = (self.record.get("title") or self.record.get("id") or "qixi-go") + ".sgf"
-        return filedialog.asksaveasfilename(title="导出围棋 SGF 棋谱", initialdir=SAVES,
-                                            initialfile=default_name, defaultextension=".sgf",
-                                            filetypes=[("SGF 围棋棋谱", "*.sgf")],
+        record = self.record or {}
+        stem = str(record.get("title") or record.get("id") or "qixi").strip()
+        stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", stem).strip(" .")[:60] or "qixi"
+        return filedialog.asksaveasfilename(title="导出 SGF 棋谱", initialdir=SAVES,
+                                            initialfile=stem + ".sgf", defaultextension=".sgf",
+                                            filetypes=[("SGF 棋谱", "*.sgf")],
                                             parent=self.root if parent is None else parent)
 
     def import_sgf_file(self, path):
-        from sgf import parse_sgf
-        text = Path(path).read_text(encoding="utf-8", errors="replace")
-        parsed = parse_sgf(text)
-        replay("go", parsed["moves"], parsed["size"])
+        """把 SGF 主线导入为棋习棋谱并打开复盘；围棋与五子棋共用。"""
+        parsed = sgf_parse(decode_sgf(Path(path).read_bytes()))
+        game, size = parsed["game"], parsed["size"]
+        moves = to_record_moves(game, size, parsed["moves"])
         record = {
             "id": new_record_id(),
-            "game": "go",
-            "size": parsed["size"],
-            "rules": rules_for("go", parsed["size"]),
+            "game": game,
+            "size": size,
+            "rules": rules_for(game, size),
             "player": 1,
-            "opponent": self.opponent_choices("go")[0],
-            "model_version": self.saved_model_version("go", self.opponent_choices("go")[0]),
-            "moves": list(parsed["moves"]),
+            "opponent": HUMAN,
+            "moves": moves,
+            "branches": [],
             "dead": [],
             "scored": False,
-            "branches": [],
+            "model": None,
+            "undo_limit": 0,
+            "undo_used": 0,
         }
-        if parsed.get("title"):
-            record["title"] = parsed["title"]
-        opened = self.load_record(record, path=None, notify=False)
-        if not opened:
+        if game == "go" and parsed["komi"] is not None:
+            record["komi"] = parsed["komi"]
+        title = (parsed["title"] or "").strip()
+        if title:
+            try:
+                record["title"] = normalize_record_title(title[:80])
+            except ValueError:
+                pass
+        meta = {key: parsed[key].strip()[:80] for key in ("black", "white", "result", "date") if parsed[key]}
+        if meta:
+            record["sgf"] = meta
+        if not self.load_record(record, notify=False):
             raise OSError(SWITCH_SAVE_ERROR)
+        self.cancel()
+        self.mode, self.cursor, self.branch = "review", len(self.record["moves"]), None
+        self.practice, self.lesson_index = None, None
+        self.cards, self.card, self.stage = [], None, 0
+        self.notes.set("")
+        self.show_review()
+        self.update_board()
         self.save()
-        if hasattr(self, "enter_review"):
-            self.enter_review()
-        else:
-            self.mode = "review"
-            self.cursor = len(self.record["moves"])
-            self.show_review()
-            self.update_board()
         self.refresh_recent_records()
         return True
 
     def import_sgf(self, *, parent=None, notify=True):
+        """从独立入口选择并导入 SGF 棋谱。"""
         def fail(message):
             if notify:
                 self.show_error("无法导入 SGF", message)
@@ -1186,21 +1725,19 @@ class Desk:
             return fail(str(exc) or "无法读取所选 SGF 文件。")
 
     def export_sgf_file(self, path):
-        from sgf import export_sgf
-        if self.record.get("game") != "go":
-            raise ValueError("仅围棋对局支持导出 SGF。")
-        content = export_sgf(self.record)
-        Path(path).write_text(content, encoding="utf-8")
+        content = sgf_export(self.record)
+        Path(path).write_text(content + "\n", encoding="utf-8")
         return True
 
     def export_sgf(self, *, parent=None, notify=True):
+        """把当前棋谱主线导出为 SGF，围棋与五子棋共用同一入口。"""
         def fail(message):
             if notify:
                 self.show_error("无法导出 SGF", message)
             return False, message
 
-        if self.record.get("game") != "go":
-            return fail("仅围棋对局支持导出 SGF。")
+        if not self.record or not any(move != RESUME for move in self.record["moves"]):
+            return fail("当前棋谱没有可导出的着手。")
         try:
             name = self.select_sgf_save_file() if parent is None else self.select_sgf_save_file(parent=parent)
             if not name:
@@ -1211,7 +1748,7 @@ class Desk:
         except (OSError, ValueError, tk.TclError) as exc:
             return fail(str(exc) or "导出 SGF 失败。")
 
-    def open_game(self, *, parent=None, notify=True):
+    def open_game(self, *, parent=None, notify=True, review_only=False):
         def fail(message):
             if notify:
                 self.show_error("无法打开棋谱", message)
@@ -1222,19 +1759,26 @@ class Desk:
             if not name:
                 return False, ""
             path = Path(name).absolute()
+            if path.suffix.lower() == ".sgf":
+                self.import_sgf_file(path)
+                if notify:
+                    self.status.set(f"已导入 SGF：{path.name}")
+                return True, ""
             local = path.parent == self.record_library.directory.absolute()
             record = self.record_library.read_local(path) if local else read_record(path)
+        except InvalidKomi as exc:
+            return fail(str(exc))
         except (OSError, ValueError, KeyError, TypeError, tk.TclError):
-            return fail("无法读取所选文件，请选择有效的棋习 JSON 棋谱。")
+            return fail("无法读取所选文件，请选择有效的棋习 JSON 或 SGF 棋谱。")
         if not local:
             self.refresh_recent_records(clear_error=False)
             if (any(row["id"] == record["id"] for row in self.library_records)
                     or os.path.lexists(SAVES / (record["id"] + ".json"))):
                 record["id"] = new_record_id()
-        opened = self.load_record(record, path=path if local else None, notify=False)
+        opened = self.load_record(record, path=path if local else None, notify=False, review_only=review_only)
         return (True, "") if opened else fail(SWITCH_SAVE_ERROR)
 
-    def open_recent_record(self, record_id, *, notify=True):
+    def open_recent_record(self, record_id, *, notify=True, review_only=False):
         self.recent_record_error = ""
         try:
             record, path = self.record_library.read_saved_entry(record_id)
@@ -1243,14 +1787,14 @@ class Desk:
         except (OSError, ValueError, KeyError, TypeError):
             message = "这份棋谱已变更或无法读取，已刷新棋谱库。"
         else:
-            return self.load_record(record, path=path, from_library=True, notify=notify)
+            return self.load_record(record, path=path, from_library=True, notify=notify, review_only=review_only)
         self.refresh_recent_records()
         self.recent_record_error = message
         if notify:
             self.show_error("无法打开棋谱", message)
         return False
 
-    def load_record(self, record, *, path=None, from_library=False, notify=True):
+    def load_record(self, record, *, path=None, from_library=False, notify=True, review_only=False):
         same_source = self.record_source == (path, record)
         try:
             self.save()
@@ -1262,12 +1806,11 @@ class Desk:
             return False
         if same_source:
             record = self.record  # Saving above may have advanced this particular file.
-        review_only = False
         availability = "ready"
         if from_library:
             availability = self.record_availability(record, self.saved_model_version(record["game"], record["opponent"]))
             status = summarize_record(record)["status"]
-            review_only = not self.can_continue_record(status, availability)
+            review_only = review_only or not self.can_continue_record(status, availability)
         self.record = record
         if hasattr(self, "forbidden_var"):
             self.forbidden_var.set(forbidden_mode(record.get("rules", "")) if record["game"] == "gomoku" else "off")
@@ -1277,14 +1820,14 @@ class Desk:
         self.choices(record["game"], saved_opponent=record["opponent"])
         self.side.set("执黑" if record["player"] == 1 else "执白")
         self.reset_view(review_only=review_only)
-        if record["game"] == "gomoku" and record["moves"]:
+        if self.mode == "play" and record["game"] == "gomoku" and record["moves"]:
             self._update_gomoku_curve(full=True)
         if from_library and availability == "missing" and status == "playing":
             self.status.set("原陪练引擎或权重不可用，已打开棋谱复盘。")
         return True
 
     def at_final_score(self):
-        return (self.mode == "review" and self.cursor == len(self.record["moves"])
+        return (self.mode == "review" and not self.review_trial and self.cursor == len(self.record["moves"])
                 and self.state.game == "go" and self.state.passes == 2 and self.record["scored"])
 
     def history(self):
@@ -1293,6 +1836,11 @@ class Desk:
             return self.record["moves"][:b["ply"]] + b["moves"]
         if self.mode == "practice":
             return self.record["moves"][:self.cursor] + self.practice_moves()
+        if self.mode == "review":
+            prefix = self.record["moves"][:self.cursor]
+            if self.review_trial and self.record["game"] == "go" and prefix[-2:] == [PASS, PASS]:
+                prefix = prefix + [RESUME]
+            return prefix + self.review_trial
         return self.record["moves"][:self.cursor]
 
     def move_number(self, ply):
@@ -1351,9 +1899,20 @@ class Desk:
         moves = self.history()
         forbidden = normalize_forbidden(self.record.get("forbidden", forbidden_mode(self.record.get("rules", ""))))
         self.state = replay(self.record["game"], moves, self.record["size"], forbidden=forbidden)[-1]
+        self.variation_hover = None
+        if self.mode != "review":
+            self.continuous = False
+            self.continuous_scheduled = False
+        if self.mode != "play" and self.immersive:
+            self.set_immersive(False)
+        if self.mode == "play":
+            self.immersive_button.pack(side="right", padx=(0, 8))
+        else:
+            self.immersive_button.pack_forget()
         s = self.state
         self.title.set(f"{self.game_var.get()}  /  {sum(p != RESUME for p in moves)} 手")
-        desc = (f"{s.size} 路 · 面积计分 · 白贴 7.5 点" if s.game == "go"
+        komi = self.record.get("komi", KOMI)
+        desc = (f"{s.size} 路 · 面积计分 · 白贴 {komi:g} 点" if s.game == "go"
                 else f"{s.size} × {s.size} · {'连珠禁手规则' if getattr(s, 'forbidden', False) else '自由规则'} · 五连及以上获胜")
         fmt = {"play": "对局", "review": "回放", "branch": "重下分支", "practice": "关键手练习"}[self.mode]
         self.summary.config(text=fmt + "   ·   " + desc)
@@ -1390,6 +1949,48 @@ class Desk:
         if self.fit_job is None:
             self.fit_job = self.root.after_idle(self.fit_tab)
         self.draw()
+        self.update_analysis_shortcut()
+        self.maybe_continuous_variation()
+
+    def set_immersive(self, enabled):
+        immersive = bool(enabled and self.mode == "play")
+        if immersive == self.immersive and self.side_panel.winfo_manager():
+            if not immersive:
+                self.immersive_button.configure(text="沉浸模式")
+                return
+        changed = immersive != self.immersive
+        self.immersive = immersive
+        if immersive:
+            self.side_panel.grid_remove()
+            if changed:
+                self.board_frame.grid_configure(padx=0)
+                self.board_frame.configure(padx=28, pady=24)
+                self.table.configure(padx=12, pady=12)
+                self._immersive_window = (self.root.state(), self.root.geometry())
+                if self._immersive_window[0] != "withdrawn":
+                    try:
+                        self.root.state("zoomed")
+                    except tk.TclError:
+                        pass
+        else:
+            self.side_panel.grid()
+            if changed:
+                self.board_frame.grid_configure(padx=(0, 12))
+                self.board_frame.configure(padx=12, pady=10)
+                self.table.configure(padx=16, pady=14)
+                window = getattr(self, "_immersive_window", None)
+                if window and window[0] != "withdrawn":
+                    try:
+                        self.root.state(window[0] if window[0] == "zoomed" else "normal")
+                        if window[0] != "zoomed":
+                            self.root.geometry(window[1])
+                    except tk.TclError:
+                        pass
+                self._immersive_window = None
+        self.immersive_button.configure(text="退出沉浸" if immersive else "沉浸模式")
+
+    def toggle_immersive(self):
+        self.set_immersive(not self.immersive)
 
     def draw(self):
         if not hasattr(self, "state"):
@@ -1426,9 +2027,20 @@ class Desk:
             x, y = x0+col*step, y0+row*step
             r = max(2, step*.052)
             c.create_oval(x-r, y-r, x+r, y+r, fill="#634831", outline="")
-        marked = set(self.state.winning)
+        variations = self.variation_snapshot()
+        preview = variations["preview"]
+        if self.variation_hover is not None and 0 <= self.variation_hover < len(variations["options"]):
+            preview = variations["options"][self.variation_hover]["preview"]
+        shown_board = preview["board"] if preview else self.state.board
+        numbers = {point: i + 1 for i, point in enumerate(preview["movePoints"]) if point is not None} if preview else {}
+        marked = set() if preview else set(self.state.winning)
         if self.card and self.stage >= 2:
-            marked.update(self.card.region)
+            if not preview:
+                marked.update(point for point in self.card.region
+                              if self.mode not in ("play", "branch") or self.state.board[point] != 0
+                              or point in self.card.pv[:1])
+        if self.card and self.stage >= 2 and self.mode in ("play", "branch") and self.card.pv:
+            marked.update(point for point in self.card.pv[:1] if point != PASS)
         if self.mode == "practice" and getattr(self, "practice", None) and getattr(self.practice, "puzzle_id", None):
             if (self.practice.puzzle_hint_shown and not self.practice.puzzle_solution_mode
                     and len(self.practice.puzzle_moves) < len(self.practice.reference)):
@@ -1441,7 +2053,7 @@ class Desk:
         dead = self.record["dead"] if self.mode == "play" and self.state.passes == 2 else ()
         moves = self.history()
         last = moves[-1] if moves else None
-        for p, color in enumerate(self.state.board):
+        for p, color in enumerate(shown_board):
             x, y = x0+p%self.state.size*step, y0+p//self.state.size*step
             if color:
                 r = step*.425
@@ -1453,11 +2065,29 @@ class Desk:
             if p in marked:
                 r = step*.25
                 c.create_rectangle(x-r, y-r, x+r, y+r, outline="#bf5824", width=3)
-            if p == last and color:
+            if preview and p in numbers and color:
+                c.create_text(x, y, text=str(numbers[p]), fill="#fff8ef" if color == 1 else "#7c3420",
+                              font=("Segoe UI", -max(10, int(step*.38)), "bold"))
+            if not preview and p == last and color:
                 r = max(3, step*.105)
                 c.create_oval(x-r, y-r, x+r, y+r, outline="#fff0ab" if color == 1 else "#885024", width=2)
             if p in dead:
                 c.create_text(x, y, text="×", fill="#c53e25", font=("Segoe UI", -20, "bold"))
+        # 悬停预览时只保留这一条变化，其他胜率点暂时从棋盘隐藏。
+        if self.variation_hover is None:
+            for option in variations["options"]:
+                p, winrate = option["point"], option["blackWinrate"]
+                if p < 0 or p >= len(shown_board):
+                    continue
+                x, y = x0 + p % self.state.size * step, y0 + p // self.state.size * step
+                occupied = bool(shown_board[p])
+                r = step * (.20 if occupied else .40)
+                if occupied:
+                    x, y = x + step*.30, y - step*.30
+                c.create_oval(x-r, y-r, x+r, y+r, fill="#d5a080", outline="#a94729", tags="variation-candidate")
+                c.create_text(x, y, text="—" if winrate is None else f"{winrate * 100:.0f}%",
+                              fill="#662c1b", tags="variation-candidate",
+                              font=("Segoe UI", -max(6, int(step*(.16 if occupied else .30))), "bold"))
         self.draw_target()
 
     def draw_target(self):
@@ -1484,7 +2114,24 @@ class Desk:
         return y*self.state.size+x if 0 <= x < self.state.size and 0 <= y < self.state.size else None
 
     def hover(self, event):
-        self.set_target(self.point_at(event))
+        point = self.point_at(event)
+        self.set_target(point)
+        data = self.variation_snapshot()
+        hovered = next((i for i, option in enumerate(data["options"]) if option["point"] == point), None)
+        if hovered is not None:
+            x = self.x0 + (point % self.state.size) * self.step
+            y = self.y0 + (point // self.state.size) * self.step
+            if (event.x - x) ** 2 + (event.y - y) ** 2 > (self.step * .45) ** 2:
+                hovered = None
+        if hovered != self.variation_hover:
+            self.variation_hover = hovered
+            self.draw()
+
+    def leave_board(self, event=None):
+        self.set_target(None)
+        if self.variation_hover is not None:
+            self.variation_hover = None
+            self.draw()
 
     def move_target(self, dx, dy):
         p = self.target if self.target is not None else (self.state.size*self.state.size)//2
@@ -1509,6 +2156,14 @@ class Desk:
             self.practice_place(point)
             return
         if self.mode == "review":
+            options = self.variation_snapshot()["options"]
+            selected = next((i for i, option in enumerate(options) if option["point"] == point), None)
+            if selected is not None:
+                try:
+                    self.select_variation(selected)
+                except ValueError:
+                    pass
+                return
             self.status.set("点击「从此处重下」可以尝试自己的走法。")
             return
         if self.mode == "play" and s.passes == 2 and point >= 0 and s.board[point] and not self.record["scored"]:
@@ -1520,9 +2175,26 @@ class Desk:
             return
         if self.ai_turn():
             if self.mode == "play" and not self.active:
-                self.status.set("当前轮到 AI。如权重尚未就绪，可选择本地双人。")
+                self.status.set("等待 AI 应手。" if self.model_analysis_enabled[s.game]
+                                else "AI 已关闭。开启 AI 后可从当前局面继续。")
             return
         self.append_move(point)
+
+    def place_review_trial(self, point):
+        try:
+            position = self.state.play(RESUME) if self.state.game == "go" and self.state.passes == 2 else self.state
+            position.play(point)
+        except ValueError as exc:
+            self.status.set(str(exc))
+            return
+        self.cancel()
+        self.review_trial.append(point)
+        base = sum(move != RESUME for move in self.record["moves"][:self.cursor])
+        self.review_trial_curve = [item for item in self.review_trial_curve
+                                   if item["ply"] < base + len(self.review_trial)]
+        self.card, self.stage, self.lesson_index = None, 0, None
+        self.notes.set("")
+        self.update_board()
 
     def undo_steps_available(self):
         if not getattr(self, "record", None) or self.mode != "play" or self.active or self.state.ended:
@@ -1596,15 +2268,13 @@ class Desk:
         self.maybe_ai()
 
     def _gomoku_eval_net(self):
-        opponent = self.record["opponent"]
-        if opponent == TRIAL:
-            return self.trial()
-        if opponent in CHECKPOINTS or opponent in LEGACY_OPPONENTS or opponent == HUMAN:
-            net, _ = self.engines.gomoku(next(reversed(CHECKPOINTS)))
-            return net
-        return None
+        if not self.model_analysis_enabled["gomoku"]:
+            return None
+        return self.analysis_override(self.record["opponent"])
 
     def _record_winrate(self, ply, winrate):
+        if not self.model_analysis_enabled["go"]:
+            return
         if ply <= 0 or not isinstance(winrate, (int, float)):
             return
         wr = round(max(0.0, min(1.0, float(winrate))), 3)
@@ -1613,6 +2283,8 @@ class Desk:
         self.review_curve.sort(key=lambda pt: pt["ply"])
 
     def _update_gomoku_curve(self, full=False):
+        if not self.model_analysis_enabled["gomoku"]:
+            return
         try:
             from coach import eval_gomoku_winrate, gomoku_curve
             net = self._gomoku_eval_net()
@@ -1636,6 +2308,8 @@ class Desk:
             pass
 
     def gomoku_live_candidates(self):
+        if not self.model_analysis_enabled["gomoku"]:
+            return []
         if not getattr(self, "record", None) or not isinstance(self.record, dict) or "game" not in self.record:
             return []
         key = (self.record["game"], self.record["size"], self.record["opponent"], tuple(self.state.board), self.state.turn)
@@ -1653,7 +2327,7 @@ class Desk:
             return []
 
     def show_score(self):
-        b,w = area_score(self.state.board, self.record["dead"])
+        b,w = area_score(self.state.board, self.record["dead"], self.record.get("komi", KOMI))
         result = f"黑 {b} · 白 {w:g}（含贴点），{'黑' if b>w else '白'}胜 {abs(b-w):g} 点"
         self.status.set(result if self.record["scored"] else "待确认 · "+result+"。点击棋块标记死子，或恢复对弈。")
 
@@ -1669,47 +2343,85 @@ class Desk:
 
     def trial(self):
         if self.trial_net is None:
-            self.trial_net = load_net(self.trial_path)[0]
+            net = load_net(self.trial_path)[0]
+            warm_gomoku(net)
+            self.trial_net = net
         return self.trial_net
 
     def maybe_ai(self):
         record, s = self.record, self.state
         if not self.ai_turn() or self.active:
             return
-        if self.mode == "branch":
+        if not self.model_analysis_enabled[s.game]:
+            self.status.set("AI 已关闭。开启 AI 后可从当前局面继续。")
+            return
+        chosen = self.selected_model(s.game, record["opponent"])
+        if self.mode == "branch" and chosen == record["opponent"]:
             availability = self.record_availability(record, self.saved_model_version(record["game"], record["opponent"]))
             if availability != "ready":
                 self.status.set("原陪练引擎或权重不可用，或权重版本不匹配。")
                 return
         moves = self.history()
         mode, branch = self.mode, self.branch
+        settings = dict(self.model_debug_settings[s.game])
+        ticket = self.ticket + 1
+        cancelled = lambda: self.ticket != ticket
+
         def think():
+            started = time.monotonic()
             if s.game == "go":
-                r = self.engines.go.analyze(moves, 48, size=s.size)
+                options = {"cancelled": cancelled}
+                if settings["maxTime"]:
+                    options["max_time"] = settings["maxTime"]
+                if settings["policyTemperature"]:
+                    options["policy_temperature"] = settings["policyTemperature"]
+                version = f"{VERSION}/{NETWORK}"
+                if chosen != "KataGo":
+                    options["model_path"], version = self.engines.go_model(chosen)
+                r = self.engines.go.analyze(moves, settings["visits"], size=s.size, **options)
                 choice = min(r["moveInfos"], key=lambda m: m["order"])
-                before_wr = (r.get("rootInfo") or {}).get("winrate")
+                root_info = r.get("rootInfo") or {}
+                # go_analysis.cfg 请求 reportAnalysisWinratesAs=BLACK。
+                before_wr = root_info.get("winrate")
                 after_wr = choice.get("winrate")
                 from coach import _extract_go_candidates
                 cands = _extract_go_candidates(r, s.size)
-                return go_point(choice["move"], s.size), f"{VERSION}/{NETWORK}", (before_wr, after_wr, cands)
-            if record["opponent"] == TRIAL:
-                net, version = self.trial(), self.trial_path.name
+                point, extra = go_point(choice["move"], s.size), (before_wr, after_wr, cands)
+                visits = (r.get("rootInfo") or {}).get("visits")
             else:
-                net, meta = self.engines.gomoku(record["opponent"])
-                version = meta["sha256"]
-            return best(searches(net, [s], 64)[0]), version, None
+                if chosen == TRIAL:
+                    net, version = self.trial(), self.trial_path.name
+                else:
+                    net, meta = self.engines.gomoku(chosen)
+                    version = meta["sha256"]
+                options = {"cancelled": cancelled}
+                if settings["maxTime"]:
+                    options["max_time"] = settings["maxTime"]
+                if settings["exploration"] != 1.5:
+                    options["exploration"] = settings["exploration"]
+                root = searches(net, [s], settings["visits"], **options)[0]
+                point, extra = best(root), None
+                count = getattr(root, "count", None)
+                visits = max(0, count - 1) if type(count) is int else None
+            info = {"game": s.game, "opponent": chosen, "move": label(point, s.size),
+                    "visits": visits, "elapsed": round(time.monotonic() - started, 3), "settings": settings}
+            return point, version, extra, info
         def done(pair):
             if (self.record is not record or self.mode != mode or self.branch != branch
-                    or self.history() != moves):
+                    or self.history() != moves or not self.model_analysis_enabled[s.game]):
                 return
-            move, version, extra = pair if len(pair) == 3 else (pair[0], pair[1], None)
-            if record["model"] and record["model"] != version:
+            move, version = pair[:2]
+            extra = pair[2] if len(pair) > 2 else None
+            if chosen == record["opponent"] and record["model"] and record["model"] != version:
                 self.status.set("原陪练权重版本不匹配。" if mode == "branch"
                                 else "当前模型版本与保存的对局不同，请新开一局。")
                 return
             if mode == "play":
+                if record["opponent"] != chosen:
+                    record["opponent"] = chosen
+                    self.opponent.set(chosen)
                 record["model"] = version
-                if s.game == "go" and extra is not None:
+                if s.game == "go" and extra is not None and self.model_analysis_enabled["go"]:
                     before_wr, after_wr, cands = extra
                     before_ply = sum(p != RESUME for p in moves)
                     if before_ply > 0:
@@ -1717,8 +2429,12 @@ class Desk:
                     self._record_winrate(before_ply + 1, after_wr)
                     if cands:
                         self.review_candidates[len(moves)] = cands
+            if len(pair) > 3:
+                self.model_debug_last = pair[3]
+                if self.model_debug_dialog is not None and self.model_debug_dialog.winfo_exists():
+                    self.model_debug_summary_var.set(self.model_debug_summary())
             self.append_move(move)
-        self.submit(think, done, "AI 思考中…")
+        self.submit(think, done, "AI 思考中…", kind="ai", analysis_game=s.game)
 
     def ai_turn(self):
         return (self.mode in ("play", "branch") and not self.state.ended
@@ -1756,10 +2472,33 @@ class Desk:
         self.update_board()
         self.maybe_ai()
 
+    def undo_review_trial(self):
+        if self.mode != "review" or not self.review_trial:
+            raise ValueError("当前没有可撤回的试下")
+        self.cancel()
+        self.review_trial.pop()
+        base = sum(move != RESUME for move in self.record["moves"][:self.cursor])
+        self.review_trial_curve = [item for item in self.review_trial_curve
+                                   if item["ply"] <= base + len(self.review_trial)]
+        self.update_board()
+
+    def reset_review_trial(self):
+        if self.mode != "review" or not self.review_trial:
+            raise ValueError("当前没有试下")
+        self.cancel()
+        self.review_trial = []
+        self.review_trial_curve = []
+        self.update_board()
+
     def navigate(self, delta):
         if self.mode == "practice":
             return
-        self.cancel()
+        if self.mode == "review" and self.review_trial and delta < 0:
+            self.undo_review_trial()
+            return
+        self.cancel_for_navigation()
+        self.review_trial = []
+        self.review_trial_curve = []
         if self.mode == "branch":
             self.cursor = self.record["branches"][self.branch]["ply"]
         self.cursor = max(0, min(len(self.record["moves"]), self.cursor+delta))
@@ -1767,6 +2506,9 @@ class Desk:
         self.lesson_index = None
         self.notes.set("")
         self.update_board()
+
+    def cancel_for_navigation(self):
+        self.cancel()
 
     def jump(self, ply):
         if self.mode == "practice":
@@ -1788,7 +2530,9 @@ class Desk:
                 self.select_lesson(i)
                 return
 
-        self.cancel()
+        self.cancel_for_navigation()
+        self.review_trial = []
+        self.review_trial_curve = []
         self.cursor = max(0, min(len(moves), cursor))
         self.mode = "review"
         self.card = None
@@ -2208,14 +2952,20 @@ class Desk:
                 self.present_practice()
                 return
         history, state, opponent = self.history(), self.state, self.record["opponent"]
+        use_model = self.model_analysis_enabled[state.game]
+        selected = self.selected_model(state.game, opponent)
+        ticket = self.ticket + 1
+        cancelled = lambda: self.ticket != ticket
 
         def load_gomoku():
-            model = self.analysis_override(opponent)
-            return self.engines.gomoku("高级")[0] if model is None else model
+            return self.analysis_override(selected, effective=True)
 
         def analyze():
             try:
-                point = practice_reply(self.engines, history, state, load_gomoku)
+                options = {"cancelled": cancelled} if use_model else {"use_model": False}
+                if use_model and state.game == "go" and selected != "KataGo":
+                    options["go_model_path"] = self.engines.go_model(selected)[0]
+                point = practice_reply(self.engines, history, state, load_gomoku, **options)
                 if point is not None:
                     state.play(point)
                 return point
@@ -2226,7 +2976,7 @@ class Desk:
             practice.replies[line] = point
             self.present_practice()
 
-        self.submit(analyze, done, "正在分析对手应手…")
+        self.submit(analyze, done, "正在分析对手应手…", kind="analysis", analysis_game=state.game)
 
     def present_practice(self):
         self.update_board()
@@ -2261,8 +3011,10 @@ class Desk:
             if self.state.game == "go":
                 self.status.set("双方连续停着，变化结束。")
         else:
-            self.status.set("暂时无法给出对手应手。")
-        detail = (self.card.detail if self.card else practice.mistake_detail) if line == "actual" else ""
+            self.status.set("模型分析已关闭，暂时无法给出对手应手。" if not self.model_analysis_enabled[self.state.game]
+                            else "暂时无法给出对手应手。")
+        card_detail = self.card.detail if self.card else ""
+        detail = (card_detail or practice.mistake_detail) if line == "actual" else ""
         reference = practice.reference[0] if line == "actual" and practice.reference else None
         explanation = practice_commentary(practice.start, first, reply, detail, reference_move=reference)
         prefix = "实战落点" if line == "actual" else "我的走法"
@@ -2474,12 +3226,9 @@ class Desk:
     def default_opponent_for(self, game):
         return "KataGo" if game == "go" else TRIAL
 
-    def analysis_override(self, opponent):
-        if opponent == TRIAL:
-            return self.trial()
-        if opponent in CHECKPOINTS or opponent in LEGACY_OPPONENTS:
-            return self.engines.gomoku(next(reversed(CHECKPOINTS)))[0]
-        return None
+    def analysis_override(self, opponent, *, effective=False):
+        level = opponent if effective else self.selected_model("gomoku", opponent)
+        return self.trial() if level == TRIAL else self.engines.gomoku(level)[0]
 
     def get_lessons(self, live, done):
         moves = self.history() if live else self.record["moves"][:]
@@ -2487,17 +3236,34 @@ class Desk:
         if self.record["opponent"] == HUMAN:
             player = 0
         opponent = self.record["opponent"]
+        use_model = self.model_analysis_enabled[game]
+        selected = self.selected_model(game, opponent) if use_model else None
         forbidden = normalize_forbidden(self.record.get("forbidden", forbidden_mode(self.record.get("rules", ""))))
         ticket = self.ticket + 1
+
+        def report(points):
+            self.progress.put((ticket, list(points)))
+
         def analyze():
-            model = self.analysis_override(opponent)
             cancelled = lambda: self.ticket != ticket
+            if not use_model:
+                import coach as _coach
+                if not live:
+                    return _coach.analyze_review(self.engines, game, moves, player,
+                                                 cancelled=cancelled, size=size, use_model=False,
+                                                 progress=report)
+                return _coach.lessons(self.engines, game, moves, player, live, None, cancelled,
+                                      size=size, use_model=False)
+            model = self.analysis_override(selected, effective=True) if game == "gomoku" else None
+            options = {"go_model_path": self.engines.go_model(selected)[0]} if game == "go" and selected != "KataGo" else {}
             if not live:
                 import coach as _coach
                 if lessons is _coach.lessons:
                     return _coach.analyze_review(self.engines, game, moves, player,
-                                                 trial=model, cancelled=cancelled, size=size, forbidden=forbidden)
-            return lessons(self.engines, game, moves, player, live, model, cancelled, size=size, forbidden=forbidden)
+                                                 trial=model, cancelled=cancelled, size=size,
+                                                 progress=report, forbidden=forbidden, **options)
+            return lessons(self.engines, game, moves, player, live, model, cancelled, size=size,
+                           **options, forbidden=forbidden)
         def finish(result):
             if not live and isinstance(result, tuple) and len(result) == 3:
                 cards, curve, candidates_by_ply = result
@@ -2510,16 +3276,22 @@ class Desk:
                 done(cards)
             else:
                 done(result)
-        self.submit(analyze, finish, "教练正在分析局面…")
+        self.submit(analyze, finish, "教练正在分析局面…", kind="analysis", analysis_game=game)
 
     def review(self):
         if self.mode == "practice" or not self.record["moves"]:
             return
+        self.continuous = False
+        self.continuous_scheduled = False
+        self.review_trial = []
+        self.review_trial_curve = []
         self.show_review()
         self.mode, self.cursor = "review", len(self.record["moves"])
         self.lesson_index = None
         self.card, self.stage = None, 0
         self.notes.set("")
+        self.review_curve = []
+        self.review_candidates = {}
         self.update_board()
         def done(cards):
             self.cards = cards
@@ -2528,7 +3300,10 @@ class Desk:
             if cards:
                 self.select_lesson(0)
             else:
-                self.status.set("本局没有筛出符合当前标准的失误。")
+                if not self.model_analysis_enabled[self.record["game"]]:
+                    self.status.set("模型分析已关闭；本局没有筛出可直接判断的关键手。")
+                else:
+                    self.status.set("本局没有筛出符合当前标准的失误。")
         self.get_lessons(False, done)
 
     def pick_lesson(self, event=None):
@@ -2537,7 +3312,9 @@ class Desk:
         self.select_lesson(self.quiz.curselection()[0])
 
     def select_lesson(self, index):
-        self.cancel()
+        self.cancel_for_navigation()
+        self.review_trial = []
+        self.review_trial_curve = []
         self.practice, self.lesson_index = None, index
         self.present_selected_lesson(index)
         self.card = self.cards[index]
@@ -2545,16 +3322,213 @@ class Desk:
         self.notes.set(self.card.hint)
         self.update_board()
 
+    def current_variation_key(self):
+        if (not getattr(self, "record", None) or getattr(self, "mode", None) != "review"
+                or not hasattr(self, "state")
+                or (self.state.ended and not (self.state.game == "go" and self.state.passes == 2))
+                or not self.model_analysis_enabled[self.state.game]):
+            return None
+        return (self.record["id"], self.state.game, self.state.size, tuple(self.history()),
+                self.selected_model(self.state.game, self.record["opponent"]))
+
+    def variation_snapshot(self):
+        key = self.current_variation_key()
+        if key is not None and key != self.variation_key and key in self.variation_cache:
+            self.variation_key = key
+            self.variation_options = list(self.variation_cache[key])
+            self.variation_selected = None
+            self.variation_hover = None
+        options = self.variation_options[:self.variation_count] if key is not None and key == self.variation_key else []
+        if key != getattr(self, "_variation_preview_key", None) or self._variation_preview_cache is None:
+            self._variation_preview_key, self._variation_preview_cache = key, {}
+        from coach import variation_preview
+        entries = []
+        position = self.state.play(RESUME) if self.state.game == "go" and self.state.passes == 2 else self.state
+        black = self.state.turn == 1
+        for item in options:
+            moves = tuple(item["pv"])
+            if moves not in self._variation_preview_cache:
+                self._variation_preview_cache[moves] = variation_preview(position, moves)
+            rate = item["winrate"]
+            black_rate = None if rate is None else (rate if black else round(1 - rate, 3))
+            entries.append({"point": item["point"], "label": label(item["point"], self.state.size),
+                            "winrate": rate, "blackWinrate": black_rate,
+                            "preview": self._variation_preview_cache[moves]})
+        selected = self.variation_selected if self.variation_selected is not None and 0 <= self.variation_selected < len(entries) else None
+        preview = entries[selected]["preview"] if selected is not None else None
+        return {
+            "canAnalyze": key is not None and not self.active,
+            "busy": bool(self.active and self.variation_pending == key and key is not None),
+            "color": self.state.turn if hasattr(self, "state") else 1,
+            "count": self.variation_count, "options": entries,
+            "selected": selected, "preview": preview,
+        }
+
+    def set_variation_count(self, count):
+        if type(count) is not int or not 1 <= count <= VARIATION_LIMIT:
+            raise ValueError("推荐点数必须在 1 到 6 之间")
+        self.variation_count = count
+        if self.variation_selected is not None and self.variation_selected >= count:
+            self.variation_selected = None
+        if self.variation_hover is not None and self.variation_hover >= count:
+            self.variation_hover = None
+        if hasattr(self, "variation_count_var"):
+            self.variation_count_var.set(str(count))
+        self.present_variations()
+        self.draw()
+
+    def present_variations(self):
+        if not hasattr(self, "variation_list") or not hasattr(self, "state"):
+            return
+        data = self.variation_snapshot()
+        self.variation_button.state(["!disabled" if data["canAnalyze"] else "disabled"])
+        self.variation_list.delete(0, "end")
+        for item in data["options"]:
+            value = "暂无" if item["blackWinrate"] is None else f"{item['blackWinrate'] * 100:.1f}%"
+            self.variation_list.insert("end", f"{item['label']}   黑胜率 {value}")
+        if data["selected"] is not None:
+            self.variation_list.selection_set(data["selected"])
+
+    def apply_variation_progress(self, data):
+        key = data.get("key")
+        if key is None or key != self.current_variation_key():
+            return
+        options = list(data.get("options") or [])
+        selected_point = None
+        if (self.variation_key == key and self.variation_selected is not None
+                and self.variation_selected < len(self.variation_options)):
+            selected_point = self.variation_options[self.variation_selected]["point"]
+        self.variation_cache[key] = options
+        while len(self.variation_cache) > 64:
+            self.variation_cache.pop(next(iter(self.variation_cache)))
+        self.variation_key, self.variation_options = key, options
+        self.variation_selected = next((i for i, item in enumerate(options)
+                                        if item["point"] == selected_point), None)
+        self._variation_preview_key, self._variation_preview_cache = None, {}
+        rate = data.get("blackWinrate")
+        if type(rate) in (int, float) and 0 <= rate <= 1:
+            ply = sum(move != RESUME for move in self.history())
+            if self.review_trial:
+                self.review_trial_curve = [item for item in self.review_trial_curve if item["ply"] != ply]
+                self.review_trial_curve.append({"ply": ply, "winrate": round(float(rate), 3)})
+                self.review_trial_curve.sort(key=lambda item: item["ply"])
+            else:
+                self.apply_curve_progress([{"ply": ply, "winrate": rate}])
+        self.progress_revision += 1
+        self.present_variations()
+        self.draw()
+
+    def analyze_variations(self, *, continuous=False):
+        key = self.current_variation_key()
+        if key is None or self.active:
+            raise ValueError("当前局面不能分析推荐变化")
+        state, history = self.state, list(self.history())
+        if state.game == "go" and state.passes == 2:
+            state = state.play(RESUME)
+            history.append(RESUME)
+        game, selected = state.game, key[-1]
+        ticket = self.ticket + 1
+        if key != self.variation_key:
+            self.variation_key, self.variation_options, self.variation_selected = None, [], None
+        self.variation_hover = None
+
+        def report(options, rate):
+            self.progress.put((ticket, {"type": "variation", "key": key,
+                                       "options": options, "blackWinrate": rate}))
+
+        def analyze():
+            from coach import position_variations, stream_position_variations
+            cancelled = lambda: self.ticket != ticket
+            net = self.analysis_override(selected, effective=True) if game == "gomoku" else None
+            model_path = self.engines.go_model(selected)[0] if game == "go" and selected != "KataGo" else None
+            if continuous:
+                return stream_position_variations(self.engines, state, history, net=net,
+                                                  go_model_path=model_path, cancelled=cancelled, report=report)
+            return position_variations(self.engines, state, history, net=net,
+                                       go_model_path=model_path, cancelled=cancelled, report=report)
+
+        def finish(options):
+            self.variation_pending = None
+            if self.current_variation_key() != key:
+                return
+            if options is not None:
+                self.apply_variation_progress({"key": key, "options": options})
+            if continuous:
+                self.continuous = False
+            self.status.set("选择一个推荐点查看变化。" if self.variation_options
+                            else "当前局面没有可显示的推荐变化。")
+            self.present_variations()
+            self.draw()
+
+        self.submit(analyze, finish, "正在分析当前局面的推荐变化…", kind="analysis", analysis_game=game)
+        self.variation_pending = key
+
+    def set_continuous_analysis(self, enabled):
+        if type(enabled) is not bool:
+            raise ValueError("持续分析开关无效")
+        if enabled and (self.current_variation_key() is None or self.active):
+            raise ValueError("当前局面不能开启持续分析")
+        if enabled == self.continuous:
+            return
+        self.continuous = enabled
+        if enabled:
+            self.maybe_continuous_variation()
+        else:
+            self.continuous_scheduled = False
+            if self.active and self.variation_pending is not None:
+                self.cancel()
+            self.status.set("已停止持续分析。")
+        self.present_variations()
+        self.draw()
+
+    def maybe_continuous_variation(self):
+        if (not self.continuous or self.mode != "review"
+                or not getattr(self, "record", None) or self.active or self.continuous_scheduled):
+            return
+        if self.current_variation_key() is None:
+            return
+        self.continuous_scheduled = True
+        self.root.after(0, self.run_continuous_variation)
+
+    def run_continuous_variation(self):
+        self.continuous_scheduled = False
+        if not self.continuous or self.mode != "review" or self.active:
+            return
+        if self.current_variation_key() is None:
+            return
+        try:
+            self.analyze_variations(continuous=True)
+        except ValueError as exc:
+            self.continuous = False
+            self.status.set(str(exc))
+
+    def select_variation(self, index):
+        data = self.variation_snapshot()
+        if ((self.active and self.variation_pending != self.current_variation_key())
+                or (index is not None and (type(index) is not int or not 0 <= index < len(data["options"])))):
+            raise ValueError("推荐变化索引无效")
+        if index is not None and self.current_variation_key() != self.variation_key:
+            raise ValueError("当前局面的推荐变化已失效")
+        self.variation_selected = index
+        self.present_variations()
+        self.draw()
+
+    def pick_variation(self, event=None):
+        selection = self.variation_list.curselection()
+        if selection:
+            self.select_variation(selection[0])
+
     def hint(self):
         if self.mode == "practice":
             return
         if self.card:
-            self.stage = min(3, self.stage+1)
+            self.stage = min(2, self.stage+1)
             text = self.card.hint
-            if self.stage == 2:
-                text += "\n观察棋盘上标出的区域。"
-            if self.stage == 3:
-                text += "\n" + self.card.detail + "\n参考变化：" + " → ".join(label(p, self.state.size) for p in self.card.pv)
+            if self.stage >= 2:
+                playing = self.mode in ("play", "branch")
+                pv = self.card.pv[:1] if playing else self.card.pv
+                title = "推荐落点：" if playing else "参考变化："
+                text += "\n" + self.card.detail + "\n" + title + " → ".join(label(p, self.state.size) for p in pv)
             self.notes.set(text)
             self.draw()
         elif not self.state.ended and not self.active:
@@ -2563,9 +3537,100 @@ class Desk:
                     self.card, self.stage = cards[0], 1
                     self.notes.set(self.card.hint)
                 else:
-                    self.notes.set("此处没有可验证的直接战术提示。")
+                    self.notes.set("模型分析已关闭；此处没有可直接判断的战术提示。"
+                                   if not self.model_analysis_enabled[self.record["game"]]
+                                   else "此处没有可验证的直接战术提示。")
                 self.status.set("可继续提示，或尝试自己的走法。")
             self.get_lessons(True, done)
+
+    def show_cloud_training(self):
+        """备用 Tk 界面与 Web 界面共用同一个训练管理器。"""
+        window = tk.Toplevel(self.root)
+        window.title("KataGo 云端训练")
+        window.geometry("690x610")
+        window.transient(self.root)
+        body = ttk.Frame(window, padding=16)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="为 KataGo 官方训练提供自我对弈数据", font=("Microsoft YaHei UI", 13, "bold")).pack(anchor="w")
+        ttk.Label(body, text="使用官方账号登录。训练使用本机显卡和网络，模型与任务由官方服务器安排。\n关闭棋习会立即停止训练，未完成的对局不会上传。", wraplength=650).pack(anchor="w", pady=(6, 10))
+        links = ttk.Frame(body)
+        links.pack(fill="x")
+        ttk.Button(links, text="注册账号", command=lambda: webbrowser.open("https://katagotraining.org/accounts/signup/")).pack(side="left")
+        ttk.Button(links, text="查看贡献", command=lambda: webbrowser.open("https://katagotraining.org/contributions/")).pack(side="left", padx=6)
+        ttk.Button(links, text="下载官方引擎", command=lambda: act(self.cloud_training.install)).pack(side="left", padx=6)
+
+        def choose_engine():
+            selected = filedialog.askopenfilename(parent=window, title="选择官方 KataGo 引擎", filetypes=[("KataGo", "*.exe")])
+            if selected:
+                act(lambda: self.cloud_training.select_engine(selected))
+
+        ttk.Button(links, text="选择其他引擎…", command=choose_engine).pack(side="left")
+        engine = tk.StringVar()
+        ttk.Label(body, textvariable=engine, wraplength=650).pack(anchor="w", pady=6)
+        form = ttk.Frame(body)
+        form.pack(fill="x")
+        username, password, games = tk.StringVar(), tk.StringVar(), tk.StringVar(value="4")
+        backend, device = tk.StringVar(value="opencl"), tk.StringVar()
+        for row, (label_text, variable, hidden) in enumerate((("用户名", username, False), ("密码", password, True), ("同时对局数（1–64）", games, False))):
+            ttk.Label(form, text=label_text).grid(row=row, column=0, sticky="w", pady=4)
+            ttk.Entry(form, textvariable=variable, show="•" if hidden else "").grid(row=row, column=1, sticky="ew", padx=8, pady=4)
+        form.columnconfigure(1, weight=1)
+        ttk.Label(form, text="引擎类型 / 显卡编号（可留空）").grid(row=3, column=0, sticky="w", pady=4)
+        device_row = ttk.Frame(form)
+        device_row.grid(row=3, column=1, sticky="ew", padx=8)
+        ttk.Combobox(device_row, textvariable=backend, values=("opencl", "cuda", "rocm", "tensorrt"), state="readonly", width=12).pack(side="left")
+        ttk.Entry(device_row, textvariable=device, width=8).pack(side="left", padx=8)
+        ttk.Label(body, text="密码不会保存；OpenCL 支持多种显卡，也可选择官方 CUDA 等版本。", wraplength=650).pack(anchor="w", pady=6)
+        controls = ttk.Frame(body)
+        controls.pack(fill="x")
+
+        def act(operation):
+            try:
+                operation()
+            except (ValueError, OSError) as exc:
+                messagebox.showerror("云端训练", str(exc), parent=window)
+
+        def start():
+            try:
+                count = int(games.get())
+                gpu = int(device.get()) if device.get().strip() else None
+            except ValueError:
+                messagebox.showerror("云端训练", "对局数和显卡编号须为整数。", parent=window)
+                return
+            act(lambda: self.cloud_training.start(username.get(), password.get(), count, backend.get(), gpu))
+            password.set("")
+
+        start_button = ttk.Button(controls, text="开始训练", command=start)
+        start_button.pack(side="left")
+        stop_button = ttk.Button(controls, text="完成当前对局后停止", command=self.cloud_training.stop)
+        stop_button.pack(side="left", padx=6)
+        force_button = ttk.Button(controls, text="立即停止", command=lambda: self.cloud_training.stop(force=True))
+        force_button.pack(side="left")
+        status = tk.StringVar()
+        ttk.Label(body, textvariable=status, wraplength=650).pack(anchor="w", pady=8)
+        log = tk.Text(body, height=9, wrap="word", state="disabled")
+        log.pack(fill="both", expand=True)
+
+        def refresh():
+            if not window.winfo_exists():
+                return
+            snapshot = self.cloud_training.snapshot()
+            engine.set("训练引擎：" + (snapshot["engine"] or "尚未安装或选择"))
+            status.set(snapshot["message"] + f"  本次已上传：{snapshot['uploaded']} 局")
+            active = snapshot["phase"] in ("starting", "running", "stopping")
+            start_button.configure(state="disabled" if active or snapshot["phase"] == "installing" else "normal")
+            stop_button.configure(state="normal" if active and snapshot["phase"] != "stopping" else "disabled")
+            force_button.configure(state="normal" if active else "disabled")
+            content = "\n".join(snapshot["logs"])
+            if log.get("1.0", "end-1c") != content:
+                log.configure(state="normal")
+                log.delete("1.0", "end")
+                log.insert("1.0", content)
+                log.see("end")
+                log.configure(state="disabled")
+            window.after(600, refresh)
+
+        refresh()
 
     def close(self):
         self.save()
@@ -2574,7 +3639,8 @@ class Desk:
         if self.fit_job is not None:
             self.root.after_cancel(self.fit_job)
         self.jobs.put(None)
-        self.engines.go.stop()
+        self.cloud_training.close()
+        self.engines.stop()
         self.thread.join(timeout=3)
         self.root.destroy()
 
