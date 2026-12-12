@@ -2396,7 +2396,8 @@ class Desk:
                     version = meta["sha256"]
                 visits = settings["visits"]
                 if isinstance(net, FCNNetwork) and s.size == 15:
-                    visits = {"初级": 48, "中级": 96, "高级": 160}.get(chosen, visits)
+                    tier = str(chosen).split(" · ", 1)[0]
+                    visits = {"初级": 48, "中级": 96, "高级": 160}.get(tier, visits)
                 point = tactical_move(s)
                 if point is not None:
                     count = None

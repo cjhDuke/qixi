@@ -16,8 +16,8 @@
 !/app/models/gomoku-checkpoints/
 /app/models/gomoku-checkpoints/*
 !/app/models/gomoku-checkpoints/manifest.json
-!/app/models/gomoku-checkpoints/round-00050.pt
-!/app/models/gomoku-checkpoints/round-00125.pt
+!/app/models/gomoku-checkpoints/round-00020.pt
+!/app/models/gomoku-checkpoints/round-00080.pt
 !/app/models/gomoku-checkpoints/round-00200.pt
 /app/runs/*
 !/app/runs/local-4060/

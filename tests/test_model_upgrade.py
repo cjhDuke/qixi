@@ -17,7 +17,7 @@ from rules import RULES, replay
 from web_desk import WebDesk
 
 
-NEW_LEVELS = ("初级 · 第50轮", "中级 · 第125轮", "高级 · 第200轮")
+NEW_LEVELS = ("初级 · 第20轮", "中级 · 第80轮", "高级 · 第200轮")
 OLD_LEVELS = ("初级实验 · 第1轮", "中级实验 · 第30轮", "高级实验 · 第100轮")
 OLD_HASH = "0" * 64
 NEW_HASH = "1" * 64
