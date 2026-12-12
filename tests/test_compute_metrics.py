@@ -1,5 +1,7 @@
 """Test host telemetry parsing and demand-driven background collection."""
+from contextlib import contextmanager
 from itertools import count
+from types import SimpleNamespace
 from pathlib import Path
 from threading import Event
 import subprocess
@@ -9,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+from compute_metrics import _container_percent, _remote_values
 from compute_metrics import ComputeMetrics, _cpu_percent, _engine_percent, _nvidia_percent, _probe, _proc_cpu
 
 
@@ -23,6 +26,68 @@ class ComputeMetricsTests(unittest.TestCase):
         self.assertIsNone(_cpu_percent(second, first))
         self.assertIsNone(_cpu_percent(first, first))
         self.assertIsNone(_cpu_percent((100, 0), (110, 12)))
+
+    def test_instance_quota_uses_assigned_cores(self):
+        self.assertEqual(_container_percent((1, 10, 12), (3, 16, 12)), 25)
+        self.assertEqual(_container_percent((1, 10, 12), (2, 23, 12)), 100)
+        self.assertIsNone(_container_percent((1, 10, 12), (3, 16, 8)))
+        self.assertIsNone(_container_percent(None, (3, 16, 8)))
+
+    def test_remote_frames_only_accept_bounded_numbers(self):
+        empty = dict(cpuPercent=None, gpuPercent=None, cpuCores=None)
+        with self.assertRaises(ValueError):
+            _remote_values({})
+        for value in (101, -1, True, "25", float("nan"), float("inf")):
+            with self.assertRaises(ValueError):
+                _remote_values(dict(empty, gpuPercent=value))
+        self.assertIsNone(_remote_values(empty)["gpuSampledAt"])
+        self.assertEqual(_remote_values(dict(empty, cpuPercent=0))["cpuPercent"], 0)
+
+    def test_remote_reader_is_reused_then_released_without_local_fallback(self):
+        closed = Event()
+        reads = []
+
+        @contextmanager
+        def reader(cancelled):
+            def sample():
+                reads.append(1)
+                return dict(cpuPercent=8, cpuCores=12, gpuPercent=96, password="private")
+            try:
+                yield sample
+            finally:
+                closed.set()
+
+        remote = SimpleNamespace(metrics_reader=reader, address=SimpleNamespace(host="instance", port=22))
+        monitor = ComputeMetrics(remote=remote, run_id="first", cpu=lambda: self.fail("local probe"),
+                                 interval=.01, idle_timeout=.1)
+        self.addCleanup(monitor.close)
+        self.assertEqual(monitor.snapshot()["scope"], "remote-host")
+        deadline = time.monotonic() + 2
+        while len(reads) < 2 and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.assertFalse(closed.is_set())
+        sample = monitor.snapshot()
+        self.assertEqual((sample["host"], sample["runId"]), ("instance:22", "first"))
+        self.assertEqual((sample["cpuPercent"], sample["gpuPercent"], sample["cpuCores"]), (8, 96, 12))
+        self.assertNotIn("private", str(sample))
+        self.assertTrue(closed.wait(1))
+
+    def test_disconnect_clears_values_and_keeps_remote_scope(self):
+        @contextmanager
+        def broken(cancelled):
+            def read():
+                raise OSError("private connection information")
+            yield read
+        monitor = ComputeMetrics(remote=SimpleNamespace(metrics_reader=broken))
+        self.addCleanup(monitor.close)
+        deadline = time.monotonic() + 2
+        while not (state := monitor.snapshot())["failed"] and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.assertTrue(state["failed"])
+        self.assertEqual(state["scope"], "remote-host")
+        self.assertIsNone(state["gpuPercent"])
+        self.assertIsNone(state["cpuPercent"])
+        self.assertNotIn("private", str(state))
 
     def test_windows_engine_sums_processes_by_physical_engine(self):
         output = [

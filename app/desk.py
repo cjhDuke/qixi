@@ -2375,9 +2375,9 @@ class Desk:
                     options["max_time"] = settings["maxTime"]
                 if settings["policyTemperature"]:
                     options["policy_temperature"] = settings["policyTemperature"]
-                version = f"{VERSION}/{NETWORK}"
+                model_path, version = self.engines.go_model(chosen)
                 if chosen != "KataGo":
-                    options["model_path"], version = self.engines.go_model(chosen)
+                    options["model_path"] = model_path
                 r = self.engines.go.analyze(moves, settings["visits"], size=s.size, **options)
                 choice = min(r["moveInfos"], key=lambda m: m["order"])
                 root_info = r.get("rootInfo") or {}

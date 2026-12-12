@@ -17,6 +17,7 @@ import uuid
 import zipfile
 
 from contribution_boards import ContributionBoards
+from compute_metrics import ComputeMetrics
 
 
 SERVER = "https://katagotraining.org/"
@@ -35,6 +36,9 @@ PERFORMANCE = re.compile(
     r"(\d{1,12}) moves \((\d{1,8}(?:\.\d{1,6})?)/sec\) and "
     r"(\d{1,12}) nn evals \((\d{1,8}(?:\.\d{1,6})?)/sec\)"
 )
+HTTP_STATUS = re.compile(r"(?:Status Code:|HTTP/\S+)\s+([1-5][0-9]{2})(?:\s+(.*))?\Z")
+ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+MAX_LOG_LINES = 96
 
 
 MAX_SESSIONS = 20
@@ -45,6 +49,53 @@ START_MODEL = re.compile(
     r"(?: vs [A-Za-z0-9][A-Za-z0-9._-]{0,95})?)\)$"
 )
 SESSION_FIELDS = ("startedAt", "endedAt", "duration", "started", "completed", "trainingUploads", "ratingUploads", "trainingRows")
+
+
+def _response_detail(body):
+    if not body:
+        return ""
+    text = " ".join(body)[:500]
+    if text.lstrip().startswith("<"):
+        return "服务器返回了网页拦截响应"
+    try:
+        value = json.loads(text)
+    except (ValueError, TypeError):
+        return text
+    if not isinstance(value, dict):
+        return ""
+    detail = value.get("detail") or value.get("message") or value.get("error")
+    return detail[:500] if isinstance(detail, str) else ""
+
+
+VERSION_DENIED = "this version of katago is not enabled for distributed"
+
+
+def _http_failure(status, body):
+    detail = _response_detail(body)
+    lower = detail.lower()
+    if status == 400 and VERSION_DENIED in lower:
+        match = re.search(r"version hash:\s*([a-f0-9]{16,40})", " ".join(body), re.I)
+        revision = f"（{match[1]}）" if match else ""
+        message = f"官方服务器未启用此 KataGo 贡献版本{revision}。请更新贡献引擎后重试。"
+        return message, [f"HTTP 400：{message}"]
+    if status == 401:
+        message = "KataGo 官方服务器拒绝登录：用户名或密码错误，或账号尚未完成邮箱验证。"
+    elif status == 403:
+        message = "KataGo 官方服务器拒绝访问（HTTP 403）；请先在官网登录确认账号状态，并检查远程 IP 是否被 Cloudflare 拦截。"
+    elif status == 429:
+        message = "KataGo 官方服务器请求过于频繁（HTTP 429）；请稍后重新开始。"
+    elif status >= 500:
+        message = f"KataGo 官方服务器暂时不可用（HTTP {status}）；请稍后重新开始。"
+    else:
+        message = f"KataGo 官方服务器拒绝了贡献请求（HTTP {status}）。"
+    if "not verified" in lower or "not activated" in lower or "verify" in lower:
+        message = "KataGo 贡献账号尚未通过验证；请先在官网登录并完成邮箱验证。"
+    elif "invalid username" in lower or ("password" in lower and status == 401):
+        message = "KataGo 官方服务器拒绝登录：用户名或密码错误。"
+    logs = [f"HTTP {status}：{message}"]
+    if detail and "invalid username/password" not in lower:
+        logs.append(f"服务器说明：{detail[:300]}")
+    return message, logs
 
 
 def _session_history(path):
@@ -259,6 +310,7 @@ class CloudTraining:
         self.model_name = None
         self.download = None
         self.execution = ""
+        self.host_metrics = None
         self.session_start = None
         self._reader = None
         self.history_file = self.root / SESSION_FILE
@@ -270,11 +322,12 @@ class CloudTraining:
     def snapshot(self):
         with self.lock:
             return {"phase": self.phase, "message": self.message, "engine": str(self.engine or ""),
-                    "logs": list(self.lines[-14:]), "uploaded": self.uploaded, "boards": self.boards.snapshot(),
+                    "logs": list(self.lines[-MAX_LOG_LINES:]), "uploaded": self.uploaded, "boards": self.boards.snapshot(),
                     "started": self.started, "completed": self.completed,
                     "trainingUploads": self.training_uploads, "ratingUploads": self.rating_uploads,
                     "trainingRows": self.training_rows,
                     "performance": self.performance, "download": self.download, "execution": self.execution,
+                    "runId": self.session_start[0] if self.session_start else None,
                     "modelName": self.model_name,
                     "history": self.history, "historySaveFailed": self.history_save_failed}
 
@@ -367,6 +420,7 @@ class CloudTraining:
             self.process = process
             self.execution = "remote" if remote is not None else "local"
             self.session_start = (uuid.uuid4().hex, int(time.time()), time.monotonic())
+            self.host_metrics = ComputeMetrics(remote=remote, run_id=self.session_start[0], idle_timeout=5)
             self.phase, self.message = "starting", "正在连接官方服务器，首次运行可能需要下载模型及调校显卡。"
             self.lines, self.uploaded = [], 0
             self.training_uploads = self.rating_uploads = self.training_rows = 0
@@ -391,17 +445,75 @@ class CloudTraining:
 
     def _read(self, process, username, password):
         code = -1
+        response_status = None
+        response_body = []
+        reading_body = False
+        last_failure = None
+        denied = False
+
+        def finish_response():
+            nonlocal response_status, response_body, reading_body, last_failure
+            if response_status is None:
+                return
+            message, logs = _http_failure(response_status, response_body)
+            last_failure = message
+            with self.lock:
+                if self.process is process:
+                    self.lines.extend(logs)
+                    self.lines = self.lines[-MAX_LOG_LINES:]
+                    if self.phase != "stopping":
+                        self.message = message
+            response_status = None
+            response_body = []
+            reading_body = False
+
         try:
             for raw in iter(process.stdout.readline, b""):
-                line = raw.decode("utf-8", errors="replace").strip()
-                if not line:
+                line = ANSI_ESCAPE.sub("", raw.decode("utf-8", errors="replace")).strip()
+                if VERSION_DENIED in line.lower():
+                    if not denied:
+                        denied = True
+                        response_status = 400
+                        response_body = [line]
+                        finish_response()
+                        try:
+                            process.stdin.write(b"forcequit\n")
+                            process.stdin.flush()
+                        except (OSError, ValueError):
+                            pass
+                        threading.Thread(target=self._ensure_stopped, args=(process,), daemon=True).start()
                     continue
+                if denied:
+                    continue
+                if not line:
+                    if reading_body:
+                        finish_response()
+                    continue
+                status_match = HTTP_STATUS.fullmatch(line)
+                if status_match:
+                    finish_response()
+                    response_status = int(status_match[1])
+                    reading_body = False
+                    continue
+                if response_status is not None:
+                    if line.startswith("Header:"):
+                        continue
+                    if line == "Body:":
+                        reading_body = True
+                        continue
+                    if reading_body:
+                        response_body.append(line)
+                        if line.startswith("{") or line.startswith("["):
+                            finish_response()
+                        continue
+                    finish_response()
                 if line.startswith("{"):
                     with self.lock:
                         if self.process is not process:
                             break
-                        self.boards.accept(line)
-                    continue  # Raw analysis JSON is not a user-visible log line.
+                        accepted = self.boards.accept(line)
+                    if accepted:
+                        continue  # Raw board JSON is not a user-visible log line.
                 connected = "Connected to " in line
                 completion = re.search(r"\bFinished game \d+ \((training|rating)\), (uploaded|skipping uploading) sgf ", line)
                 uploaded = completion is not None and completion[2] == "uploaded"
@@ -427,7 +539,7 @@ class CloudTraining:
                     if self.process is not process:
                         break
                     self.lines.append(line[:500])
-                    self.lines = self.lines[-14:]
+                    self.lines = self.lines[-MAX_LOG_LINES:]
                     if connected and self.phase != "stopping":
                         self.phase, self.message = "running", "已连接官方服务器，正在等待训练任务或运行自我对弈。"
                     if download:
@@ -450,6 +562,7 @@ class CloudTraining:
                         if checked:
                             self.message = "模型已通过自检，正在准备开局。"
                     if started:
+                        last_failure = None
                         self.started += 1
                         self.model_name = model[2] if model else None
                         if self.phase != "stopping":
@@ -471,6 +584,7 @@ class CloudTraining:
         except (OSError, ValueError):
             pass
         finally:
+            finish_response()
             if process.stdout:
                 process.stdout.close()
             if process.stdin:
@@ -480,10 +594,14 @@ class CloudTraining:
                 was_stopping = self.phase == "stopping"
                 self.process = None
                 self.boards.stop_live()
-                if code == 0 or was_stopping:
+                if (code == 0 and not denied) or was_stopping:
                     self.phase, self.message = "stopped", "训练已停止。"
                 else:
-                    self.phase, self.message = "error", f"训练进程已退出（代码 {code}），请查看下方日志。"
+                    self.phase = "error"
+                    self.message = last_failure or f"训练进程已退出（代码 {code}），请查看下方日志。"
+                if self.host_metrics:
+                    self.host_metrics.close(wait=False)
+                    self.host_metrics = None
                 self._save_session()
 
     def stop(self, force=False):
@@ -518,6 +636,8 @@ class CloudTraining:
         self.stop(force=True)
         with self.lock:
             process, reader = self.process, self._reader
+            if self.host_metrics:
+                self.host_metrics.close(wait=False)
         if process and process.poll() is None:
             try:
                 process.wait(timeout=9)

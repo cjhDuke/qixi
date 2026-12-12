@@ -39,12 +39,58 @@ test("Gomoku uses actual optimizer metrics and is compatible with absent worker 
   assert.deepEqual(view.compute[2], ["执行设备", "CUDA"]);
 });
 
-test("Host metrics run only for an active Go contribution on its compute pane", () => {
+test("Host metrics follow active Go and Gomoku jobs only on the compute pane", () => {
   assert.equal(shouldMonitor("go", "compute", { phase:"running" }), true);
   assert.equal(shouldMonitor("go", "compute", { phase:"starting" }), true);
   assert.equal(shouldMonitor("go", "compute", { phase:"stopping" }), true);
   assert.equal(shouldMonitor("go", "compute", { phase:"idle" }), false);
   assert.equal(shouldMonitor("go", "overview", { phase:"running" }), false);
-  assert.equal(shouldMonitor("gomoku", "compute", { phase:"running" }), false);
+  assert.equal(shouldMonitor("gomoku", "compute", { phase:"running" }), true);
   assert.equal(shouldMonitor("go", "compute", null), false);
+  assert.equal(shouldMonitor("gomoku", "compute", { phase:"finished" }), false);
+  assert.equal(shouldMonitor("gomoku", "overview", { phase:"running" }), false);
+});
+
+test("算力监控跟随正在运行的任务，跨主机和跨会话的迟到数据不会混入", async t => {
+  const { create } = require("../app/ui/training-room.js");
+  function element() {
+    return {
+      children: [], append(...items) { this.children.push(...items); },
+      replaceChildren(...items) { this.children = items; }, setAttribute() {},
+    };
+  }
+  const nodes = {};
+  const doc = { getElementById: id => nodes[id] ||= element(), createElement: element, createElementNS: element };
+  const pending = [];
+  const room = create(doc, path => new Promise(resolve => pending.push({ path, resolve })));
+  t.after(() => room.monitor(null));
+  const title = () => nodes["room-host-title"].textContent;
+  const values = () => JSON.stringify(nodes["room-host-metrics"]);
+  room.go({ phase: "running", execution: "remote", runId: "first" });
+  room.render("go", "compute");
+  assert.equal(pending[0].path, "/api/host-metrics?mode=go");
+  room.configured("go", null);
+  room.render("go", "compute");
+  assert.equal(pending.length, 1);
+  pending[0].resolve({ scope: "remote-host", runId: "first", host: "instance:22", cpuCores: 12,
+    sampledAt: 1, cpuPercent: 9.4, gpuPercent: 96, gpuSampledAt: 1, gpuSource: "nvidia-smi" });
+  await Promise.resolve();
+  assert.match(title(), /远程实例.*instance:22/);
+  assert.match(values(), /12 核/);
+  assert.match(values(), /96.0%/);
+  room.gomoku({ phase: "running", compute: "本机", runId: "second" });
+  room.render("gomoku", "compute");
+  assert.equal(pending[1].path, "/api/host-metrics?mode=gomoku");
+  assert.doesNotMatch(values(), /96.0%/);
+  room.gomoku({ phase: "running", compute: "本机", runId: "third" });
+  room.render("gomoku", "compute");
+  pending[2].resolve({ scope: "local-host", runId: "third", sampledAt: 2, cpuPercent: 12.3 });
+  pending[1].resolve({ scope: "remote-host", runId: "second", sampledAt: 1, cpuPercent: 88 });
+  await Promise.resolve();
+  assert.match(title(), /本机/);
+  assert.match(values(), /12.3%/);
+  assert.doesNotMatch(values(), /88.0%/);
+  room.gomoku({ phase: "finished", runId: "third" });
+  room.render("gomoku", "compute");
+  assert.doesNotMatch(values(), /12.3%/);
 });

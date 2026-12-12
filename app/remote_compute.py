@@ -14,7 +14,10 @@ DIGEST = re.compile(r"[a-f0-9]{64}\Z")
 CHECKPOINT = re.compile(r"\A[a-f0-9]{12}-latest\.pt\Z")
 MAX_SNAPSHOT = 65536
 MAX_FRAME = 4_000_000
-MODES = frozenset({"analysis", "analysis-custom", "gomoku", "training", "contribution", "check"})
+MODES = frozenset({
+    "analysis", "analysis-custom", "analysis-preinstalled", "analysis-preinstalled-custom",
+    "gomoku", "training", "contribution", "check", "metrics",
+})
 
 
 def safe_model_filename(filename, endings):

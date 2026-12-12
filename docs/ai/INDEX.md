@@ -14,7 +14,7 @@ GitHub 的 `Windows checks` 在针对 `main` 的 PR 和 `main` 更新时运行�
 | 对局与文件 | `app/desk.py` 管理开局、棋谱保存、复盘分支和权重导入。围棋与五子棋棋谱通过 `app/sgf.py` 统一导入导出 SGF（GM[1]/GM[4]），保留贴点、结果与姓名元数据。`app/game_library.py` 校验 `app/games/` 中的 JSON，并缓存按最后保存时间排序的摘要。围棋和五子棋局面由 `app/rules.py` 回放。Web 模式 `gomoku` 和 `gomoku15` 分别表示 9 路、15 路，棋谱用 `game=gomoku`、`size` 与对应的 `freestyle-9`/`freestyle-15` 或禁手规则 `renju-9`/`renju-15` 区分（开局可选禁手，默认关闭；黑棋三三/四四/长连拦截并提示具体原因）。旧棋谱缺省尺寸为 9。 |
 | 引擎与训练报告 | `app/engines.py` 接 KataGo 和五子棋权重。内置五子棋三档是原生多尺寸 FCN 第 20、80、200 轮，目录为 `app/models/gomoku-checkpoints/`。`app/coach.py` 生成提示，内置档及旧实验档的棋谱分析用第 200 轮。原版训练数据在 `app/runs/local-4060/`，新版权重的对局记录在 `app/runs/gomoku-v2-50-125-200/`。 |
 | KataGo 云端训练 | `app/cloud_training.py` 下载校验官方 OpenCL 客户端，管理 `contribute` 子进程及本机管道凭据；Web 和 Tk 共用该管理器。`docs/cloud-training.md` 记录参与方式、显卡与停止语义；`tests/test_cloud_training.py` 验证凭据、安装校验和动作。 |
-| 远程算力 | `app/remote_compute.py` 保留 OpenSSH 别名模式；`app/ssh_password.py` 解析 SSH 命令、核对主机指纹并支持按地址和端口确认密钥更换、准备轻量 worker、报告进度并按需同步模型，并在 PATH 之外探测棋习环境和常见 Conda Python（探测后实际运行验证版本）。`app/remote_install.py` 按用户点击安装所选缺失组件，固定下载来源并校验官方包；`tools/remote_worker.py` 按所选任务检查环境，验证五子棋小规模运算与围棋简短推理、在没有 FUSE 时解包 AppImage 并执行任务。围棋分析优先匹配原生运行库，下载独立 NVIDIA 运行库前须确认，也支持经过 GPU 检测的 OpenCL；界面支持一键依次准备缺失组件、必要时尝试 OpenCL 并在每项后重检。准备步骤见 `docs/remote-compute.md`，回归见 `tests/test_ssh_password.py` 和 `tests/test_remote_install.py`。 |
+| 远程算力 | Edge 入口仅使用 AutoDL lightvector/KataGo 1.18.2。`app/ssh_password.py` 处理主机指纹、SSH、SFTP、镜像检查和权重同步。`app/remote_install.py` 按需补齐独立的官方 CUDA 贡献引擎、Python 和 CUDA 版 PyTorch 环境。`tools/remote_worker.py` 验证镜像原生引擎、配置、模型哈希、真实推理和贡献后端，执行五子棋搜索与训练。`app/remote_compute.py` 封装任务协议。棋谱按 `KataGo/<版本>/<模型摘要>/preinstalled` 绑定续下。详见 `docs/remote-compute.md` 和 `tests/test_compute_ui.js`、`tests/test_remote_install.py`、`tests/test_ssh_password.py`。 |
 | 离线打包 | 运行 `runtime\python.exe -B tools\build_offline_zip.py`，产物为 `dist/棋习-Windows-x64-离线版.zip`。包根包含启动脚本、`app/` 和随包 `runtime/`，按资源清单收录内置权重、CPU 版 KataGo、界面和两代报告。 |
 
 改界面时，第 1 手落子、回放、分支、原局返回以及开局弹窗的选择都应通过本机接口验证。底图缓存在绘制层，棋规由 Python 后端执行。界面资源和模板均可离线加载。
@@ -50,6 +50,8 @@ Edge 首页和 Tk 共用 `Desk.refresh_recent_records` / `open_recent_record`。
 验证权重升级和旧棋谱时，可用离线版 Python 运行 `runtime\python.exe -B -m unittest discover -s tests -v`。迁移时用相同的 9×9 搜索、每手 64 次访问，对照第 200 轮与旧第 100 轮。Python `random.Random(1605)` 抽取 40 个四手开局，各换先一次，第 200 轮执黑和执白各得 40 胜。
 
 模型控制集中在 `Desk.selected_model`、`Desk.set_model_debug_settings` 和任务票号。分析、对弈和启动共用权重；关停会取消 AI 任务，KataGo 可重新启动，五子棋搜索在下一搜索批次响应取消。当前棋局不会重置。
+训练室的主机监控由 app/cloud_training.py 和 app/training.py 按任务绑定 app/compute_metrics.py。查看算力页时，app/ui/training-room.js 按棋种和运行编号查询。远端由 app/ssh_password.py 通过独立 SSH 通道请求 tools/remote_worker.py 的 metrics 模式，按需读取 Linux cgroup 和 NVIDIA 设备计数。测试见 tests/test_compute_metrics.py 和 tests/test_training_room.js。
+
 远程贡献的逐手局面由 `app/contribution_boards.py` 从 KataGo 官方 JSON 更新棋盘（含初始摆子、提子和停着），再通过 `cloudTraining.boards` 交给训练室的围棋贡献阶段绘制。
 
 Edge 自对弈训练由 `app/training.py` 执行，`app/ui/training.js` 只在训练页可见时轮询可视化数据；切到其他页面不暂停训练。生成的权重独立存放，且不自动激活。两条强化学习观测路径与验收步骤见[强化学习可视化](../rl-visualization.md)。三个工作负载可以分别配置 SSH 远程算力；参见[远程算力](../remote-compute.md)。

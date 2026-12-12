@@ -37,10 +37,13 @@
   <div class="compute-dialog-card lg-modal-card lg-glass">
   <form id="compute-form">
     <h2 id="compute-title">远程算力</h2>
-    <p>粘贴服务器提供的 SSH 命令并输入登录密码。连接后会自动准备棋习组件。</p>
-    <label>SSH 命令 <input name="command" maxlength="512" autocomplete="off" placeholder="ssh -p 22 user@example.com"></label>
+    <div class="compute-image">
+      <a href="https://www.autodl.art/i/lightvector/KataGo/1.18.2" target="_blank" rel="noopener noreferrer">在 AutoDL 创建实例 · lightvector/KataGo 1.18.2 ↗</a>
+      <p>选择 NVIDIA 显卡，以有卡模式开机。实例运行后，从控制台复制 SSH 指令和密码。</p>
+    </div>
+    <label>SSH 命令 <input name="command" maxlength="512" autocomplete="off" placeholder="ssh -p 端口 root@主机地址"></label>
     <label>SSH 密码 <input name="password" type="password" maxlength="512" autocomplete="off"></label>
-    <p class="compute-hint">首次连接只上传少量组件；对局模型在需要时同步。密码仅保存在本次运行的内存中。</p>
+    <p class="compute-hint">SSH 密码仅在本次运行期间保存在内存中。</p>
     <div id="compute-fingerprint" class="compute-fingerprint" hidden>
       <strong id="compute-key-title">请核对服务器指纹</strong>
       <code id="compute-old-key" hidden></code>
@@ -48,31 +51,10 @@
       <span>请与服务器提供方显示的 SHA-256 指纹比较，确认一致后再继续。</span>
     </div>
     <fieldset class="compute-roles"><legend>使用这台主机运行</legend>
-      <label><input type="checkbox" name="role-play" checked> 对局与分析</label>
-      <label><input type="checkbox" name="role-training" checked> 自对弈训练</label>
-      <label><input type="checkbox" name="role-contribution" checked> 官方贡献</label>
+      <label><input type="checkbox" name="role-play" checked> 对局与分析（两种棋）</label>
+      <label><input type="checkbox" name="role-training" checked> 五子棋训练</label>
+      <label><input type="checkbox" name="role-contribution" checked> 围棋官方贡献</label>
     </fieldset>
-    <fieldset id="compute-play-games" class="compute-roles"><legend>对局依赖检查与准备</legend>
-      <label><input type="checkbox" name="check-analysis" checked> 围棋</label>
-      <label><input type="checkbox" name="check-gomoku" checked> 五子棋</label>
-      <details class="go-backends">
-        <summary class="glass-control">查看围棋分析包版本</summary>
-        <div class="reveal-content">
-        <table>
-          <caption>KataGo v1.16.3 围棋分析 · Linux x86_64</caption>
-          <thead><tr><th scope="col">计算后端</th><th scope="col">官方包标注版本</th></tr></thead>
-          <tbody>
-            <tr><td>CUDA 12.8</td><td>cuDNN 9.8.0</td></tr>
-            <tr><td>CUDA 12.5</td><td>cuDNN 8.9.7</td></tr>
-            <tr><td>CUDA 12.1</td><td>cuDNN 8.9.7</td></tr>
-            <tr><td>OpenCL</td><td>OpenCL 1.2 及以上的 GPU 驱动</td></tr>
-          </tbody>
-        </table>
-        <p class="compute-hint">表中列出棋习接入的官方包。CUDA 和 cuDNN 是编译版本，其他小版本也可能可用，以实际推理为准。官方另有 TensorRT 和 CPU 包。</p>
-        </div>
-      </details>
-    </fieldset>
-    <p id="compute-play-note" class="compute-hint">对局算力同时作用于两种棋；棋种勾选只决定本次检查和准备的内容。</p>
     <p class="compute-hint">未勾选的任务保留原有设置；已经运行的任务不会迁移。</p>
     <div class="compute-actions compute-direct-actions">
       <button class="glass-control" id="compute-connect" type="button" data-variant="filled">连接并检查</button>
@@ -80,53 +62,14 @@
     </div>
     <p id="compute-check-result" role="status" hidden></p>
     <div id="compute-setup" class="compute-setup" hidden>
-      <strong>远程环境检查</strong>
-      <p class="compute-hint">选择需要的项目再下载。安装到服务器用户目录，不修改系统环境。</p>
-      <div id="compute-setup-python" class="compute-setup-row" hidden>
-        <span>Python 3.12</span><button id="compute-install-python" class="glass-control" type="button">下载并安装</button>
-      </div>
-      <div id="compute-setup-analysis" class="compute-setup-item" hidden>
-        <label>围棋分析引擎
-          <select name="analysis-backend">
-            <option value="auto">优先原生匹配（推荐）</option>
-            <option value="cuda128">CUDA 12.8 / cuDNN 9.8.0</option>
-            <option value="cuda125">CUDA 12.5 / cuDNN 8.9.7</option>
-            <option value="cuda121">CUDA 12.1 / cuDNN 8.9.7</option>
-            <option value="opencl">OpenCL</option>
-          </select>
-        </label>
-        <button id="compute-install-analysis" class="glass-control" type="button">下载并安装</button>
-        <span class="compute-hint">仅远程下围棋或复盘分析需要；原生匹配失败时，下载独立运行库前会询问。</span>
-      </div>
-      <div id="compute-setup-model" class="compute-setup-row" hidden>
-        <span>默认围棋模型</span><button id="compute-install-model" class="glass-control" type="button">准备并上传</button>
-      </div>
-      <div id="compute-setup-contribution" class="compute-setup-item" hidden>
-        <label>官方贡献引擎 <select name="katago-backend"><option value="opencl">OpenCL（通用）</option><option value="cuda">CUDA 12.1 / cuDNN 9.8.0</option><option value="rocm">ROCm 7.2.4</option></select></label>
-        <button id="compute-install-contribution" class="glass-control" type="button">下载并安装</button>
-      </div>
-      <div id="compute-setup-gomoku" class="compute-setup-item" hidden>
-        <label>五子棋训练环境 <select name="torch-backend"><option value="cpu">CPU</option><option value="cuda">NVIDIA CUDA 12.4</option><option value="rocm">AMD ROCm 6.2</option></select></label>
-        <button id="compute-install-gomoku" class="glass-control" type="button">下载并安装</button>
-        <span class="compute-hint">包含独立 Python、NumPy 和 PyTorch；GPU 版需服务器驱动兼容，可能需要数 GB 空间。</span>
-      </div>
-      <p id="compute-setup-note" class="compute-hint" hidden></p>
+      <p id="compute-download-hint" class="compute-hint">按需安装到服务器用户目录，不修改系统环境。</p>
       <p id="compute-install-status" role="status" hidden></p>
       <div class="compute-setup-actions">
-        <button id="compute-prepare-all" class="glass-control" type="button" data-variant="filled" hidden>准备所需缺失项</button>
+        <button id="compute-prepare-all" class="glass-control" type="button" data-variant="filled" hidden>补齐缺失依赖</button>
         <button id="compute-recheck" class="glass-control" type="button">重新检查</button>
       </div>
     </div>
     <p id="compute-error" role="alert" hidden></p>
-    <details class="compute-advanced"><summary class="glass-control">使用已配置的 SSH 别名</summary>
-      <div class="reveal-content">
-      <p>分别填写本机 SSH 配置中的别名；留空使用本机。应用后会替换全部任务设置。</p>
-      <label>对局与分析 <input name="play" maxlength="128" autocomplete="off" placeholder="本机"></label>
-      <label>自对弈训练 <input name="training" maxlength="128" autocomplete="off" placeholder="本机"></label>
-      <label>远程贡献 <input name="contribution" maxlength="128" autocomplete="off" placeholder="本机"></label>
-      <div class="compute-actions"><button class="glass-control" id="compute-check" type="button">测试别名</button><button class="glass-control" type="submit" data-variant="filled">应用别名</button></div>
-      </div>
-    </details>
     <div class="compute-actions">
       <button class="glass-control" id="compute-local" type="button">全部使用本机</button>
       <button class="glass-control" id="compute-cancel" type="button">关闭</button>
@@ -311,8 +254,7 @@
       <section id="room-compute-pane" class="report-panel" role="tabpanel" tabindex="0" hidden>
         <h2 class="report-panel-title">算力监控</h2>
         <dl id="room-compute-metrics" class="room-kpis"></dl>
-        <p class="dashboard-note">上方是任务自身的设备与吞吐；下方是这台电脑的系统负载，不是 SSH 主机或棋习独占用量。</p>
-        <h3 class="room-monitor-title">本机 CPU / GPU 利用率</h3>
+        <h3 id="room-host-title" class="room-monitor-title">CPU / GPU 利用率</h3>
         <dl id="room-host-metrics" class="room-kpis"></dl>
         <div id="room-host-trend"></div>
       </section>

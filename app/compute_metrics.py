@@ -1,8 +1,9 @@
-"""Lazy, local host compute telemetry. Never infer a percentage from app activity."""
+"""Demand-driven telemetry for the host executing one training job. Never infer a percentage from app activity."""
 from __future__ import annotations
 
 import ctypes
 from ctypes import wintypes
+from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -158,9 +159,68 @@ def _host_gpu():
     return None, None
 
 
+def _container_cpu(root=Path("/sys/fs/cgroup")):
+    """Return cumulative busy seconds and the instance quota, for cgroup v1 or v2."""
+    try:
+        if (root / "cpu.max").is_file():
+            quota, period = (root / "cpu.max").read_text().split()
+            stats = dict(row.split() for row in (root / "cpu.stat").read_text().splitlines())
+            usage = int(stats["usage_usec"]) / 1e6
+        else:
+            quota = (root / "cpu/cpu.cfs_quota_us").read_text()
+            period = (root / "cpu/cpu.cfs_period_us").read_text()
+            usage = int((root / "cpuacct/cpuacct.usage").read_text()) / 1e9
+        cores = int(quota) / int(period)
+        if cores > 0 and usage >= 0:
+            return time.monotonic(), usage, cores
+    except (OSError, KeyError, ValueError, ZeroDivisionError, OverflowError):
+        pass
+    return None
+
+
+def _container_percent(before, after):
+    if before is None or after is None or before[2] != after[2]:
+        return None
+    elapsed, busy = after[0] - before[0], after[1] - before[1]
+    if elapsed <= 0 or busy < 0:
+        return None
+    return round(min(100.0, 100 * busy / (elapsed * after[2])), 1)
+
+
+def instance_samples():
+    """Sample in the remote worker only while the SSH client requests frames."""
+    previous, host = _container_cpu(), _host_cpu()
+    time.sleep(0.5)
+    while True:
+        current, after = _container_cpu(), _host_cpu()
+        value = _container_percent(previous, current) if current else _cpu_percent(host, after)
+        previous, host = current, after
+        gpu, _ = _host_gpu()
+        yield {"cpuPercent": value, "cpuCores": current[2] if current else None, "gpuPercent": gpu}
+
+
+def _remote_values(frame):
+    if not isinstance(frame, dict) or not {"cpuPercent", "gpuPercent", "cpuCores"} <= frame.keys():
+        raise ValueError("远程采样格式无效")
+    cpu, gpu, cores = (frame.get(key) for key in ("cpuPercent", "gpuPercent", "cpuCores"))
+    for value, maximum in ((cpu, 100), (gpu, 100), (cores, 65536)):
+        if value is not None and (type(value) not in (int, float) or not 0 <= value <= maximum):
+            raise ValueError("远程采样超出范围")
+    now = time.time()
+    return dict(cpuPercent=cpu, cpuCores=cores, sampledAt=now, gpuPercent=gpu,
+                gpuSource="nvidia-smi" if gpu is not None else None,
+                gpuScope="busiest-device" if gpu is not None else None,
+                gpuSampledAt=now if gpu is not None else None, failed=False)
+
+
 class ComputeMetrics:
     """Start on the first snapshot request, pause after no demand, and close explicitly."""
-    def __init__(self, *, cpu=_host_cpu, gpu=_host_gpu, interval=1.0, gpu_interval=5.0, idle_timeout=12.0):
+    def __init__(self, *, cpu=_host_cpu, gpu=_host_gpu, interval=1.0, gpu_interval=5.0, idle_timeout=12.0,
+                 remote=None, run_id=None):
+        self.remote = remote
+        self.run_id = run_id
+        address = getattr(remote, "address", None)
+        self.host = f"{address.host}:{address.port}" if address else None
         self._cpu = cpu
         self._gpu = gpu
         self._interval = interval
@@ -173,7 +233,8 @@ class ComputeMetrics:
         self._reset()
 
     def _reset(self):
-        self._state = {"scope": "local-host", "sampledAt": None, "cpuPercent": None,
+        self._state = {"scope": "remote-host" if self.remote is not None else "local-host",
+                       "host": self.host, "runId": self.run_id, "failed": False, "cpuCores": None, "sampledAt": None, "cpuPercent": None,
                        "gpuPercent": None, "gpuSource": None, "gpuScope": None, "gpuSampledAt": None}
 
     def snapshot(self):
@@ -186,31 +247,59 @@ class ComputeMetrics:
             return dict(self._state)
 
     def _run(self):
-        previous = self._cpu()
-        last_gpu_probe = float("-inf")
         try:
-            while not self._closed.wait(self._interval):
-                now = time.monotonic()
-                with self._lock:
-                    if now - self._last_request >= self._idle_timeout:
-                        break
-                after = self._cpu()
-                value = _cpu_percent(previous, after)
-                previous = after
-                with self._lock:
-                    self._state.update(cpuPercent=value, sampledAt=time.time())
-                if now - last_gpu_probe >= self._gpu_interval and not self._closed.is_set():
-                    amount, source = self._gpu()
-                    last_gpu_probe = time.monotonic()
-                    with self._lock:
-                        self._state.update(gpuPercent=amount, gpuSource=source, gpuScope=GPU_SOURCES.get(source),
-                                           gpuSampledAt=time.time() if amount is not None else None)
+            if self.remote is None:
+                self._local_loop()
+            else:
+                self._remote_loop()
         finally:
             with self._lock:
                 self._worker = None
 
-    def close(self):
+    def _remote_loop(self):
+        while not self._closed.is_set():
+            try:
+                with self.remote.metrics_reader(self._closed) as read:
+                    while not self._closed.is_set():
+                        with self._lock:
+                            if time.monotonic() - self._last_request >= self._idle_timeout:
+                                return
+                        values = _remote_values(read())
+                        with self._lock:
+                            self._state.update(values)
+                        if self._closed.wait(self._interval):
+                            return
+            except (OSError, EOFError, RuntimeError, ValueError, ImportError, RecursionError):
+                with self._lock:
+                    self._reset()
+                    self._state["failed"] = True
+                if self._closed.wait(3) or time.monotonic() - self._last_request >= self._idle_timeout:
+                    return
+
+    def _local_loop(self):
+        previous = self._cpu()
+        last_gpu_probe = float("-inf")
+        while not self._closed.wait(self._interval):
+            now = time.monotonic()
+            with self._lock:
+                if now - self._last_request >= self._idle_timeout:
+                    break
+            after = self._cpu()
+            value = _cpu_percent(previous, after)
+            previous = after
+            with self._lock:
+                self._state.update(cpuPercent=value, sampledAt=time.time())
+            if now - last_gpu_probe >= self._gpu_interval and not self._closed.is_set():
+                amount, source = self._gpu()
+                last_gpu_probe = time.monotonic()
+                with self._lock:
+                    self._state.update(gpuPercent=amount, gpuSource=source, gpuScope=GPU_SOURCES.get(source),
+                                       gpuSampledAt=time.time() if amount is not None else None)
+
+    def close(self, *, wait=True):
         self._closed.set()
+        if not wait:
+            return
         with self._lock:
             worker = self._worker
         if worker is not None:

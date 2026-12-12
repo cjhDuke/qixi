@@ -23,6 +23,19 @@ from setup_katago import VERSION
 
 
 class RemoteModelIntegrationTests(unittest.TestCase):
+    def test_preinstalled_go_model_records_real_engine_and_model_identity(self):
+        profile = {"id": "a" * 24, "version": "v1.18.2", "modelSha256": "b" * 64,
+                   "suggestedThreads": 24, "backend": "cuda", "provider": "preinstalled"}
+        remote = SimpleNamespace(alias="compute", analysis_profile=profile)
+        registry = engines.Engines()
+        registry.remote = remote
+        path, version = registry.go_model("KataGo")
+        self.assertEqual(path, engines.ASSETS / engines.NETWORK)
+        self.assertEqual(version, "KataGo/v1.18.2/" + "b" * 12 + "/preinstalled")
+        engine = engines.KataGo(remote)
+        self.assertEqual(engine._model_key()[2:], (
+            "default", "preinstalled", profile["id"], profile["version"], profile["modelSha256"]))
+
     def test_remote_go_default_does_not_require_local_weight(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(engines, "ASSETS", Path(folder)):
             remote = MagicMock(alias="compute")

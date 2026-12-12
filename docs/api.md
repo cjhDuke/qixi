@@ -129,20 +129,20 @@ HTTP 处理线程把动作排进队列。Tk 每 40 ms 在主线程处理队列�
 
 同一训练任务由实时快照的 `runId` 与报告的 `id` 关联。`GET /api/training-reports` 沿用环回会话鉴权，返回 `{"runs":[...]}`，仅列出最近 30 份通过校验的终态记录。条目含起止时间、状态、计划与完成轮次、局数、样本、损失、耗时、计算位置、相对权重路径及本机结果清单路径；不接受路径参数、也不直接提供文件下载。
 
-`setRemoteCompute` 接受 `play`、`training`、`contribution` 三个 SSH Host 别名字符串，空串表示本机。当前会话的配置在 `remoteCompute` 快照字段中发布；`POST /api/compute-check` 仅在用户点击测试时对 `{"alias":"qixi-gpu"}` 发起 SSH 能力检查。配置本身不包含凭据、不主动连接，也不迁移已经启动的训练任务。对局 AI 正忙时禁止切换其算力，避免已有计算结果混入新配置。
+`setRemoteCompute` 仅接受 play、training、contribution 全为空串，用于恢复本机。对局 AI 正忙时禁止切换对局算力。远程连接只走指定镜像的 SSH 密码直连流程。
 
-`POST /api/compute-connect` 接受 `command`、`password`、`fingerprint` 三个字符串、可选的 32 位十六进制 `progressId`，以及可选的 `checks`。`checks` 须完整包含 `analysis`、`gomoku`、`training`、`contribution` 四个布尔值，至少一项为真；省略时沿用全部检查。首次遇到未知主机时，在发送密码前返回 409 和 `fingerprint`；用户核对后再次提交该指纹。已知主机密钥变更时返回 409 和新指纹及原指纹 `previousFingerprint`。用户确认后同时提交这两个字符串，原记录与新主机密钥均核对一致且登录成功后才更新记录。验证成功后自动准备轻量的远端工作目录，返回 `sessionId`、`host` 和 `capabilities`。`sessionId` 是仅在本机短暂有效的随机引用，指向只保存在内存中的认证信息。`POST /api/compute-connect-progress` 按 `progressId` 查询阶段；`POST /api/compute-connect-cancel` 取消同一连接并关闭已建立的 SSH 会话。默认围棋和五子棋权重在实际使用时按需同步，官方贡献不需要这些对局权重。
+`POST /api/compute-connect` 接受 `command`、`password`、`fingerprint` 三个字符串、可选的 32 位十六进制 `progressId`，以及可选的 `checks`。`checks` 须完整包含 `analysis`、`gomoku`、`training`、`contribution` 四个布尔值，至少一项为真；省略时沿用全部检查。首次遇到未知主机时，在发送密码前返回 409 和 `fingerprint`；用户核对后再次提交该指纹。已知主机密钥变更时返回 409 和新指纹及原指纹 `previousFingerprint`。用户确认后同时提交这两个字符串，原记录与新主机密钥均核对一致且登录成功后才更新记录。验证成功后自动准备轻量的远端工作目录，返回 `sessionId`、`host` 和 `capabilities`。`sessionId` 是仅在本机短暂有效的随机引用，指向只保存在内存中的认证信息。`POST /api/compute-connect-progress` 按 `progressId` 查询阶段；`POST /api/compute-connect-cancel` 取消同一连接并关闭已建立的 SSH 会话。默认围棋模型来自镜像，五子棋及自选权重按需同步。
 
-`capabilities.checked` 返回实际检查的任务；未选择的项目不启动对应引擎、不检查模型或导入 PyTorch。`requirements` 另区分 Python、分析引擎、默认模型、贡献引擎、PyTorch 和 Linux memfd；缺少 Python 时 SSH 连接仍可返回。选中五子棋或训练时比较有限数量的现有解释器，优先选择能通过小规模运算的 GPU 环境，训练额外检查反向传播。分析引擎和模型齐备时执行简短推理。官方贡献检查版本、memfd 和官网 TCP 443，账号登录与实际上传保持未验证。`diskFreeBytes` 为工作目录所在磁盘的可用空间。
+`capabilities.autoDL` 标识镜像模式，`gpuVisible` 表示驱动能枚举 NVIDIA 设备。`checked` 记录实际检查范围，界面对局同时选择 analysis 与 gomoku。缺少 Python 时也返回检查范围，允许安装。五子棋实测 GPU 运算，训练额外检查反向传播。围棋默认使用镜像预装 CUDA 引擎和模型，`requirements` 中的 analysisProvider、analysisVersion、analysisActiveBackend、analysisSuggestedThreads、analysisModelSha256 和 analysisProfileId 描述已验证组合。启动时重新核对摘要。contributionRevision 返回已核对的官方贡献引擎 Git 提交，contributionRun 表示 GTP 加载网络成功，contributionNetwork 表示官网 TCP 443 可达。账号登录和上传需在训练室实际执行。
 
-`cudaVersion`、`cudnnVersion`、`hipVersion` 公布 PyTorch 检测结果；`gpuVendor` 为独立探测到的显卡厂商。`requirements.analysisBackend` 优先返回与系统库匹配的 `cuda128`、`cuda125` 或 `cuda121`，也可根据 NVIDIA 驱动与设备计算能力返回 `cuda121managed`、`cuda128managed`，或在检测到可用 OpenCL GPU 时返回 `opencl`；无法确认时为空串。`requirements.analysisManagedBackend` 是可用的独立 CUDA 运行库方案（未知时为空），供系统库方案失败时继续尝试；`requirements.analysisOpenclGpu` 表示是否检测到可用、支持 OpenCL 1.2 的 GPU，`analysisActiveBackend` 是已准备的分析引擎实际版本（未知时为空）。PyTorch 私有运行库不作为引擎系统库可用的证据，安装后仍需真实推理检查。
+远程贡献固定使用 CUDA，本机贡献保留 backend 和 device 选项。贡献配置在远端通过 Linux memfd 传递，账号不进入状态快照。
 
-`POST /api/compute-install` 接受 `sessionId`、`component`、`variant`，只在用户点击时启动对应后台任务并返回随机 `jobId`。项目白名单为 `python`、`analysis`、`model`、`contribution`、`gomoku`，后端也采用固定白名单。`analysis` 的 `variant` 为 `opencl`、`cuda121`、`cuda125`、`cuda128`、`cuda121managed` 或 `cuda128managed`；自动模式下载 managed 变体前先由界面确认。managed 变体会在该引擎目录内准备已固定版本和哈希的 NVIDIA 运行库。自动模式仅在 GPU 检测支持时选择 OpenCL，CUDA 安装或推理失败后可尝试 OpenCL。`POST /api/compute-install-status` 接受 `jobId`，返回进度和状态；成功后附带重新检查结果和新的 `sessionId`。失败时返回错误及可供重试的新会话引用。`POST /api/compute-refresh` 接受 `sessionId` 和可选的 `checks`，返回重新检查结果。安装任务沿用该会话最近一次的检查范围。安装包来源、校验和及远程路径不由 UI 提供，密码不进入任务状态。
+`POST /api/compute-install` 接受 sessionId、component、variant。镜像会话仅支持 python 搭配空字符串、gomoku 搭配 cu130、contribution 搭配 cuda132。返回 jobId，使用 `POST /api/compute-install-status` 轮询。成功返回重新检查结果和新 sessionId，安装失败时可使用返回的新会话重试。`POST /api/compute-refresh` 接受 sessionId 和可选 checks，更新检查范围、结果和会话。
 
-`setRemotePasswordCompute` 接受 `sessionId` 和 `roles`；`roles` 必须完整包含 `play`、`training`、`contribution` 三个布尔值，至少一项为 `true`。被选任务使用已准备好的主机，其他任务保留原设置；新直连会话必须与最近检查范围一致，且所选检查均通过才能应用。`remoteCompute` 仍只公布各任务的主机显示名称，`remoteComputeType` 分别为 `local`、`alias` 或 `password`；均不包含密码。远程主机指纹仅追加保存在当前工作树的 `app/models/remote-ssh/known-hosts.jsonl`，主机指纹变化时拒绝连接。
+`setRemotePasswordCompute` 接受 `sessionId` 和 `roles`；`roles` 必须完整包含 `play`、`training`、`contribution` 三个布尔值，至少一项为 `true`。被选任务使用已准备好的主机，其他任务保留原设置；新直连会话必须与最近检查范围一致，且所选检查均通过才能应用。`remoteCompute` 仍只公布各任务的主机显示名称，`remoteComputeType` 为 `local` 或 `password`；均不包含密码。远程主机指纹仅追加保存在当前工作树的 `app/models/remote-ssh/known-hosts.jsonl`，主机指纹变化时拒绝连接。
 
 ### 本机训练评估与算力
 
-- GET /api/host-metrics 在本机会话鉴权后返回 CPU、GPU 百分比及各自采样时间。GPU 来源明确为 Windows 最忙 GPU 引擎或 NVIDIA 最忙设备，缺失为 null。
+- GET /api/host-metrics?mode=go 查询正在执行的围棋贡献，mode=gomoku 查询正在执行的五子棋训练。省略查询参数沿用围棋入口。接口需要本机会话鉴权，只接受这两个任务选择，不接受主机地址或命令。scope 取 local-host、remote-host 或 idle。活动任务返回 runId、host、cpuPercent、cpuCores、gpuPercent、gpuScope、gpuSource、sampledAt、gpuSampledAt 和 failed。host 只包含远端地址和端口，cpuCores 是容器 CPU 配额，缺失时 CPU 按整机计。GPU 来源为 Windows 最忙引擎或 NVIDIA 最忙可见设备。采样值不可用时为 null，断线不切换采样主机。cloudTraining.runId 为活动贡献会话标识，和训练的 runId 一样用于丢弃迟到的采样。
 - GET /api/training-evaluation?runId=… 查询训练任务的当前或持久结果；POST /api/training-evaluation 只接受 action（start 或 stop）与 runId。评估和五子棋训练不可并行启动；仅接受有效本机训练任务的已完成轮次权重。
 - Web 动作 importTrainingWeight 只接受 runId，返回训练模型标识 trainingWeight 或可读的 trainingWeightError，不接受浏览器传入路径，不改变当前棋局。newGame 的可选布尔字段 followChosen 仅用于显式选择本机自选五子棋模型，确认新局时才清除五子棋的调试覆盖。

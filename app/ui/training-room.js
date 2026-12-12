@@ -96,9 +96,9 @@
     return mode === "go" ? adaptGo(raw, configured) : adaptGomoku(raw, configured);
   }
 
-  function shouldMonitor(mode, pane, cloud) {
-    return mode === "go" && pane === "compute"
-      && ["starting", "running", "stopping"].includes(cloud?.phase);
+  function shouldMonitor(mode, pane, task) {
+    return (mode === "go" || mode === "gomoku") && pane === "compute"
+      && ["starting", "running", "stopping"].includes(task?.phase);
   }
 
   function create(doc, api) {
@@ -106,7 +106,7 @@
     const snapshots = { go: null, gomoku: null }, config = { go: null, gomoku: null };
     const keys = new WeakMap();
     const utilization = [];
-    let monitorTimer, monitoring = false, monitorGeneration = 0;
+    let monitorTimer, monitoring, monitorGeneration = 0;
     function node(tag, text, className) {
       const elem = doc.createElement(tag);
       if (text !== undefined) elem.textContent = text;
@@ -161,17 +161,27 @@
     }
 
     function renderHost(sample, failed = false) {
+      const remote = sample?.scope === "remote-host";
+      const origin = remote ? "远程实例" : sample?.scope === "local-host" ? "本机" : "";
+      const host = remote && sample.host ? " · " + sample.host : "";
+      byId("room-host-title").textContent = (origin ? origin + " " : "") + "CPU / GPU 利用率" + host;
+      const cpuLabel = sample?.cpuCores ? "CPU · 实例配额 " + sample.cpuCores + " 核"
+        : remote ? "CPU · 远程整机" : origin ? "CPU · 整机" : "CPU";
       const percent = value => finite(value) ? value.toFixed(1) + "%" : "—";
       const gpuLabel = sample?.gpuScope === "busiest-engine" ? "GPU · 最忙引擎"
         : sample?.gpuScope === "busiest-device" ? "GPU · 最忙设备" : "GPU";
       patch("room-host-metrics", [
-        ["CPU · 整机", percent(sample?.cpuPercent)], [gpuLabel, percent(sample?.gpuPercent)],
+        [cpuLabel, percent(sample?.cpuPercent)], [gpuLabel, percent(sample?.gpuPercent)],
       ], metricRows);
       const trail = utilization.map(entry => [entry.sampledAt, entry.cpuPercent, entry.gpuPercent, entry.gpuSampledAt]);
-      patch("room-host-trend", { trail, failed, hasGpu: finite(sample?.gpuPercent), source: sample?.gpuSource }, data => {
-        const meta = data.failed ? "采样接口暂不可用。"
-          : data.hasGpu ? "GPU 按 " + (data.source === "nvidia-smi" ? "NVIDIA 设备计数" : "Windows 最忙引擎") + " 显示。"
-            : "未读取到有效 GPU 计数，空白不代表 0%。";
+      patch("room-host-trend", { trail, failed, origin, active: !!monitoring, hasGpu: finite(sample?.gpuPercent),
+        source: sample?.gpuSource }, data => {
+        const meta = !data.active ? "任务启动后显示执行主机的负载。"
+          : data.failed ? "暂时无法读取执行主机的负载，正在重试。"
+          : !data.trail.length ? "正在读取执行主机的负载…"
+          : !data.hasGpu ? "暂时无法读取 GPU 利用率。"
+          : data.source === "nvidia-smi" ? "GPU 显示可见 NVIDIA 设备中的最高利用率。"
+          : "GPU 显示 Windows 最忙引擎的利用率。";
         const note = node("p", meta, "dashboard-note");
         if (!data.trail.length) return [note];
         const svg = (tag, attrs = {}) => {
@@ -179,7 +189,7 @@
           for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
           return n;
         };
-        const graph = svg("svg", { viewBox: "0 0 600 158", role: "img", "aria-label": "近 40 次本机 CPU 与 GPU 采样", class: "room-trend" });
+        const graph = svg("svg", { viewBox: "0 0 600 158", role: "img", "aria-label": "近 40 次" + data.origin + " CPU 与 GPU 采样", class: "room-trend" });
         for (const mark of [0, 50, 100]) {
           const y = 127 - mark;
           const label = svg("text", { x: 42, y: y + 4, "text-anchor": "end" });
@@ -213,21 +223,31 @@
       });
     }
 
-    function monitor(active) {
-      if (monitoring === active) return;
-      monitoring = active;
+    function monitor(mode, pane) {
+      const task = snapshots[mode];
+      const active = shouldMonitor(mode, pane, task);
+      const key = active ? mode + ":" + task.runId : null;
+      if (monitoring === key) return;
+      monitoring = key;
       const revision = ++monitorGeneration;
       clearTimeout(monitorTimer);
+      utilization.length = 0;
+      renderHost(null);
       if (!active) return;
       async function sample() {
         try {
-          const reading = await api("/api/host-metrics");
+          const reading = await api("/api/host-metrics?mode=" + mode);
           if (revision !== monitorGeneration) return;
+          if (reading.runId !== task.runId || reading.scope === "idle") {
+            utilization.length = 0;
+            renderHost(null);
+            return;
+          }
           if (finite(reading.sampledAt) && reading.sampledAt !== utilization.at(-1)?.sampledAt) {
             if (utilization.length === 40) utilization.shift();
             utilization.push(reading);
           }
-          renderHost(reading);
+          renderHost(reading, reading.failed);
         } catch {
           if (revision === monitorGeneration) renderHost(null, true);
         } finally {
@@ -238,6 +258,7 @@
     }
 
     function render(mode, pane) {
+      monitor(mode, pane);
       const vm = adapt(mode, snapshots[mode], config[mode]);
       if (pane === "overview") {
         patch("room-kpis", vm.kpis, metricRows);

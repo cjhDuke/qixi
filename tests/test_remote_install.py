@@ -362,14 +362,18 @@ class RemoteInstallTests(unittest.TestCase):
              patch.object(worker, "_opencl_gpu_available") as opencl_probe, \
              patch.object(worker, "_test_torch") as torch_probe, \
              patch.object(worker, "memfd_available", return_value=True), \
+             patch.object(worker, "_test_contribution_backend",
+                          return_value=(True, "已通过真实 GPU 后端和模型加载自检。")) as backend_probe, \
              patch.object(worker, "_contribution_network", return_value=True), \
              contextlib.redirect_stdout(output):
             worker.check(selected)
         status = json.loads(output.getvalue())
         self.assertEqual(status["checked"], selected)
         self.assertTrue(status["contribution"])
+        self.assertTrue(status["requirements"]["contributionRun"])
         self.assertIsNone(status["requirements"]["torch"])
         katago.assert_called_once_with("contribution")
+        backend_probe.assert_called_once_with("/fake/katago")
         analysis_probe.assert_not_called()
         managed_probe.assert_not_called()
         opencl_probe.assert_not_called()
@@ -403,6 +407,115 @@ class RemoteInstallTests(unittest.TestCase):
         torch_probe.assert_not_called()
         go_probe.assert_not_called()
         network.assert_not_called()
+
+    def test_preinstalled_katago_profile_is_discovered_from_the_host_image(self):
+        spec = importlib.util.spec_from_file_location("test_preinstalled_profile_worker", ROOT / "tools" / "remote_worker.py")
+        worker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(worker)
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            engine = home / "work/data/bins/CUDA"
+            config = home / "work/data/configs/default_gtp.cfg"
+            model = home / "work/data/weights/b11c768nbttf.bin.gz"
+            engine.parent.mkdir(parents=True)
+            config.parent.mkdir(parents=True)
+            model.parent.mkdir(parents=True)
+            engine.write_bytes(b"engine")
+            config.write_text("numAnalysisThreads = 1\n", encoding="utf-8")
+            model.write_bytes(b"image model")
+            (home / "ssh.sh").write_text(
+                "/root/work/data/bins/CUDA analysis -config /root/work/data/configs/default_gtp.cfg "
+                "-model /root/work/data/weights/b11c768nbttf.bin.gz\n",
+                encoding="utf-8")
+            version = SimpleNamespace(stdout=b"KataGo v1.18.2\nUsing CUDA backend\n", returncode=0)
+            with patch.object(worker.Path, "home", return_value=home), \
+                 patch.object(worker.shutil, "which", return_value=None), \
+                 patch.object(worker.os, "access", return_value=True), \
+                 patch.object(worker, "_nvidia_gpu_names", return_value=["NVIDIA GeForce RTX 4090"]), \
+                 patch.object(worker.subprocess, "run", return_value=version):
+                profile = worker._preinstalled_profile()
+        self.assertIsNotNone(profile)
+        self.assertRegex(profile["id"], r"^[a-f0-9]{24}$")
+        self.assertEqual(profile["version"], "v1.18.2")
+        self.assertEqual(profile["backend"], "cuda")
+        self.assertEqual(profile["suggestedThreads"], 24)
+        self.assertEqual(profile["modelSha256"],
+                         hashlib.sha256(b"image model").hexdigest())
+        self.assertTrue(profile["gpuReady"])
+
+    def test_preinstalled_katago_without_a_visible_gpu_fails_fast(self):
+        spec = importlib.util.spec_from_file_location("test_preinstalled_no_gpu_worker", ROOT / "tools" / "remote_worker.py")
+        worker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(worker)
+        selected = {"analysis": True, "gomoku": False, "training": False, "contribution": False}
+        profile = {"id": "", "executable": "/host/CUDA", "config": "/host/default.cfg",
+                   "model": "/host/model.bin.gz", "version": "v1.18.2", "modelSha256": "",
+                   "backend": "cuda", "gpuName": "", "suggestedThreads": 8, "gpuReady": False}
+        output = io.StringIO()
+        with patch.object(worker, "_nvidia_gpu_names", return_value=[]), \
+             patch.object(worker, "_gpu_vendor", return_value=""), \
+             patch.object(worker, "_preinstalled_profile", return_value=profile), \
+             patch.object(worker, "_opencl_gpu_available", return_value=False), \
+             patch.object(worker, "_test_go_analysis") as go_probe, \
+             contextlib.redirect_stdout(output):
+            worker.check(selected)
+        status = json.loads(output.getvalue())
+        self.assertFalse(status["analysis"])
+        self.assertEqual(status["requirements"]["analysisProvider"], "preinstalled")
+        self.assertFalse(status["requirements"]["analysisGpuReady"])
+        self.assertIn("没有可见的 NVIDIA GPU", status["details"]["analysis"])
+        go_probe.assert_not_called()
+
+    def test_preinstalled_katago_reports_verified_profile_after_smoke(self):
+        spec = importlib.util.spec_from_file_location("test_preinstalled_ready_worker", ROOT / "tools" / "remote_worker.py")
+        worker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(worker)
+        selected = {"analysis": True, "gomoku": False, "training": False, "contribution": False}
+        profile = {"id": "a" * 24, "executable": "/host/CUDA", "config": "/host/default.cfg",
+                   "model": "/host/model.bin.gz", "version": "v1.18.2", "modelSha256": "b" * 64,
+                   "backend": "cuda", "gpuName": "NVIDIA GeForce RTX 4090",
+                   "suggestedThreads": 24, "gpuReady": True}
+        output = io.StringIO()
+        with patch.object(worker, "_nvidia_gpu_names", return_value=[profile["gpuName"]]), \
+             patch.object(worker, "_preinstalled_profile", return_value=profile), \
+             patch.object(worker, "_opencl_gpu_available", return_value=False), \
+             patch.object(worker, "_test_go_analysis", return_value=(True, "已通过")) as go_probe, \
+             contextlib.redirect_stdout(output):
+            worker.check(selected)
+        status = json.loads(output.getvalue())
+        requirements = status["requirements"]
+        self.assertTrue(status["analysis"])
+        self.assertEqual(requirements["analysisProvider"], "preinstalled")
+        self.assertEqual(requirements["analysisVersion"], "v1.18.2")
+        self.assertEqual(requirements["analysisProfileId"], "a" * 24)
+        self.assertEqual(requirements["analysisModelSha256"], "b" * 64)
+        self.assertEqual(requirements["analysisSuggestedThreads"], 24)
+        self.assertTrue(requirements["analysisGpuReady"])
+        go_probe.assert_called_once_with(
+            "/host/CUDA", "/host/model.bin.gz", config="/host/default.cfg", threads=24)
+
+    def test_preinstalled_katago_uses_the_image_config_model_and_thread_budget(self):
+        spec = importlib.util.spec_from_file_location("test_preinstalled_launch_worker", ROOT / "tools" / "remote_worker.py")
+        worker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(worker)
+        profile = {"id": "a" * 24, "executable": "/host/CUDA",
+                   "config": "/host/default_gtp.cfg", "model": "/host/model.bin.gz",
+                   "version": "v1.18.2", "modelSha256": "b" * 64,
+                   "backend": "cuda", "gpuName": "NVIDIA GeForce RTX 4090",
+                   "suggestedThreads": 24, "gpuReady": True}
+        with patch.object(worker, "read_exec_frame", return_value={"profileId": profile["id"]}), \
+             patch.object(worker, "_preinstalled_profile", return_value=profile), \
+             patch.object(worker.os, "chdir"), \
+             patch.object(worker.os, "execv") as run:
+            worker.analysis_preinstalled()
+        args = run.call_args.args[1]
+        self.assertEqual(args[: 6], [
+            "/host/CUDA", "analysis", "-config", "/host/default_gtp.cfg",
+            "-model", args[5],
+        ])
+        self.assertEqual(args[5].replace("\\", "/"), "/host/model.bin.gz")
+        self.assertIn("numSearchThreads=24", args[-1])
+        self.assertNotIn("numSearchThreadsPerAnalysisThread", args[-1])
 
     def test_selected_training_reuses_an_existing_gpu_python(self):
         selected = {"analysis": False, "gomoku": False, "training": True, "contribution": False}
@@ -880,23 +993,94 @@ class RemoteInstallTests(unittest.TestCase):
         self.assertFalse(status["contribution"])
         self.assertIn("AppImage", status["details"]["contribution"])
 
-    def test_newest_installed_katago_backend_is_selected(self):
-        spec = importlib.util.spec_from_file_location("test_install_worker_order", ROOT / "tools" / "remote_worker.py")
+    def test_autodl_contribution_never_falls_back_to_image_build(self):
+        spec = importlib.util.spec_from_file_location("image_worker", ROOT / "tools/remote_worker.py")
+        worker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(worker)
+        with tempfile.TemporaryDirectory() as folder, patch.object(worker.Path, "home", return_value=Path(folder)):
+            image = Path(folder) / "work/data/bins/CUDA"
+            image.parent.mkdir(parents=True)
+            image.write_bytes(b"image")
+            with patch.object(worker.os, "access", return_value=True):
+                self.assertEqual(worker.katago("analysis"), str(image))
+            with self.assertRaises(FileNotFoundError):
+                worker.katago("contribution")
+            managed = Path(folder) / ".qixi/managed/katago-contribution-cuda132-test"
+            managed.mkdir(parents=True)
+            (managed / ".qixi-ready").touch()
+            exe = managed / "katago"
+            exe.write_bytes(b"official")
+            with self.assertRaises(FileNotFoundError):
+                worker.katago("contribution")
+            output = ("KataGo v1.18.2\nGit revision: {}\nUsing CUDA backend\n"
+                      "Compiled to support contributing to online distributed selfplay\n")
+            with (patch.object(worker, "CONTRIBUTION_SHA256", hashlib.sha256(b"official").hexdigest()),
+                  patch.object(worker.subprocess, "run") as run):
+                run.return_value = SimpleNamespace(returncode=0, stdout=output.format("d91ea855110dae53").encode())
+                with self.assertRaises(RuntimeError):
+                    worker.katago("contribution")
+                run.return_value = SimpleNamespace(returncode=0, stdout=output.format(worker.CONTRIBUTION_REVISION).encode())
+                self.assertEqual(worker.katago("contribution"), str(exe))
+
+    def test_contribution_selection_prefers_cuda_for_an_nvidia_host(self):
+        spec = importlib.util.spec_from_file_location("test_contribution_backend_order", ROOT / "tools" / "remote_worker.py")
         worker = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(worker)
 
-        class VirtualPath:
-            def __init__(self, name): self.name = name
-            def __truediv__(self, name): return VirtualPath(self.name + "/" + name)
-            def is_dir(self): return True
-            def is_file(self): return True
-            def __str__(self): return self.name
+        with tempfile.TemporaryDirectory() as folder:
+            opencl = Path(folder) / "katago-contribution-opencl-new/katago"
+            cuda = Path(folder) / "work/data/bins/CUDA"
+            opencl.parent.mkdir(parents=True)
+            cuda.parent.mkdir(parents=True)
+            opencl.write_bytes(b"opencl")
+            cuda.write_bytes(b"cuda")
 
-        old = VirtualPath("katago-contribution-opencl-0000000000000001-11111111")
-        new = VirtualPath("katago-contribution-cuda-0000000000000002-22222222")
-        with patch.object(worker.Path, "glob", return_value=[old, new]), patch.object(worker.os, "access", return_value=True):
-            result = worker.katago("contribution")
-        self.assertIn("contribution-cuda", result)
+            def version(command, **_):
+                backend = "OpenCL" if "opencl" in str(command[0]).lower() else "CUDA"
+                output = (f"KataGo v1.18.2\nUsing {backend} backend\n"
+                          "Compiled to support contributing to online distributed selfplay\n")
+                return SimpleNamespace(returncode=0, stdout=output.encode("utf-8"))
+
+            with patch.object(worker.os, "access", return_value=True), \
+                 patch.object(worker, "_nvidia_gpu_names", return_value=["NVIDIA GeForce RTX 2080 Ti"]), \
+                 patch.object(worker, "_resolve_appimage", side_effect=lambda path: str(path)), \
+                 patch.object(worker.subprocess, "run", side_effect=version):
+                result = worker._select_contribution_executable(
+                    [(opencl, "managed"), (cuda, "preinstalled")])
+        self.assertEqual(Path(result), cuda)
+
+    def test_contribution_backend_failure_is_not_reported_as_ready(self):
+        spec = importlib.util.spec_from_file_location("test_contribution_backend_failure", ROOT / "tools" / "remote_worker.py")
+        worker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(worker)
+        selected = {"analysis": False, "gomoku": False, "training": False, "contribution": True}
+        version = SimpleNamespace(
+            stdout=(b"KataGo v1.18.1\nUsing OpenCL backend\n"
+                    b"Compiled to support contributing to online distributed selfplay\n"),
+            returncode=0)
+        failure = SimpleNamespace(
+            stdout=(b"terminate called after throwing an instance of 'StringError'\n"
+                    b"what(): OpenCL error: CL_PLATFORM_NOT_FOUND_KHR\n"),
+            returncode=1)
+        output = io.StringIO()
+        with tempfile.TemporaryDirectory() as folder:
+            config = Path(folder) / "default_gtp.cfg"
+            model = Path(folder) / "model.bin.gz"
+            config.write_text("rules = chinese\n", encoding="utf-8")
+            model.write_bytes(b"model")
+            with patch.object(worker, "_gpu_vendor", return_value="nvidia"), \
+                 patch.object(worker, "katago", return_value="/fake/opencl-katago"), \
+                 patch.object(worker.subprocess, "run", side_effect=[version, failure]), \
+                 patch.object(worker, "_preinstalled_configs", return_value=[config]), \
+                 patch.object(worker, "_preinstalled_models", return_value=[model]), \
+                 patch.object(worker, "memfd_available", return_value=True), \
+                 patch.object(worker, "_contribution_network", return_value=True), \
+                 contextlib.redirect_stdout(output):
+                worker.check(selected)
+        status = json.loads(output.getvalue())
+        self.assertFalse(status["contribution"])
+        self.assertFalse(status["requirements"]["contributionRun"])
+        self.assertIn("OpenCL 平台", status["details"]["contribution"])
 
     def test_deploy_supports_a_chrooted_home_at_filesystem_root(self):
         server = LiveSSHFixture()
@@ -989,6 +1173,12 @@ class RemoteInstallTests(unittest.TestCase):
             self.assertEqual(ssh._deploy(client), restored)
 
     def test_gomoku_install_uses_selected_gpu_wheel_and_isolated_environment(self):
+        self._check_install_gpu_wheel("cuda", "cu124", "2.5.0")
+
+    def test_image_dependencies_use_cuda_13_and_fallback_mirror(self):
+        self._check_install_gpu_wheel("cu130", "cu130", "2.12.1+cu130")
+
+    def _check_install_gpu_wheel(self, variant, tag, version):
         server = LiveSSHFixture()
         self.addCleanup(server.close)
         address = ssh.SSHAddress("127.0.0.1", server.port, "tester")
@@ -1004,12 +1194,12 @@ class RemoteInstallTests(unittest.TestCase):
         with patch.object(setup, "_detect_python", return_value=python), \
              patch.object(setup, "_run", side_effect=remote_run) as run, \
              patch.object(setup, "_run_required", return_value="") as command:
-            env_python = setup._install_gomoku(client, target, "cuda", lambda _: None, threading.Event())
+            env_python = setup._install_gomoku(client, target, variant, lambda _: None, threading.Event())
         calls = [args.args[1] for args in command.call_args_list]
         attempts = [args.args[1] for args in run.call_args_list]
         self.assertTrue(any("pypi.tuna.tsinghua.edu.cn/simple" in item for item in calls))
-        self.assertTrue(any("download.pytorch.org/whl/cu124" in item and "torch==2.5.0" in item for item in attempts))
-        self.assertTrue(any("mirrors.aliyun.com/pytorch-wheels/cu124/" in item and "torch==2.5.0+cu124" in item for item in calls))
+        self.assertTrue(any(f"download.pytorch.org/whl/{tag}" in item and f"torch=={version}" in item for item in attempts))
+        self.assertTrue(any(f"mirrors.aliyun.com/pytorch-wheels/{tag}/" in item and f"torch=={version.split('+')[0]}+{tag}" in item for item in calls))
         folder = env_python.removesuffix("/bin/python")
         self.assertEqual(bytes(server.fs.files[folder + "/.qixi-ready"]), b"qixi-managed-v1\n")
 
@@ -1106,6 +1296,9 @@ class RemoteInstallTests(unittest.TestCase):
             instance = None
             def __init__(self, root, publish, *, training, remote_sessions):
                 self.sessions = remote_sessions
+                self.cloud_training = SimpleNamespace(host_metrics=SimpleNamespace(
+                    snapshot=lambda: {"scope": "remote-host", "runId": "go-test"}))
+                training.host_metrics = SimpleNamespace(snapshot=lambda: {"scope": "local-host", "runId": "gomoku-test"})
                 FakeDesk.instance = self
             def snapshot(self): return {}
             def close(self): pass
@@ -1148,6 +1341,21 @@ class RemoteInstallTests(unittest.TestCase):
                     response = connection.getresponse()
                     return response.status, json.loads(response.read())
 
+                def get_metrics(query, authorized=True):
+                    headers = {"Host": authority}
+                    if authorized:
+                        headers["X-Qixi-Session"] = token
+                    connection.request("GET", "/api/host-metrics" + query, headers=headers)
+                    response = connection.getresponse()
+                    return response.status, json.loads(response.read())
+
+                self.assertEqual(get_metrics("?mode=go", False)[0], 403)
+                self.assertEqual(get_metrics("?mode=go")[1]["scope"], "remote-host")
+                self.assertEqual(get_metrics("?mode=gomoku")[1]["runId"], "gomoku-test")
+                self.assertEqual(get_metrics("?mode=go&host=other")[0], 400)
+                FakeDesk.instance.cloud_training.host_metrics = None
+                self.assertEqual(get_metrics("?mode=go")[1]["scope"], "idle")
+
                 session = FakeDesk.instance.sessions.add(target)
                 progress_id = "b" * 32
                 self.assertEqual(post("/api/compute-connect-progress", {"progressId": progress_id}, authorized=False)[0], 403)
@@ -1164,7 +1372,8 @@ class RemoteInstallTests(unittest.TestCase):
                 result_from_thread = []
                 live_progress_id = "c" * 32
 
-                def fake_connect(command, password, fingerprint, *, progress, cancelled, attach):
+                def fake_connect(command, password, fingerprint, *, progress, cancelled, attach, image_only):
+                    self.assertTrue(image_only)
                     progress("正在发送远程组件：50%")
                     started.set()
                     cancelled.wait(5)

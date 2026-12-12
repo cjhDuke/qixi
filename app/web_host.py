@@ -16,7 +16,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 from training import Training
-from compute_metrics import ComputeMetrics
 from training_evaluation import TrainingEvaluation
 from web_desk import WebDesk
 
@@ -128,7 +127,6 @@ def launch(root) -> bool:
     closing = threading.Event()
     training = Training()
     evaluation = TrainingEvaluation(training)
-    host_metrics = ComputeMetrics()
     training_job_lock = threading.Lock()
     from ssh_password import ConnectionTracker, PreparedSessions
     from remote_install import InstallJobs
@@ -190,7 +188,12 @@ def launch(root) -> bool:
                 if not self.valid_origin(False) or not secrets.compare_digest(self.headers.get("X-Qixi-Session", ""), token):
                     return self.send(403, b'{"error":"unauthorized"}')
                 if path == "/api/host-metrics":
-                    snapshot = host_metrics.snapshot()
+                    query = urlsplit(self.path).query
+                    if query not in ("", "mode=go", "mode=gomoku"):
+                        return self.send(400, _safe_json({"error": "监控任务无效。"}))
+                    job = training if query == "mode=gomoku" else getattr(desk, "cloud_training", None)
+                    metrics = getattr(job, "host_metrics", None)
+                    snapshot = metrics.snapshot() if metrics else {"scope": "idle", "runId": None}
                 elif path == "/api/training":
                     snapshot = training.snapshot()
                 elif path == "/api/training-reports":
@@ -307,7 +310,7 @@ def launch(root) -> bool:
                     target, capabilities = connect_and_prepare(
                         body["command"], body["password"], body["fingerprint"] or None,
                         progress=(lambda message: connection_tracker.update(progress_id, message)) if progress_id else None,
-                        cancelled=cancel_event,
+                        cancelled=cancel_event, image_only=True,
                         attach=(lambda client: connection_tracker.attach(progress_id, client)) if progress_id else None,
                         **extra)
                     token_id = remote_sessions.add(target)
@@ -361,20 +364,6 @@ def launch(root) -> bool:
                     return self.send(400, _safe_json({"error": str(error)}))
                 except Exception:
                     return self.send(400, _safe_json({"error": "重新检查失败，请检查服务器连接。"}))
-            if path == "/api/compute-check":
-                if set(body) != {"alias"} or type(body["alias"]) is not str:
-                    return self.send(400, _safe_json({"error": "需要一个 SSH 主机别名。"}))
-                from remote_compute import RemoteCompute
-
-                if not compute_checks.acquire(blocking=False):
-                    return self.send(429, _safe_json({"error": "连接测试繁忙，请稍后重试。"}))
-                try:
-                    result = RemoteCompute(body["alias"]).check()
-                    return self.send(200, _safe_json(result))
-                except (OSError, RuntimeError, ValueError) as error:
-                    return self.send(400, _safe_json({"error": str(error)}))
-                finally:
-                    compute_checks.release()
             if path == "/api/training":
                 try:
                     if body.get("action") == "start" and set(body) == {"action", "rounds"}:
@@ -462,7 +451,6 @@ def launch(root) -> bool:
                 return
             closing.set()
             evaluation.close()
-            host_metrics.close()
             training.close()
             install_jobs.close()
             connection_tracker.close()

@@ -15,6 +15,7 @@ import torch
 from torch.nn import functional as F
 
 from az import Network, encode, searches
+from compute_metrics import ComputeMetrics
 from rules import CELLS, Position, RULES
 
 
@@ -93,6 +94,7 @@ class Training:
         self.output = Path(output)
         self.device = torch.device(device)
         self.remote = None
+        self.host_metrics = None
         self.process = None
         self.lock = threading.Lock()
         self.cancel = threading.Event()
@@ -130,6 +132,7 @@ class Training:
             remote = self.remote
             self.run_id = uuid4().hex[:12]
             self.state["runId"] = self.run_id
+            self.host_metrics = ComputeMetrics(remote=remote, run_id=self.run_id, idle_timeout=5)
             self.started_at = datetime.now(timezone.utc)
             self.remote_run = remote is not None
             self.state["compute"] = remote.alias if remote else "本机"
@@ -168,6 +171,9 @@ class Training:
         return reports
 
     def _finish_locked(self, status, **changes):
+        if self.host_metrics:
+            self.host_metrics.close(wait=False)
+            self.host_metrics = None
         self.state.update(phase=status, **changes)
         finish = max(datetime.now(timezone.utc), self.started_at)
         name = f"{finish:%Y%m%d%H%M%S}-{self.run_id}-result.json"
@@ -230,6 +236,8 @@ class Training:
     def close(self):
         with self.lock:
             self.closed = True
+            if self.host_metrics:
+                self.host_metrics.close(wait=False)
             self.cancel.set()
             process = self.process
         if process is not None:
