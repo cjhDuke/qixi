@@ -19,7 +19,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 import torch
 
-from az import best, load_net, searches
+from az import FCNNetwork, best, load_net, searches, tactical_move
 from coach import lessons, practice_commentary, practice_reply
 from cloud_training import CloudTraining
 from engines import (CHECKPOINTS, GO_CUSTOM_PREFIX, GOMOKU_CUSTOM_PREFIX,
@@ -2394,15 +2394,23 @@ class Desk:
                 else:
                     net, meta = self.engines.gomoku(chosen)
                     version = meta["sha256"]
-                options = {"cancelled": cancelled}
-                if settings["maxTime"]:
-                    options["max_time"] = settings["maxTime"]
-                if settings["exploration"] != 1.5:
-                    options["exploration"] = settings["exploration"]
-                root = searches(net, [s], settings["visits"], **options)[0]
-                point, extra = best(root), None
-                count = getattr(root, "count", None)
+                visits = settings["visits"]
+                if isinstance(net, FCNNetwork) and s.size == 15:
+                    visits = {"初级": 48, "中级": 96, "高级": 160}.get(chosen, visits)
+                point = tactical_move(s)
+                if point is not None:
+                    count = None
+                else:
+                    options = {"cancelled": cancelled}
+                    if settings["maxTime"]:
+                        options["max_time"] = settings["maxTime"]
+                    if settings["exploration"] != 1.5:
+                        options["exploration"] = settings["exploration"]
+                    root = searches(net, [s], visits, **options)[0]
+                    point = best(root)
+                    count = getattr(root, "count", None)
                 visits = max(0, count - 1) if type(count) is int else None
+                extra = None
             info = {"game": s.game, "opponent": chosen, "move": label(point, s.size),
                     "visits": visits, "elapsed": round(time.monotonic() - started, 3), "settings": settings}
             return point, version, extra, info

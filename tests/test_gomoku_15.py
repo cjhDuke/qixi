@@ -93,6 +93,61 @@ class Gomoku15Tests(unittest.TestCase):
         for state, root in zip(states, roots):
             self.assertIn(best(root), state.empty)
 
+    def test_fcn_network_native_9_and_15_and_load_net(self):
+        import tempfile
+        from pathlib import Path
+        from az import FCNNetwork, choose_move, load_net
+
+        torch.set_num_threads(1)
+        net = FCNNetwork(width=16, blocks=2).eval()
+        for size, moves in ((9, [40, 31]), (15, [112, 97])):
+            state = replay("gomoku", moves, size)[-1]
+            root = searches(net, [state], 2)[0]
+            self.assertIn(best(root), state.empty)
+            self.assertIn(choose_move(net, state, visits=2), state.empty)
+        with tempfile.TemporaryDirectory() as tmp:
+            ckpt = Path(tmp) / "round-00010.pt"
+            torch.save(
+                {"rules": "freestyle-9", "config": net.config, "weights": net.state_dict(), "round": 10, "run_id": "t"},
+                ckpt,
+            )
+            loaded, r = load_net(ckpt)
+            self.assertIsInstance(loaded, FCNNetwork)
+            self.assertEqual(r, 10)
+
+    def test_local_candidates_keeps_15_opening_near_center(self):
+        from az import local_candidates
+
+        state = replay("gomoku", [112], 15)[-1]  # H8 天元
+        cands = local_candidates(state, radius=2)
+        self.assertEqual(len(cands), 24)
+        for p in cands:
+            self.assertLessEqual(max(abs(p % 15 - 7), abs(p // 15 - 7)), 2)
+
+    def test_tactical_move_wins_blocks_open_four_and_vcf(self):
+        from az import tactical_move
+
+        # 一步成五
+        win_state = place_stones(15, {1: [7 * 15 + x for x in (4, 5, 6, 7)], -1: [0, 1, 2]}, 1)
+        self.assertIn(tactical_move(win_state), {7 * 15 + 3, 7 * 15 + 8})
+        # 必挡对手一步成五
+        block_state = place_stones(15, {1: [7 * 15 + x for x in (4, 5, 6, 7)], -1: [0, 1, 2]}, -1)
+        self.assertIn(tactical_move(block_state), {7 * 15 + 3, 7 * 15 + 8})
+        # 一步成活四（双成五点）
+        open4_state = place_stones(15, {1: [7 * 15 + x for x in (5, 6, 7)], -1: [0, 1, 2]}, 1)
+        self.assertIn(tactical_move(open4_state), {7 * 15 + 4, 7 * 15 + 8})
+        # 2 步 VCF 连续冲四杀：黑落 (7,8) 在第 7 行冲四迫使白挡 (7,9)，随后落 (8,8) 在第 8 列成活四必胜
+        vcf_state = place_stones(
+            15,
+            {
+                1: [7 * 15 + 5, 7 * 15 + 6, 7 * 15 + 7, 6 * 15 + 8, 5 * 15 + 8],
+                -1: [7 * 15 + 4, 0, 2, 4, 6],
+            },
+            1,
+        )
+        m = tactical_move(vcf_state)
+        self.assertEqual(m, 7 * 15 + 8)
+
 
 if __name__ == "__main__":
     unittest.main()

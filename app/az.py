@@ -1,8 +1,8 @@
-"""9 路自由五子棋的策略价值网络与 PUCT。"""
+"""自由五子棋的策略价值网络（9 路兼容版 + 原生多尺寸 FCN）、局部裁剪、VCF 战术算杀与 PUCT。"""
 import math
 import time
 from dataclasses import dataclass, field
-from functools import cached_property
+from functools import cache, cached_property
 
 import numpy as np
 import torch
@@ -37,23 +37,56 @@ class Network(nn.Module):
         features = self.body(x)
         return self.policy(features), self.value(features).flatten()
 
+
+class FCNNetwork(nn.Module):
+    """原生支持任意棋盘尺寸（9×9 / 15×15）的全卷积残差策略价值网络。"""
+
+    def __init__(self, width=128, blocks=8):
+        super().__init__()
+        self.config = {"arch": "fcn", "width": width, "blocks": blocks}
+        self.body = nn.Sequential(
+            nn.Conv2d(3, width, 3, padding=1, bias=False), nn.BatchNorm2d(width), nn.ReLU(),
+            *(Residual(width) for _ in range(blocks)),
+        )
+        self.policy = nn.Sequential(
+            nn.Conv2d(width, 32, 1, bias=False), nn.BatchNorm2d(32), nn.ReLU(),
+            nn.Conv2d(32, 1, 1),
+        )
+        self.value = nn.Sequential(
+            nn.Conv2d(width, 32, 1, bias=False), nn.BatchNorm2d(32), nn.ReLU(),
+            nn.AdaptiveAvgPool2d(1), nn.Flatten(),
+            nn.Linear(32, width), nn.ReLU(), nn.Linear(width, 1), nn.Tanh(),
+        )
+
+    def forward(self, x):
+        features = self.body(x)
+        return self.policy(features).flatten(1), self.value(features).flatten()
+
+
 def encode(state):
-    board = np.asarray(state.board).reshape(N, N)
+    size = state.size
+    board = np.asarray(state.board).reshape(size, size)
     return np.stack([board == state.turn, board == -state.turn,
                      np.full_like(board, state.turn == 1)]).astype(np.float32)
 
 
 def load_net(path, device="cpu"):
     data = torch.load(path, map_location="cpu", weights_only=True)
-    if data["rules"] != RULES["gomoku"]:
+    if data["rules"] not in (RULES["gomoku"], "freestyle-15"):
         raise ValueError("权重棋规与当前棋局不匹配")
-    net = Network(**data["config"])
+    cfg = dict(data["config"])
+    if cfg.get("arch") == "fcn":
+        net = FCNNetwork(width=cfg["width"], blocks=cfg["blocks"])
+    else:
+        net = Network(**cfg)
     net.load_state_dict(data["weights"])
     return net.to(device).eval(), data["round"]
 
 
 def predict_15(net, planes):
-    """用九个重叠 9×9 窗口评估 15 路盘面并合并全盘策略。"""
+    """15 路推理：FCN 原生全盘一次前向；旧 9×9 权重走九个重叠窗口合并。"""
+    if isinstance(net, FCNNetwork):
+        return net(planes)
     batch = len(planes)
     windows = planes.unfold(2, N, 3).unfold(3, N, 3)
     windows = windows.permute(0, 2, 3, 1, 4, 5).reshape(-1, 3, N, N)
@@ -91,6 +124,134 @@ class Node:
         scale = exploration * math.sqrt(max(1, self.count))
         return max(self.children.items(), key=lambda item:
                    -item[1].value + scale * item[1].prior / (1 + item[1].count))
+
+
+@cache
+def _local_neighborhood(size, radius):
+    table = []
+    for p in range(size * size):
+        x0, y0 = p % size, p // size
+        pts = []
+        for y in range(max(0, y0 - radius), min(size, y0 + radius + 1)):
+            row = y * size
+            for x in range(max(0, x0 - radius), min(size, x0 + radius + 1)):
+                q = row + x
+                if q != p:
+                    pts.append(q)
+        table.append(tuple(pts))
+    return tuple(table)
+
+
+def local_candidates(state, radius=2):
+    """15 路局部候选裁剪：仅保留距离已有棋子切比雪夫距离 <= radius 的合法空点。"""
+    valid = state.legal_moves
+    size = state.size
+    if size < 15 or len(valid) == size * size:
+        return valid
+    board = state.board
+    occupied = [p for p, v in enumerate(board) if v != 0]
+    if not occupied:
+        return valid
+    near = set()
+    table = _local_neighborhood(size, radius)
+    for p in occupied:
+        for q in table[p]:
+            if board[q] == 0:
+                near.add(q)
+    if not near:
+        return valid
+    filtered = [p for p in valid if p in near]
+    return filtered or valid
+
+
+def _vcf_search(state, attacker, depth, deadline):
+    """轻量连续冲四（VCF）必胜搜索，完整遵守当前棋规与禁手。"""
+    if depth <= 0 or time.perf_counter() >= deadline or state.ended:
+        return None
+    valid = state.legal_moves
+    if not valid:
+        return None
+    valid_set = set(valid)
+    immediate = [p for p in wins(state, attacker) if p in valid_set]
+    if immediate:
+        return immediate[0]
+    opp_wins = [p for p in wins(state, -attacker) if p in valid_set]
+    if len(opp_wins) >= 2:
+        return None
+    cands = opp_wins if opp_wins else local_candidates(state, radius=2)
+    for move in cands:
+        nxt = state.play(move)
+        if nxt.ended:
+            if nxt.result == attacker:
+                return move
+            continue
+        threats = wins(nxt, attacker)
+        if not threats:
+            continue
+        if len(threats) >= 2:
+            return move
+        defense = threats[0]
+        if defense not in nxt.legal_moves:
+            return move
+        after_def = nxt.play(defense)
+        if after_def.ended:
+            if after_def.result == attacker:
+                return move
+            continue
+        if _vcf_search(after_def, attacker, depth - 1, deadline) is not None:
+            return move
+    return None
+
+
+def tactical_move(state, max_depth=8, time_limit=0.08):
+    """即时战术与 VCF 算杀：一步成五 > 必挡成五 > 一步活四 > 连续冲四杀 > 防对手一步活四。"""
+    if state.game != "gomoku" or state.ended:
+        return None
+    valid = state.legal_moves
+    if not valid:
+        return None
+    valid_set = set(valid)
+    me = state.turn
+    # 1. 一步成五
+    w_self = [p for p in wins(state, me) if p in valid_set]
+    if w_self:
+        return w_self[0]
+    # 2. 必挡对手一步成五
+    w_opp = [p for p in wins(state, -me) if p in valid_set]
+    if w_opp:
+        return w_opp[0]
+    # 3. 己方一步成活四（双成五点）
+    cands = local_candidates(state, radius=2)
+    for p in cands:
+        nxt = state.play(p)
+        if not nxt.ended and len(wins(nxt, me)) >= 2:
+            return p
+    # 4. 己方连续冲四必胜（VCF）
+    deadline = time.perf_counter() + time_limit
+    vcf = _vcf_search(state, me, max_depth, deadline)
+    if vcf is not None:
+        return vcf
+    # 5. 防守对手一步成活四（在对手视角下若存在一步双成五点则优先拦截）
+    opp_state = type(state)(
+        game=state.game, board=state.board, turn=-me,
+        passes=state.passes, result=None, winning=(),
+        history=state.history, forbidden=state.forbidden,
+    )
+    opp_valid = set(opp_state.legal_moves)
+    for p in cands:
+        if p in opp_valid:
+            nxt = opp_state.play(p)
+            if not nxt.ended and len(wins(nxt, -me)) >= 2:
+                return p
+    return None
+
+
+def choose_move(net, state, visits=64):
+    """高层选点入口：优先即时战术与 VCF 算杀，否则执行 MCTS 搜索。"""
+    move = tactical_move(state)
+    if move is not None:
+        return move
+    return best(searches(net, [state], visits)[0])
 
 
 @torch.inference_mode()
@@ -137,10 +298,11 @@ def _search_same_size(net, positions, visits, rng=None, *, max_time=0, explorati
                 if size == 15:
                     if len(valid) == cells:
                         valid = [cells // 2]
-                    elif len(valid) <= cells - 7:
-                        w_self = wins(state, state.turn)
-                        w_opp = [p for p in wins(state, -state.turn) if p in state.legal_moves]
-                        valid = w_self or w_opp or valid
+                    else:
+                        valid_set = set(valid)
+                        w_self = [p for p in wins(state, state.turn) if p in valid_set]
+                        w_opp = [p for p in wins(state, -state.turn) if p in valid_set]
+                        valid = w_self or w_opp or local_candidates(state, radius=2)
                 scores = scores[valid]
                 probs = np.exp(scores - scores.max())
                 probs /= probs.sum()

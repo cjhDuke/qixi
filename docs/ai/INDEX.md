@@ -37,7 +37,7 @@ Edge 首页和 Tk 共用 `Desk.refresh_recent_records` / `open_recent_record`。
 
 棋谱管理由 `Desk.rename_saved_record`、`delete_saved_record` 和 `delete_saved_branch` 执行。标题是 JSON 可选字段，`RecordLibrary` 管理条目版本与原子写入，`app/recycle_bin.py` 调用 Windows 回收站。删掉活动对局后重置活动棋谱及后台任务。分支列表版本只在结构或当前棋谱变化时更新，删除活动分支后回到分支起点。管理与 AI 取消回归见 `tests/test_recent_records.py` 和 `tests/test_branch_ai.py`。
 
-两种五子棋尺寸共用 9×9 训练权重。`app/az.py` 的 15 路推理合并九块重叠的 9×9 预测，再搜索全盘并优先处理一步成五和挡五。权重清单的训练棋规仍为 `freestyle-9`，与棋谱的实际棋规分别校验。
+五子棋推理位于 `app/az.py`：兼容旧 9×9 `Network`（15 路通过九块重叠 9×9 窗口合并）以及原生多尺寸全卷积 `FCNNetwork`（`config.arch == "fcn"`，9×9 与 15×15 均一次前向推理）。15 路搜索使用 `local_candidates` 裁剪局部候选（空盘直落天元），并在 `app/desk.py` 中接入 `tactical_move`（成五、挡五、活四、轻量 VCF 连冲四算杀与防活四）与 `FCNNetwork` 15 路分级访问预算（初级 48 / 中级 96 / 高级 160 visits）。权重清单的训练棋规保持 `freestyle-9`，与棋谱的实际棋规分别校验。回归测试见 `tests/test_gomoku_15.py`。
 
 「模型调试」为围棋和五子棋分别设置 AI 对弈的访问上限、每次搜索时间上限及搜索参数；普通重下复用同一设置。`Desk.set_model_debug_settings` 原子校验参数，`Desk.maybe_ai` 在提交任务时复制设置并在有效应手完成后记录实际耗时和访问数。围棋由 `KataGo.analyze` 传递请求参数，五子棋由 `az.searches` 在搜索迭代间检查时间。设置不影响提示与复盘，只在进程内保留。Web 状态和动作见[内部界面接口](../api.md)，回归见 `tests/test_model_debug.py`。
 
