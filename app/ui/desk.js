@@ -359,7 +359,7 @@ async function startMistake(id) {
   if (await runAction("startMistake", { id })) {
     if (state?.mode === "practice") {
       mistakeBookOpen = false;
-      reportVisible = false;
+      mainView = "play";
       render();
       window.scrollTo(0, 0);
       byId("board")?.focus?.({ preventScroll: true });
@@ -514,7 +514,7 @@ function changePuzzleFilter(field, value) {
 async function startPuzzle(id) {
   if (await runAction("startPuzzle", { id })) {
     puzzleBankOpen = false;
-    reportVisible = false;
+    mainView = "play";
     render();
     window.scrollTo(0, 0);
     byId("board")?.focus?.({ preventScroll: true });
@@ -2225,7 +2225,8 @@ window.addEventListener("keydown", event => {
   window.QixiSound?.unlock?.();
   const tag = event.target?.tagName;
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || event.target?.isContentEditable) return;
-  if (draft || recordLibraryOpen || mistakeBookOpen || puzzleBankOpen || notice || branchDeleteTarget || reportVisible) return;
+  if (mainView !== "play" || event.defaultPrevented || document.querySelector("dialog[open]")) return;
+  if (draft || recordLibraryOpen || mistakeBookOpen || puzzleBankOpen || notice || branchDeleteTarget) return;
   if (document.activeElement === byId("board") && (event.key === "ArrowLeft" || event.key === "ArrowRight")) return;
   if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && (event.key === "z" || event.key === "Z")) {
     if (state?.canUndo) {

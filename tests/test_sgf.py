@@ -17,6 +17,14 @@ from web_desk import WebDesk
 
 
 class SgfCodecTests(unittest.TestCase):
+    def test_komi_limits(self):
+        for value in ("0", "6.5", "100"):
+            with self.subTest(value=value):
+                self.assertEqual(parse_sgf(f"(;GM[1]KM[{value}])")["komi"], float(value))
+        for value in ("-0.5", "101", "NaN", "inf", "-inf", "1e999"):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "贴点"):
+                parse_sgf(f"(;GM[1]KM[{value}])")
+
     def test_go_roundtrip_9_and_default_komi(self):
         record = {
             "id": "20261211-120000-abcdef12",
@@ -132,6 +140,18 @@ class SgfWebTests(unittest.TestCase):
         self.root.withdraw()
         self.addCleanup(self.root.destroy)
         self.app = WebDesk(self.root)
+
+    def test_invalid_komi_does_not_replace_or_save_game(self):
+        source = Path(self.tmp.name) / "invalid.sgf"
+        source.write_text("(;GM[1]SZ[9]KM[NaN];B[cc])", encoding="utf-8")
+        original = self.app.record["id"]
+        files = set(self.saves.iterdir())
+        with mock.patch.object(self.app, "select_record_file", return_value=str(source)):
+            result = self.app.dispatch("openRecord", {})
+        self.assertFalse(result["recordOpened"])
+        self.assertIn("贴点", result["recordOpenError"])
+        self.assertEqual(self.app.record["id"], original)
+        self.assertEqual(set(self.saves.iterdir()), files)
 
     def test_import_go_sgf_and_export_roundtrip(self):
         source = Path(self.tmp.name) / "sample.sgf"

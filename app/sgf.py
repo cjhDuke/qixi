@@ -6,7 +6,11 @@
 import re
 from datetime import date
 
-from rules import KOMI, PASS, RESUME, area_score, replay
+from rules import KOMI, PASS, RESUME, area_score, replay, valid_komi
+
+
+class InvalidKomi(ValueError):
+    """可直接向导入者展示的贴点错误。"""
 
 
 def decode_sgf(data) -> str:
@@ -219,7 +223,9 @@ def parse_sgf(text: str) -> dict:
             try:
                 komi = float(raw_komi)
             except ValueError as exc:
-                raise ValueError("SGF 贴点字段无效。") from exc
+                raise InvalidKomi("SGF 贴点字段无效。") from exc
+            if not valid_komi(komi):
+                raise InvalidKomi("SGF 贴点必须是 0 到 100 之间的数值。")
 
     return {
         "game": game,

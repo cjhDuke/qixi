@@ -61,6 +61,54 @@ function source(name) {
   return fs.readFileSync(path.join(__dirname, "../app/ui", name), "utf8");
 }
 
+test("复盘快捷键仅在棋盘页面生效，打开弹窗后不操作底层棋局", () => {
+  const script = source("desk.js");
+  const start = script.indexOf('window.addEventListener("keydown"');
+  const end = script.indexOf("\nif (session)", start);
+  assert.ok(start >= 0 && end > start);
+  let press, modal = false;
+  const calls = [];
+  const context = {
+    window: { addEventListener: (_, handler) => { press = handler; } },
+    document: { activeElement: null, querySelector: () => modal },
+    byId: () => ({}), state: { canPrevious: true, canUndo: true },
+    actions: { previous: () => calls.push("previous"), undo: () => calls.push("undo") },
+    draft: null, recordLibraryOpen: false, mistakeBookOpen: false, puzzleBankOpen: false,
+    notice: null, branchDeleteTarget: null, mainView: "play",
+  };
+  vm.runInNewContext(script.slice(start, end), context);
+  const previous = { key: "ArrowLeft", preventDefault() {} };
+  press(previous);
+  press({ key: "z", ctrlKey: true, preventDefault() {} });
+  press({ ...previous, defaultPrevented: true });
+  for (const view of ["training", "contribute", "report"]) {
+    context.mainView = view;
+    press(previous);
+  }
+  context.mainView = "play";
+  modal = true;
+  press({ key: "Escape" });
+  press(previous);
+  assert.deepEqual(calls, ["previous", "undo"]);
+});
+
+test("开始错题和残局练习都会返回棋盘页面", async () => {
+  const script = source("desk.js");
+  for (const name of ["startMistake", "startPuzzle"]) {
+    const start = script.indexOf(`async function ${name}(`);
+    const end = script.indexOf("\n}", start);
+    assert.ok(start >= 0 && end > start);
+    const context = {
+      mainView: "report", state: { mode: "practice" }, runAction: async () => true,
+      mistakeBookOpen: true, puzzleBankOpen: true, render() {}, byId: () => null,
+      window: { scrollTo() {} },
+    };
+    await vm.runInNewContext(`"use strict";\n${script.slice(start, end + 2)}\n${name}("sample")`, context);
+    assert.equal(context.mainView, "play");
+    assert.equal(name === "startMistake" ? context.mistakeBookOpen : context.puzzleBankOpen, false);
+  }
+});
+
 test("正式复盘页保留推荐变化并移除重复的教练提示模块", () => {
   const html = source("index.html");
   assert.match(html, /id="variation-review"/);

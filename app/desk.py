@@ -31,7 +31,7 @@ from puzzles import PuzzleBank, puzzle_threat_marks
 from recycle_bin import recycle_file
 from rules import (GTP_COLUMNS, KOMI, PASS, RESUME, Position, area_score, forbidden_mode, from_stones,
                    group, label, normalize_forbidden, replay, replay_from, rules_for)
-from sgf import decode_sgf, export_sgf as sgf_export, parse_sgf as sgf_parse, to_record_moves
+from sgf import InvalidKomi, decode_sgf, export_sgf as sgf_export, parse_sgf as sgf_parse, to_record_moves
 from setup_katago import ASSETS, NETWORK, ROOT, VERSION
 
 if __name__ == "__main__":
@@ -1766,6 +1766,8 @@ class Desk:
                 return True, ""
             local = path.parent == self.record_library.directory.absolute()
             record = self.record_library.read_local(path) if local else read_record(path)
+        except InvalidKomi as exc:
+            return fail(str(exc))
         except (OSError, ValueError, KeyError, TypeError, tk.TclError):
             return fail("无法读取所选文件，请选择有效的棋习 JSON 或 SGF 棋谱。")
         if not local:

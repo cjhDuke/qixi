@@ -15,6 +15,10 @@ DIRECTIONS = ((1, 0), (0, 1), (1, 1), (1, -1))
 GTP_COLUMNS = "ABCDEFGHJKLMNOPQRST"
 
 
+def valid_komi(value):
+    return type(value) in (int, float) and 0 <= value <= 100
+
+
 @cache
 def neighbors(size):
     return tuple(tuple(y * size + x for x, y in (

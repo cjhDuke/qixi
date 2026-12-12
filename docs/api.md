@@ -36,7 +36,7 @@ POST 请求必须是 `application/json`，正文上限 64 KiB，顶层必须为�
 | `renameRecord` | `id`、`revision`、`title` | 校验列表条目版本后，原子更新棋谱的可选标题。标题去除首尾空白后最多 80 个字符，空串恢复默认标题。响应附加刷新后的 `recordLibrary` 和 `recordManageError`。 |
 | `deleteRecord` | `id`、`revision` | 校验列表条目版本后，把对应的一份 JSON 移到 Windows 回收站。响应同 `renameRecord`。 |
 | `deleteBranch` | `index`、`revision` | 按当前棋谱的 `branchRevision` 校验分支列表版本，只移除该分支并保存。删除活动分支会取消待处理的 AI 应手，回到原局的分支起点。响应附加 `branchDeleteError`。 |
-| `openRecord` | 可选布尔值 `review` | 从棋谱库打开外部棋谱选择器，同时接受棋习 JSON 与 SGF。`review` 为 `true` 时 JSON 直接进入复盘；SGF 导入后保存为棋习 JSON 并打开复盘。响应附加 `recordOpened`（布尔值）与 `recordOpenError`（空字符串表示取消或成功）。 |
+| `openRecord` | 可选布尔值 `review` | 从棋谱库打开外部棋谱选择器，同时接受棋习 JSON 与 SGF。`review` 为 `true` 时 JSON 直接进入复盘；SGF 导入后保存为棋习 JSON 并打开复盘。围棋 SGF 的贴点须在 0 至 100 之间（含端点），非法值在切换棋局和保存前即被拒绝。响应附加 `recordOpened`（布尔值）与 `recordOpenError`（空字符串表示取消或成功）。 |
 | `exportSgf` | 无 | 选择保存路径，把当前棋谱主线导出为 SGF（围棋 GM[1]、五子棋 GM[4]），保留贴点、结果与姓名元数据。响应附加 `sgfExported` 与 `sgfExportError`。 |
 | `importModels` | 无 | 打开模型导入选择器。可能等待用户处理对话框。 |
 | `setModelDebug` | `settings`，可选 `weights`、`analysis` | 同时设置搜索参数、对弈与分析共用的权重及 AI 开关。无效输入整体拒绝；切换当前棋种的权重或关停会取消旧任务，不重开棋局。 |

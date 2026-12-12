@@ -125,7 +125,8 @@ class ModelWeightTests(unittest.TestCase):
         self.web.new_game()  # Explicit selection in setup still wins.
         self.assertEqual(self.web.record["opponent"], other)
 
-    def test_custom_go_is_used_and_saved_game_keeps_its_weight(self):
+    def _save_custom_go_game(self):
+        self.enterContext(patch.object(desk, "ASSETS", self.folder))
         custom = self.web.engines.custom_go
         custom.mkdir()
         (custom / "selected.bin.gz").write_bytes(b"test go model")
@@ -144,9 +145,21 @@ class ModelWeightTests(unittest.TestCase):
         record_id = self.web.record["id"]
         self.web.dispatch("setModelDebug", self.preferences(go="KataGo"))
         self.web.dispatch("newGame", {"game": "go9", "side": "执黑", "opponent": "本地双人"})
+        return record_id, opponent, expected_version
+
+    def test_custom_go_is_used_and_saved_game_keeps_its_weight(self):
+        record_id, opponent, expected_version = self._save_custom_go_game()
+        # 分析已用模拟结果代替，续下检查只需要引擎文件存在。
+        (self.folder / "katago.exe").touch()
         self.web.dispatch("openRecentRecord", {"id": record_id})
         self.assertEqual(self.web.mode, "play")
         self.assertEqual((self.web.record["opponent"], self.web.record["model"]), (opponent, expected_version))
+
+    def test_custom_go_without_engine_only_opens_for_review(self):
+        record_id, _, _ = self._save_custom_go_game()
+        self.web.dispatch("openRecentRecord", {"id": record_id})
+        self.assertEqual(self.web.record["id"], record_id)
+        self.assertEqual(self.web.mode, "review")
 
     def test_selected_gomoku_checkpoint_really_plays_and_is_saved(self):
         opponent = self.import_gomoku(125)

@@ -8,7 +8,7 @@ import tempfile
 import unicodedata
 from pathlib import Path
 
-from rules import RESUME, forbidden_mode, replay, rules_for
+from rules import RESUME, forbidden_mode, replay, rules_for, valid_komi
 
 _ID_PATTERN = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{8}\Z")
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
@@ -93,7 +93,7 @@ def _read_record(path, *, ignore_unrelated=False):
     if (model := data.setdefault("model", None)) is not None and not isinstance(model, str):
         raise ValueError("陪练权重字段无效")
     if (komi := data.get("komi")) is not None:
-        if type(komi) not in (int, float) or not 0 <= komi <= 100:
+        if not valid_komi(komi):
             raise ValueError("贴点字段无效")
     if (sgf_meta := data.get("sgf")) is not None:
         if not isinstance(sgf_meta, dict):
