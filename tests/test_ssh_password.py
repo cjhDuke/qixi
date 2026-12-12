@@ -471,6 +471,36 @@ raise SystemExit(ssh._bridge())
                 process.stdout.close()
             self.assertTrue(any(command.endswith(" training") for command in server.commands))
 
+    def test_changed_key_requires_confirmation_and_successful_login(self):
+        import tempfile
+        server = LiveSSHFixture()
+        self.addCleanup(server.close)
+        address = ssh.SSHAddress("127.0.0.1", server.port, "tester")
+        cmd = f"ssh -p {server.port} tester@127.0.0.1"
+        old, new = "SHA256:" + "A" * 43, ssh._fingerprint(server.key)
+        read, remember = ssh._pins, ssh._remember
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pins.jsonl"
+            remember(address, old, path)
+            remember(ssh.SSHAddress("other.example", 22, "tester"), old, path)
+            with (
+                patch.object(ssh, "_pins", side_effect=lambda file=path: read(file)),
+                patch.object(ssh, "_remember", side_effect=lambda addr, key, **kw: remember(addr, key, path, **kw)),
+                patch.object(ssh, "_deploy", return_value="/test"),
+                patch.object(ssh, "_checked_python", return_value=("python3", {})),
+            ):
+                with self.assertRaises(ssh.HostKeyChanged) as caught:
+                    ssh.connect_and_prepare(cmd, "test-only-password")
+                self.assertEqual((caught.exception.previous, caught.exception.fingerprint), (old, new))
+                with self.assertRaises(ssh.HostKeyChanged):
+                    ssh.connect_and_prepare(cmd, "test-only-password", "SHA256:" + "B" * 43, replacing=old)
+                self.assertEqual(server.auth_attempts, 0)
+                with self.assertRaisesRegex(RuntimeError, "用户名、密码"):
+                    ssh.connect_and_prepare(cmd, "wrong", new, replacing=old)
+                self.assertEqual(read(path)[(address.host, address.port)], old)
+                ssh.connect_and_prepare(cmd, "test-only-password", new, replacing=old)
+                self.assertEqual(read(path), {(address.host, address.port): new, ("other.example", 22): old})
+
     def test_wrong_key_is_rejected_before_authentication(self):
         server = LiveSSHFixture()
         self.addCleanup(server.close)

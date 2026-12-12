@@ -138,6 +138,13 @@ class HostKeyRequired(ValueError):
         self.fingerprint = fingerprint
 
 
+class HostKeyChanged(RuntimeError):
+    def __init__(self, actual, previous):
+        super().__init__("SSH 主机指纹已变化，已拒绝连接。请向服务商核实新指纹。")
+        self.fingerprint = actual
+        self.previous = previous
+
+
 class ConnectionTracker:
     """Short-lived connection progress and cancellation, with no credentials in snapshots."""
     def __init__(self):
@@ -239,7 +246,10 @@ def _pins(path=PIN_FILE):
                 if not isinstance(host, str) or type(port) is not int or not FINGERPRINT.fullmatch(fingerprint):
                     raise ValueError()
                 identity = (host, port)
-                if identity in result and result[identity] != fingerprint:
+                if "previousFingerprint" in item:
+                    if identity not in result or result[identity] != item["previousFingerprint"]:
+                        raise ValueError()
+                elif identity in result and result[identity] != fingerprint:
                     raise ValueError()
                 result[identity] = fingerprint
     except FileNotFoundError:
@@ -249,20 +259,22 @@ def _pins(path=PIN_FILE):
     return result
 
 
-def _remember(address, fingerprint, path=PIN_FILE):
+def _remember(address, fingerprint, path=PIN_FILE, *, replacing=None):
     with PIN_LOCK:
         pins = _pins(path)
         previous = pins.get((address.host, address.port))
-        if previous and not secrets.compare_digest(previous, fingerprint):
-            raise RuntimeError("SSH 主机指纹已变化，已拒绝连接。请向服务器提供方核实。")
-        if previous:
+        if previous == fingerprint:
             return
+        if previous != replacing:
+            raise RuntimeError("SSH 主机指纹记录已变化，请重新连接并核对。")
+        record = {"host": address.host, "port": address.port, "fingerprint": fingerprint}
+        if replacing:
+            record["previousFingerprint"] = replacing
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.is_symlink() or path.parent.is_symlink():
             raise RuntimeError("SSH 主机指纹目录不能是链接。")
         with path.open("a", encoding="utf-8") as target:
-            target.write(json.dumps({"host": address.host, "port": address.port, "fingerprint": fingerprint},
-                                    ensure_ascii=True, separators=(",", ":")) + "\n")
+            target.write(json.dumps(record, ensure_ascii=True, separators=(",", ":")) + "\n")
 
 
 def _connect(address, password, expected, *, attach=None, cancelled=None):
@@ -279,7 +291,7 @@ def _connect(address, password, expected, *, attach=None, cancelled=None):
             if not expected:
                 raise HostKeyRequired(actual)
             if not secrets.compare_digest(actual, expected):
-                raise RuntimeError("SSH 主机指纹与已确认的指纹不一致，已拒绝连接。")
+                raise HostKeyChanged(actual, expected)
 
     client = paramiko.SSHClient()
     client.set_missing_host_key_policy(VerifyKey())
@@ -628,7 +640,7 @@ def _checked_python(client, root, checks=None, *, preferred=None, prefer_gpu=Tru
 def _check_worker(client, root, python="python3", checks=None):
     import paramiko
     try:
-        stdin, stdout, stderr = client.exec_command(_remote_command(root, "check", python), timeout=180)
+        stdin, stdout, stderr = client.exec_command(_remote_command(root, "check", python), timeout=420)
         if checks is not None:
             stdin.write((json.dumps(validate_checks(checks), separators=(",", ":")) + "\n").encode("ascii"))
         stdin.close()
@@ -784,7 +796,7 @@ def _remote_model_name(filename, digest, kind):
     return digest + suffix
 
 
-def connect_and_prepare(command, password, confirmed=None, *, progress=None, cancelled=None, attach=None, checks=None):
+def connect_and_prepare(command, password, confirmed=None, *, replacing=None, progress=None, cancelled=None, attach=None, checks=None):
     def report(message):
         if cancelled and cancelled.is_set():
             raise RuntimeError("连接已取消。")
@@ -795,15 +807,27 @@ def connect_and_prepare(command, password, confirmed=None, *, progress=None, can
     report("正在建立 SSH 连接…")
     address = parse_ssh_command(command)
     known = _pins().get((address.host, address.port))
-    if known and confirmed and not secrets.compare_digest(known, confirmed):
+    if replacing is not None:
+        if not known or replacing != known or not confirmed or confirmed == known:
+            raise RuntimeError("SSH 主机指纹记录已变化，请重新连接并核对。")
+    elif known and confirmed and not secrets.compare_digest(known, confirmed):
         raise RuntimeError("SSH 主机指纹与之前记录不一致，请向服务器提供方核实。")
-    expected = known or confirmed or None
-    client = _connect(address, password, expected, attach=attach, cancelled=cancelled)
+    expected = confirmed or known or None
+    try:
+        client = _connect(address, password, expected, attach=attach, cancelled=cancelled)
+    except HostKeyChanged as error:
+        if not known:
+            raise HostKeyRequired(error.fingerprint) from None
+        raise HostKeyChanged(error.fingerprint, known) from None
     try:
         report("SSH 已连接，正在准备远程组件…")
-        _remember(address, expected)
+        if replacing:
+            _remember(address, expected, replacing=replacing)
+        else:
+            _remember(address, expected)
         root = _deploy(client, progress=report, cancelled=cancelled)
-        report("远程组件已准备，正在检查环境（首次使用 AppImage 时会自动解包，可能稍慢）…")
+        report("远程组件已准备，正在检查所选任务；首次解包或 OpenCL 调优可能需要几分钟…"
+               if checks is None or checks["analysis"] else "远程组件已准备，正在检查所选任务…")
         python, result = _checked_python(client, root, checks)
         report("远程环境检查完成。")
         return PasswordRemoteCompute(address, password, expected, root, python, checks, result), result

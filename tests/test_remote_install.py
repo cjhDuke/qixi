@@ -322,7 +322,8 @@ class RemoteInstallTests(unittest.TestCase):
         for cuda, cudnn, expected in (("12.8", 90800, "cuda128"),
                                       ("12.5", 80907, "cuda125"),
                                       ("12.1", 80907, "cuda121"),
-                                      ("12.4", 90100, "")):
+                                      ("12.4", 90100, ""), ("12.8", 90100, ""),
+                                      ("12.1", 8906, ""), ("12.8", 90801, "")):
             with self.subTest(cuda=cuda, cudnn=cudnn):
                 fake_torch = SimpleNamespace(
                     cuda=SimpleNamespace(is_available=lambda: True),
@@ -335,7 +336,9 @@ class RemoteInstallTests(unittest.TestCase):
                      patch.object(worker, "katago", side_effect=FileNotFoundError), \
                      patch.object(worker, "memfd_available", return_value=False), \
                      patch.object(worker, "_gpu_vendor", return_value=""), \
-                     patch.object(worker, "_system_analysis_backend", return_value=""), \
+                     patch.object(worker, "_managed_cuda_backend", return_value=""), \
+                     patch.object(worker, "_opencl_gpu_available", return_value=False), \
+                     patch.object(worker, "_isolated_system_analysis_backend", return_value=""), \
                      contextlib.redirect_stdout(output):
                     worker.check()
                 status = json.loads(output.getvalue())
@@ -354,7 +357,9 @@ class RemoteInstallTests(unittest.TestCase):
         with patch.object(worker, "_gpu_vendor", return_value="nvidia"), \
              patch.object(worker, "katago", return_value="/fake/katago") as katago, \
              patch.object(worker.subprocess, "run", return_value=version), \
-             patch.object(worker, "_system_analysis_backend") as analysis_probe, \
+             patch.object(worker, "_isolated_system_analysis_backend") as analysis_probe, \
+             patch.object(worker, "_managed_cuda_backend") as managed_probe, \
+             patch.object(worker, "_opencl_gpu_available") as opencl_probe, \
              patch.object(worker, "_test_torch") as torch_probe, \
              patch.object(worker, "memfd_available", return_value=True), \
              patch.object(worker, "_contribution_network", return_value=True), \
@@ -366,6 +371,8 @@ class RemoteInstallTests(unittest.TestCase):
         self.assertIsNone(status["requirements"]["torch"])
         katago.assert_called_once_with("contribution")
         analysis_probe.assert_not_called()
+        managed_probe.assert_not_called()
+        opencl_probe.assert_not_called()
         torch_probe.assert_not_called()
         self.assertIn("尚未验证", status["details"]["contribution"])
 
@@ -378,7 +385,7 @@ class RemoteInstallTests(unittest.TestCase):
         output = io.StringIO()
         with patch.object(worker, "APP", ROOT / "missing-test-app"), \
              patch.object(worker, "_gpu_vendor", return_value="nvidia"), \
-             patch.object(worker, "_system_analysis_backend", return_value="cuda128"), \
+             patch.object(worker, "_isolated_system_analysis_backend", return_value="cuda128"), \
              patch.object(worker, "katago", return_value="/fake/katago") as katago, \
              patch.object(worker.subprocess, "run", return_value=version), \
              patch.object(worker, "_test_torch") as torch_probe, \
@@ -575,12 +582,213 @@ class RemoteInstallTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))
         self.assertEqual(json.loads(result.stdout)["checked"], selected)
 
+
+    def test_system_runtime_probe_is_isolated_from_pytorch(self):
+        spec = importlib.util.spec_from_file_location("test_isolated_cuda_worker", ROOT / "tools" / "remote_worker.py")
+        worker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(worker)
+        for output, code, expected in ((b"cuda121\n", 0, "cuda121"), (b"opencl\n", 0, ""),
+                                       (b"cuda128\n", 1, "")):
+            with self.subTest(output=output, code=code), \
+                 patch.object(worker.subprocess, "run", return_value=SimpleNamespace(stdout=output, returncode=code)) as run:
+                self.assertEqual(worker._isolated_system_analysis_backend(), expected)
+                self.assertEqual(run.call_args.args[0][-1], "analysis-probe")
+                self.assertEqual(run.call_args.kwargs["env"]["QIXI_REMOTE_PYTHON_LOCKED"], "1")
+
+    def test_managed_cuda_choice_uses_real_driver_and_compute_capability(self):
+        import ctypes
+        spec = importlib.util.spec_from_file_location("test_managed_cuda_worker", ROOT / "tools" / "remote_worker.py")
+        worker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(worker)
+
+        class Driver:
+            def __init__(self, version, major, minor, devices=1):
+                self.version, self.major, self.minor, self.devices = version, major, minor, devices
+            def cuInit(self, flags): return 0
+            def cuDeviceGetCount(self, value): value._obj.value = self.devices; return 0
+            def cuDriverGetVersion(self, value): value._obj.value = self.version; return 0
+            def cuDeviceGet(self, value, index): value._obj.value = index; return 0
+            def cuDeviceGetAttribute(self, value, attribute, device):
+                value._obj.value = self.major if attribute == 75 else self.minor
+                return 0
+
+        cases = [(12040, 8, 9, 1, "cuda121managed"), (12080, 12, 0, 1, "cuda128managed"),
+                 (12040, 12, 0, 1, ""), (12000, 8, 9, 1, ""), (12080, 8, 9, 0, ""),
+                 (12080, 11, 0, 1, ""), (12080, 12, 1, 1, "")]
+        for version, major, minor, devices, expected in cases:
+            with self.subTest(version=version, capability=(major, minor), devices=devices), \
+                 patch.object(ctypes, "CDLL", return_value=Driver(version, major, minor, devices)):
+                self.assertEqual(worker._managed_cuda_backend(), expected)
+
+    def test_worker_reports_preferred_and_independent_fallback_backends(self):
+        spec = importlib.util.spec_from_file_location("test_auto_backend_worker", ROOT / "tools" / "remote_worker.py")
+        worker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(worker)
+        selected = {"analysis": True, "gomoku": False, "training": False, "contribution": False}
+        for system, managed, opencl, expected in (("cuda121", "cuda121managed", True, "cuda121"),
+                                                  ("", "cuda121managed", True, "cuda121managed"),
+                                                  ("", "", True, "opencl"), ("", "", False, "")):
+            output = io.StringIO()
+            with self.subTest(system=system, managed=managed, opencl=opencl), \
+                 patch.object(worker, "APP", ROOT / "missing-test-app"), \
+                 patch.object(worker, "katago", side_effect=FileNotFoundError), \
+                 patch.object(worker, "_gpu_vendor", return_value=""), \
+                 patch.object(worker, "_isolated_system_analysis_backend", return_value=system), \
+                 patch.object(worker, "_managed_cuda_backend", return_value=managed), \
+                 patch.object(worker, "_opencl_gpu_available", return_value=opencl), \
+                 contextlib.redirect_stdout(output):
+                worker.check(selected)
+            requirements = json.loads(output.getvalue())["requirements"]
+            self.assertEqual(requirements["analysisBackend"], expected)
+            self.assertEqual(requirements["analysisManagedBackend"], managed)
+            self.assertEqual(requirements["analysisOpenclGpu"], opencl)
+
+    def test_opencl_probe_requires_an_available_gpu_and_opencl_12(self):
+        import ctypes
+        spec = importlib.util.spec_from_file_location("test_opencl_gpu_worker", ROOT / "tools" / "remote_worker.py")
+        worker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(worker)
+
+        class Function:
+            def __init__(self, callback): self.callback = callback
+            def __call__(self, *args): return self.callback(*args)
+
+        for gpu, available, version, expected in ((False, True, b"OpenCL 1.2 Test", 1),
+                                                   (True, False, b"OpenCL 1.2 Test", 1),
+                                                   (True, True, b"OpenCL 1.1 Test", 1),
+                                                   (True, True, b"OpenCL 1.2 Test", 0)):
+            with self.subTest(gpu=gpu, available=available, version=version):
+                def platforms(number, values, count):
+                    if count is not None: count._obj.value = 1
+                    if values is not None: values[0] = 1
+                    return 0
+                def devices(platform, device_type, number, values, count):
+                    self.assertEqual(device_type, 4)
+                    if not gpu: return -1
+                    if count is not None: count._obj.value = 1
+                    if values is not None: values[0] = 2
+                    return 0
+                def info(device, field, size, value, count):
+                    if field == 0x1027: value._obj.value = available
+                    elif field == 0x102F: value.value = version
+                    return 0
+                cl = SimpleNamespace(clGetPlatformIDs=Function(platforms), clGetDeviceIDs=Function(devices),
+                                     clGetDeviceInfo=Function(info))
+                with patch.object(ctypes, "CDLL", return_value=cl), self.assertRaises(SystemExit) as result:
+                    exec(compile(worker._OPENCL_GPU_PROBE, "<opencl-probe>", "exec"), {})
+                self.assertEqual(result.exception.code, expected)
+
+    def test_managed_cuda_runtime_only_changes_the_selected_engine_environment(self):
+        import os
+        spec = importlib.util.spec_from_file_location("test_managed_env_worker", ROOT / "tools" / "remote_worker.py")
+        worker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(worker)
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            folder = home / ".qixi/managed/katago-analysis-cuda121managed-0000000000000001-12345678"
+            library = folder / "runtime/lib"
+            library.mkdir(parents=True)
+            (folder / ".qixi-ready").write_text("ok", encoding="ascii")
+            (folder / "katago").write_bytes(b"engine")
+            with patch.object(worker.Path, "home", return_value=home), \
+                 patch.object(worker.os, "access", return_value=True), \
+                 patch.object(worker, "_resolve_appimage", return_value="/isolated/AppRun") as resolve, \
+                 patch.dict(os.environ, {"LD_LIBRARY_PATH": "/existing"}):
+                exe = worker.katago("analysis")
+                env = worker._KATAGO_ENVIRONMENTS[exe]
+                self.assertEqual(worker._KATAGO_VARIANTS[exe], "cuda121managed")
+                self.assertEqual(env["LD_LIBRARY_PATH"], str(library) + ":/existing")
+                self.assertEqual(os.environ["LD_LIBRARY_PATH"], "/existing")
+                self.assertEqual(resolve.call_args.kwargs["env"], env)
+                process = SimpleNamespace(stdin=io.StringIO(), stdout=io.StringIO(
+                    '{"id":"qixi-check","rootInfo":{"visits":1}}\n'), poll=lambda: 0)
+                with patch.object(worker.subprocess, "Popen", return_value=process) as launch:
+                    self.assertTrue(worker._test_go_analysis(exe, "/model")[0])
+                self.assertEqual(launch.call_args.kwargs["env"], env)
+
+    def test_cuda_wheel_is_verified_before_extracting_only_libraries(self):
+        import os
+        import shutil
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w") as output:
+            output.writestr("nvidia/cudnn/lib/libcudnn.so.8", b"library")
+            output.writestr("nvidia/cudnn/include/cudnn.h", b"header")
+            output.writestr("nvidia/cudnn/lib/../../escape.so", b"bad")
+        content = archive.getvalue()
+        real_zip = zipfile.ZipFile
+
+        class Response(io.BytesIO):
+            status = 200
+        class Buffer(io.BytesIO):
+            def close(self): pass
+
+        def run(digest):
+            files = {}
+            def open_file(path, mode):
+                self.assertEqual(mode, "xb")
+                self.assertNotIn(path, files)
+                files[path] = Buffer()
+                return files[path]
+            args = ["remote", "https://example.test/wheel", "/managed/package.whl", digest,
+                    str(len(content)), "/managed/runtime/lib", "cudnn", "libcudnn.so.8"]
+            with patch.object(setup.urllib.request, "urlopen", side_effect=lambda request, timeout: Response(content)), \
+                 patch("builtins.open", side_effect=open_file), \
+                 patch.object(zipfile, "ZipFile", side_effect=lambda path: real_zip(io.BytesIO(files[path].getvalue()))), \
+                 patch.object(shutil, "disk_usage", return_value=SimpleNamespace(free=10 * 1024 ** 3)), \
+                 patch.object(os, "makedirs"), patch.object(sys, "argv", args), \
+                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                try:
+                    exec(compile(setup._REMOTE_CUDA_WHEEL, "<cuda-wheel>", "exec"), {})
+                    code = 0
+                except SystemExit as error:
+                    code = error.code
+            return code, {name.replace("\\", "/"): value.getvalue() for name, value in files.items()}
+
+        code, files = run(hashlib.sha256(content).hexdigest())
+        self.assertEqual(code, 0)
+        self.assertEqual(files["/managed/runtime/lib/libcudnn.so.8"], b"library")
+        self.assertEqual(set(files), {"/managed/package.whl", "/managed/runtime/lib/libcudnn.so.8"})
+        code, files = run("0" * 64)
+        self.assertEqual(code, 1)
+        self.assertEqual(set(files), {"/managed/package.whl"})
+
+    def test_cuda_runtime_tries_a_mirror_and_keeps_the_engine_isolated(self):
+        target = SimpleNamespace(python="python3")
+        package = ("cuDNN", "example.whl", "a" * 64, 42, "cudnn", "libcudnn.so.8")
+        calls, messages = [], []
+        def run(client, command, cancel, timeout=120, on_line=None):
+            calls.append(command)
+            if len(calls) == 1: return 1, "offline"
+            on_line("QIXI_PROGRESS:50")
+            return 0, ""
+        with patch.dict(setup._CUDA_WHEELS, {"test-managed": (package,)}), patch.object(setup, "_run", side_effect=run):
+            setup._install_cuda_runtime(object(), target, "/managed/engine", "test-managed", messages.append, threading.Event())
+        self.assertEqual(len(calls), 2)
+        self.assertIn("files.pythonhosted.org", calls[0])
+        self.assertIn("pypi.tuna.tsinghua.edu.cn", calls[1])
+        self.assertTrue(all("/managed/engine/runtime/lib" in item for item in calls))
+        self.assertTrue(any("50%" in item for item in messages))
+
+    def test_cuda_runtime_reports_bad_hash_and_disk_errors_without_using_package(self):
+        target = SimpleNamespace(python="python3")
+        package = ("cuDNN", "example.whl", "a" * 64, 42, "cudnn", "libcudnn.so.8")
+        for outcome, expected, attempts in (((1, "QIXI_CUDA_SETUP_FAILED:checksum"), "校验未通过", 3),
+                                             ((2, "QIXI_CUDA_SETUP_FAILED:disk"), "磁盘空间不足", 1)):
+            with self.subTest(outcome=outcome), \
+                 patch.dict(setup._CUDA_WHEELS, {"test-managed": (package,)}), \
+                 patch.object(setup, "_run", return_value=outcome) as run:
+                with self.assertRaisesRegex(RuntimeError, expected):
+                    setup._install_cuda_runtime(object(), target, "/managed/engine", "test-managed", lambda _: None, threading.Event())
+                self.assertEqual(run.call_count, attempts)
+
     def test_analysis_assets_include_supported_cuda_builds(self):
         expected = {
             "opencl": "analysis",
             "cuda121": "analysis-cuda121",
             "cuda125": "analysis-cuda125",
             "cuda128": "analysis-cuda128",
+            "cuda121managed": "analysis-cuda121",
+            "cuda128managed": "analysis-cuda128",
         }
         self.assertEqual(setup.ANALYSIS_ASSETS, expected)
         for key in expected.values():

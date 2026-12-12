@@ -64,7 +64,29 @@ ANALYSIS_ASSETS = {
     "cuda121": "analysis-cuda121",
     "cuda125": "analysis-cuda125",
     "cuda128": "analysis-cuda128",
+    "cuda121managed": "analysis-cuda121",
+    "cuda128managed": "analysis-cuda128",
 }
+
+# Exact NVIDIA Linux wheels and SHA-256 values published on PyPI. Only shared
+# libraries are extracted; no package is installed into the system Python.
+_CUDA_WHEELS = {
+    "cuda121managed": (
+        ("CUDA 运行库", "eb/d5/c68b1d2cdfcc59e72e8a5949a37ddb22ae6cade80cd4a57a84d4c8b55472/nvidia_cuda_runtime_cu12-12.1.105-py3-none-manylinux1_x86_64.whl", "6e258468ddf5796e25f1dc591a31029fa317d97a0a94ed93468fc86301d61e40", 823596, "cuda_runtime", "libcudart.so.12"),
+        ("cuBLAS", "37/6d/121efd7382d5b0284239f4ab1fc1590d86d34ed4a4a2fdb13b30ca8e5740/nvidia_cublas_cu12-12.1.3.1-py3-none-manylinux1_x86_64.whl", "ee53ccca76a6fc08fb9701aa95b6ceb242cdaab118c3bb152af4e579af792728", 410594774, "cublas", "libcublas.so.12"),
+        ("CUDA 编译库", "b6/9f/c64c03f49d6fbc56196664d05dba14e3a561038a81a638eeb47f4d4cfd48/nvidia_cuda_nvrtc_cu12-12.1.105-py3-none-manylinux1_x86_64.whl", "339b385f50c309763ca65456ec75e17bbefcbbf2893f462cb8b90584cd27a1c2", 23671734, "cuda_nvrtc", "libnvrtc.so.12"),
+        ("cuDNN", "79/fb/8071b1c82db9b38dccbd11dfaa16aaa4b239d2deff5af711d8b01467554f/nvidia_cudnn_cu12-8.9.7.29-py3-none-manylinux1_x86_64.whl", "adf4f59ed7a1341103822ed8df6e144f4d47ea8b10d9bf0ea0047ba738fd7b02", 704741186, "cudnn", "libcudnn.so.8"),
+    ),
+    "cuda128managed": (
+        ("CUDA 运行库", "0d/9b/a997b638fcd068ad6e4d53b8551a7d30fe8b404d6f1804abf1df69838932/nvidia_cuda_runtime_cu12-12.8.90-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", "adade8dcbd0edf427b7204d480d6066d33902cab2a4707dcfc48a2d0fd44ab90", 954765, "cuda_runtime", "libcudart.so.12"),
+        ("cuBLAS", "dc/61/e24b560ab2e2eaeb3c839129175fb330dfcfc29e5203196e5541a4c44682/nvidia_cublas_cu12-12.8.4.1-py3-none-manylinux_2_27_x86_64.whl", "8ac4e771d5a348c551b2a426eda6193c19aa630236b418086020df5ba9667142", 594346921, "cublas", "libcublas.so.12"),
+        ("CUDA 编译库", "05/6b/32f747947df2da6994e999492ab306a903659555dddc0fbdeb9d71f75e52/nvidia_cuda_nvrtc_cu12-12.8.93-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.whl", "a7756528852ef889772a84c6cd89d41dfa74667e24cca16bb31f8f061e3e9994", 88040029, "cuda_nvrtc", "libnvrtc.so.12"),
+        ("cuDNN", "77/f0/8236c886a061d203e51247aec2b8e3a8f5350178251ab57237daf2140680/nvidia_cudnn_cu12-9.8.0.87-py3-none-manylinux_2_27_x86_64.whl", "d6b02cd0e3e24aa31d0193a8c39fec239354360d7d81055edddb69f35d53a4c8", 697999707, "cudnn", "libcudnn.so.9"),
+    ),
+}
+_CUDA_WHEEL_SOURCES = ("https://files.pythonhosted.org/packages/",
+                       "https://pypi.tuna.tsinghua.edu.cn/packages/",
+                       "https://mirrors.aliyun.com/pypi/packages/")
 
 _NETWORK_CHECK = """# QIXI_NETWORK_CHECK
 import sys, urllib.request
@@ -138,6 +160,76 @@ try:
 except Exception:
     print("QIXI_REMOTE_DOWNLOAD_FAILED", file=sys.stderr, flush=True)
     sys.exit(1)
+'''
+
+
+# Stream to the isolated server directory; wheel contents are used only after
+# both the exact size and pinned digest have been verified.
+_REMOTE_CUDA_WHEEL = r'''
+import hashlib, os, re, shutil, sys, time, urllib.request, zipfile
+url, path, expected, size, library_dir, package, required = sys.argv[1:]
+size = int(size)
+stage = "download"
+try:
+    headers = {"User-Agent": "Qixi-Remote-Setup/1"}
+    with urllib.request.urlopen(urllib.request.Request(url, headers=headers, method="HEAD"), timeout=15) as check:
+        if check.status != 200:
+            raise ValueError("network")
+    if shutil.disk_usage(os.path.dirname(path)).free < size + 128 * 1024 * 1024:
+        raise ValueError("disk")
+    count = 0
+    digest = hashlib.sha256()
+    last = window_start = time.monotonic()
+    window_count = 0
+    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as source, open(path, "xb") as out:
+        while True:
+            chunk = source.read1(256 * 1024)
+            if not chunk:
+                break
+            count += len(chunk)
+            if count > size:
+                raise ValueError("size")
+            digest.update(chunk)
+            out.write(chunk)
+            now = time.monotonic()
+            if now - last >= 1:
+                print("QIXI_PROGRESS:" + str(min(100, count * 100 // size)), flush=True)
+                last = now
+            if now - window_start >= 12:
+                if (count - window_count) / (now - window_start) < 128 * 1024:
+                    raise ValueError("slow")
+                window_start, window_count = now, count
+    if count != size or digest.hexdigest() != expected:
+        raise ValueError("checksum")
+    stage = "extract"
+    print("QIXI_EXTRACTING", flush=True)
+    with zipfile.ZipFile(path) as archive:
+        prefix = "nvidia/" + package + "/lib/"
+        entries = []
+        names = set()
+        for entry in archive.infolist():
+            if not entry.filename.startswith(prefix):
+                continue
+            name = entry.filename[len(prefix):]
+            if not re.fullmatch(r"[A-Za-z0-9_.+-]+\.so(?:\.[A-Za-z0-9_.+-]+)?", name):
+                continue
+            if name in names or ((entry.external_attr >> 16) & 0o170000) == 0o120000:
+                raise ValueError("archive")
+            names.add(name)
+            entries.append(entry)
+        total = sum(entry.file_size for entry in entries)
+        if required not in names or total > 4 * 1024 ** 3:
+            raise ValueError("archive")
+        if shutil.disk_usage(os.path.dirname(path)).free < total + 64 * 1024 * 1024:
+            raise ValueError("disk")
+        os.makedirs(library_dir, mode=0o700, exist_ok=True)
+        for entry in entries:
+            with archive.open(entry) as source, open(os.path.join(library_dir, entry.filename[len(prefix):]), "xb") as out:
+                shutil.copyfileobj(source, out, 1024 * 1024)
+    print("QIXI_PROGRESS:100", flush=True)
+except Exception as error:
+    print("QIXI_CUDA_SETUP_FAILED:" + str(error), file=sys.stderr, flush=True)
+    sys.exit(2 if stage == "extract" or str(error) == "disk" or getattr(error, "errno", None) == 28 else 1)
 '''
 
 
@@ -365,6 +457,45 @@ def _install_python(client, root, report, cancel):
     return python
 
 
+def _install_cuda_runtime(client, target, folder, variant, report, cancel):
+    """Prepare pinned NVIDIA libraries beside one managed analysis engine."""
+    wheels = _CUDA_WHEELS[variant]
+    library_dir = folder + "/runtime/lib"
+    for number, (label, path, checksum, size, package, required) in enumerate(wheels, 1):
+        checksum_failed = False
+        for source_index, base in enumerate(_CUDA_WHEEL_SOURCES):
+            _cancelled(cancel)
+            report((f"正在检查并下载独立 {label}（{number}/{len(wheels)}）…" if source_index == 0
+                    else f"下载较慢或不可用，正在尝试 {label} 镜像…"))
+            archive = folder + f"/runtime-{number}-{source_index}.whl"
+            args = (base + path, archive, checksum, str(size), library_dir, package, required)
+            command = (shlex.quote(target.python) + " -u -c " + shlex.quote(_REMOTE_CUDA_WHEEL) + " "
+                       + " ".join(shlex.quote(value) for value in args))
+
+            def on_line(line):
+                match = re.fullmatch(r"QIXI_PROGRESS:(\d{1,3})", line.strip())
+                if match:
+                    report(f"服务器正在下载 {label}（{number}/{len(wheels)}）：{min(100, int(match.group(1)))}%")
+                elif line.strip() == "QIXI_EXTRACTING":
+                    report(f"正在校验并解压独立 {label}（{number}/{len(wheels)}）…")
+
+            try:
+                code, output = _run(client, command, cancel, 1830, on_line)
+            except RuntimeError:
+                _cancelled(cancel)
+                code, output = 1, ""
+            if code == 0:
+                break
+            if code == 2:
+                detail = "服务器磁盘空间不足。" if "disk" in output.lower() or "no space left" in output.lower() else "运行库解压或校验失败。"
+                raise RuntimeError("无法准备独立 CUDA 运行库：" + detail)
+            checksum_failed |= "QIXI_CUDA_SETUP_FAILED:checksum" in output
+        else:
+            if checksum_failed:
+                raise RuntimeError(f"{label} 下载包校验未通过，已停止使用该文件。")
+            raise RuntimeError(f"服务器无法从官方源或镜像下载 {label}，请检查网络后重试。")
+
+
 def _install_katago(client, target, component, variant, report, cancel):
     key = ANALYSIS_ASSETS[variant] if component == "analysis" else variant
     with client.open_sftp() as sftp:
@@ -400,6 +531,8 @@ def _install_katago(client, target, component, variant, report, cancel):
                    + shlex.quote(archive) + " " + shlex.quote(folder))
         _run_required(client, command, cancel, "无法解压 KataGo，请检查服务器 Python 和磁盘空间。", 300)
         sftp.chmod(folder + "/katago", 0o700)
+        if component == "analysis" and variant in _CUDA_WHEELS:
+            _install_cuda_runtime(client, target, folder, variant, report, cancel)
         _ready(sftp, folder)
 
 
@@ -512,7 +645,8 @@ def install(target, component, variant, report, cancel):
         else:
             python = _install_gomoku(client, target, variant, report, cancel)
             target = replace(target, python=python)
-        report("正在重新检查远程环境…")
+        report("正在重新检查远程环境；OpenCL 首次调优可能需要几分钟…"
+               if not getattr(target, "checks", None) or target.checks["analysis"] else "正在重新检查远程环境…")
         python, status = _checked_python(client, target.root, getattr(target, "checks", None),
                                          preferred=target.python, prefer_gpu=False)
         target = replace(target, python=python, capabilities=status)

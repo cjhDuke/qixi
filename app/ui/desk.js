@@ -656,15 +656,20 @@ const computeDialog = byId("compute-dialog");
 const computeForm = byId("compute-form");
 const computeKeys = ["play", "training", "contribution"];
 const analysisBackendNames = {
-  cuda128: "CUDA 12.8 / cuDNN 9.8",
-  cuda125: "CUDA 12.5 / cuDNN 8.9",
-  cuda121: "CUDA 12.1 / cuDNN 8.9",
+  cuda128: "CUDA 12.8 / cuDNN 9.8.0",
+  cuda125: "CUDA 12.5 / cuDNN 8.9.7",
+  cuda121: "CUDA 12.1 / cuDNN 8.9.7",
+  cuda121partial: "CUDA 12.1（已补装运行库）",
+  cuda128partial: "CUDA 12.8（已补装运行库）",
+  cuda121managed: "CUDA 12.1（独立运行库）",
+  cuda128managed: "CUDA 12.8（独立运行库）",
   opencl: "OpenCL",
 };
 const computeAliases = () => Object.fromEntries(computeKeys.map(role => [role, computeForm.elements.namedItem(role).value.trim()]));
 let computeRevision = 0;
 let computeAliasRevision = 0;
 let computeFingerprint = "";
+let previousFingerprint = "";
 let preparedCompute = null;
 let computeInstalling = false;
 let activeComputeConnect = null;
@@ -704,7 +709,7 @@ function missingComputeComponents(status, checks) {
   if (!requirements) return [];
   if (requirements.python === false) return ["python"];
   const components = [];
-  if (checks.analysis && requirements.analysisEngine === false) components.push("analysis");
+  if (checks.analysis && (requirements.analysisEngine === false || requirements.analysisRun === false)) components.push("analysis");
   if (checks.analysis && requirements.goModel === false) components.push("model");
   if (checks.contribution && requirements.contributionEngine === false) components.push("contribution");
   if ((checks.gomoku || checks.training) && requirements.torch === false) components.push("gomoku");
@@ -748,7 +753,9 @@ function showDirectCompute(result) {
   const lines = labels.filter(([key]) => checks[key]).map(([key, label]) => {
     const detail = status.checked && !status.checked[key] ? "尚未检查"
       : status.details?.[key] || (status[key] ? "可用" : "缺少远程依赖");
-    return `${label}：${detail}`;
+    const backend = key === "analysis" && status.analysis ? requirements?.analysisActiveBackend : "";
+    const backendLabel = backend ? `（${analysisBackendNames[backend] || backend}${backend === "opencl" ? "，速度可能较慢" : ""}）` : "";
+    return `${label}：${detail}${backendLabel}`;
   });
   lastDirectCompute = result;
   preparedCompute = result.sessionId;
@@ -795,13 +802,17 @@ function showDirectCompute(result) {
   if (pythonMissing) notes.push("未在棋习环境、PATH 或常见 Conda 路径找到 Python 3.10+；"
     + "可点击安装独立 Python，之后继续安装其他组件。服务器需要 Linux x86_64 和 tar。 ");
   if (checks.analysis && requirements.goModel === false) notes.push("默认围棋模型可从本机同步；本机缺失时会下载。 ");
-  if (checks.analysis && requirements.analysisEngine === false) {
-    if (requirements.analysisBackend) {
-      notes.push(`系统运行库与 ${analysisBackendNames[requirements.analysisBackend] || requirements.analysisBackend} 分析包匹配；安装后仍会验证推理。 `);
-    } else if (status.cuda) {
-      notes.push("无法确认系统运行库与围棋分析包完全匹配；自动选择不会退回 OpenCL，请明确选择后端。 ");
+  if (checks.analysis && (requirements.analysisEngine === false || requirements.analysisRun === false)) {
+    const backend = requirements.analysisBackend;
+    if (backend?.endsWith("managed")) {
+      notes.push(`未匹配到原生 CUDA 组合。可选装 ${analysisBackendNames[backend]}，下载前会询问。 `);
+    } else if (backend === "opencl") {
+      notes.push("已检测到 OpenCL GPU；安装后会验证推理，首次调优可能需要几分钟。 ");
+    } else if (backend) {
+      notes.push(`已选择 ${analysisBackendNames[backend] || backend}；安装后会验证推理。 `);
+      if (requirements.analysisManagedBackend) notes.push("若运行失败，将询问是否下载约 1–1.4 GB 的独立运行库。 ");
     } else {
-      notes.push("无法自动确认围棋分析后端，请根据服务器环境选择。 ");
+      notes.push("未检测到可以自动准备的 GPU 后端，请检查服务器显卡驱动。 ");
     }
   }
   if (checks.contribution && requirements.memfd === false) notes.push("服务器缺少 Linux memfd 支持，暂不能运行官方贡献。 ");
@@ -816,7 +827,7 @@ function showDirectCompute(result) {
 }
 
 function resetDirectCompute() {
-  computeFingerprint = "";
+  computeFingerprint = previousFingerprint = "";
   preparedCompute = null;
   lastDirectCompute = null;
   computeBackendTouched = { contribution: false, gomoku: false };
@@ -889,7 +900,7 @@ computeForm.addEventListener("input", async event => {
     byId("compute-check-result").hidden = true;
     byId("compute-error").hidden = true;
     byId("compute-install-status").hidden = true;
-    computeFingerprint = "";
+    computeFingerprint = previousFingerprint = "";
     preparedCompute = null;
     lastDirectCompute = null;
     byId("compute-fingerprint").hidden = true;
@@ -914,6 +925,11 @@ byId("compute-connect").addEventListener("click", async event => {
   if (!command || !password) { updateText(preview, "请填写 SSH 命令和登录密码。"); return; }
   const checks = selectedComputeChecks();
   if (computeSelectionIssue(checks)) { updateText(preview, computeSelectionIssue(checks)); return; }
+  if (previousFingerprint && !window.confirm(
+    `已通过服务商核实这台主机的新指纹吗？\n${command}\n新指纹 ${computeFingerprint}\n确认后将发送登录密码，登录成功才更新记录。`)) {
+    updateText(preview, "已取消连接，原指纹已保留。");
+    return;
+  }
   const version = ++computeRevision;
   invalidateAliasCheck(true);
   button.disabled = true;
@@ -930,18 +946,26 @@ byId("compute-connect").addEventListener("click", async event => {
   }, 800);
   updateText(preview, "正在建立 SSH 连接…");
   try {
-    const result = await api("/api/compute-connect", { command, password, fingerprint: computeFingerprint, progressId, checks });
+    const result = await api("/api/compute-connect", { command, password, fingerprint: computeFingerprint, progressId, checks,
+      ...(previousFingerprint ? { previousFingerprint } : {}) });
     if (version !== computeRevision || !computeDialog.open) return;
+    computeFingerprint = previousFingerprint = "";
+    button.textContent = "连接并检查";
     showDirectCompute(result);
     if (!checksMatch(result.capabilities, selectedComputeChecks())) await refreshDirectCompute();
   } catch (error) {
     if (version !== computeRevision || !computeDialog.open) return;
     if (error.details?.fingerprint) {
       computeFingerprint = error.details.fingerprint;
-      updateText(byId("compute-fingerprint-value"), computeFingerprint);
+      previousFingerprint = error.details.previousFingerprint || "";
+      updateText(byId("compute-key-title"), previousFingerprint ? "SSH 主机指纹已变化，已暂停连接" : "首次连接，请核对服务器指纹");
+      byId("compute-old-key").hidden = !previousFingerprint;
+      updateText(byId("compute-old-key"), "原指纹 " + previousFingerprint);
+      updateText(byId("compute-fingerprint-value"), (previousFingerprint ? "新指纹 " : "") + computeFingerprint);
       byId("compute-fingerprint").hidden = false;
-      button.textContent = "已核对指纹，继续连接";
-      updateText(preview, "请核对上方指纹；确认一致后点击“已核对指纹，继续连接”。");
+      button.textContent = previousFingerprint ? "已核对，更新指纹并连接" : "已核对指纹，继续连接";
+      updateText(preview, previousFingerprint ? "更换实例或重装系统可能导致指纹变化。请先向服务商核实新指纹，未核实请勿继续。"
+        : "请核对上方指纹，确认一致后再继续连接。");
     } else {
       updateText(errorBox, error.message);
       errorBox.hidden = false;
@@ -961,7 +985,11 @@ function computeInstallVariant(component) {
     const selected = computeForm.elements.namedItem("analysis-backend")?.value || "auto";
     const recommended = lastDirectCompute?.capabilities?.requirements?.analysisBackend || "";
     const variant = selected === "auto" ? recommended : selected;
-    if (!variant) throw new Error("没有检测到完全匹配的围棋分析后端。请选择与服务器 CUDA/cuDNN 匹配的版本；只做五子棋或官方贡献可取消围棋准备。");
+    if (!variant) {
+      const error = new Error("没有检测到可自动准备的围棋 GPU 后端，请检查服务器显卡驱动；暂时不使用围棋可取消围棋准备。");
+      error.code = "analysis_backend_unresolved";
+      throw error;
+    }
     return variant;
   }
   if (component === "contribution") return computeForm.elements.namedItem("katago-backend").value;
@@ -969,8 +997,17 @@ function computeInstallVariant(component) {
   return "";
 }
 
-async function installComputeComponent(component, version, progress) {
-  const variant = computeInstallVariant(component);
+function nextAnalysisAttempt(attempted) {
+  const preferred = computeInstallVariant("analysis");
+  const automatic = (computeForm.elements.namedItem("analysis-backend")?.value || "auto") === "auto";
+  const requirements = lastDirectCompute?.capabilities?.requirements;
+  const candidates = automatic ? [preferred, requirements?.analysisManagedBackend,
+    requirements?.analysisOpenclGpu ? "opencl" : ""] : [preferred];
+  return candidates.find(candidate => candidate && !attempted.has(candidate)) || "";
+}
+
+async function installComputeComponent(component, version, progress, variantOverride = "") {
+  const variant = variantOverride || computeInstallVariant(component);
   const job = await api("/api/compute-install", { sessionId: preparedCompute, component, variant });
   while (version === computeRevision && computeDialog.open) {
     const status = await api("/api/compute-install-status", { jobId: job.jobId });
@@ -1010,19 +1047,74 @@ async function installCompute(component = null) {
   updateText(progress, "正在准备下载安装…");
   try {
     const attempted = new Set();
+    const attemptedAnalysis = new Set();
+    let completedAny = false;
     for (;;) {
-      const next = component || missingComputeComponents(lastDirectCompute?.capabilities, checks)[0];
+      const missing = component ? [component] : missingComputeComponents(lastDirectCompute?.capabilities, checks);
+      let next = missing[0];
+      let blockedAnalysis = null;
+      if (!component && next === "analysis") {
+        try {
+          computeInstallVariant(next);
+        } catch (error) {
+          if (error.code !== "analysis_backend_unresolved") throw error;
+          blockedAnalysis = error;
+          next = missing.find(item => item !== "analysis");
+        }
+      }
       if (!next) {
-        updateText(progress, "所需安装项已处理，并已重新检查。");
+        if (blockedAnalysis) {
+          updateText(progress, completedAny ? "其他可准备的缺失项已处理；围棋分析引擎尚未安装。" : "未开始下载：没有可自动准备的围棋后端。");
+          updateText(errorBox, blockedAnalysis.message);
+          errorBox.hidden = false;
+        } else {
+          updateText(progress, "所需安装项已处理，并已重新检查。");
+        }
         break;
       }
-      if (attempted.has(next)) throw new Error("安装后该组件仍未通过检查，请查看上方结果并处理运行环境。");
-      attempted.add(next);
-      if (!await installComputeComponent(next, version, progress)) return;
-      if (component) return;
+      let variant = "";
+      if (next === "analysis") {
+        variant = nextAnalysisAttempt(attemptedAnalysis);
+        if (!variant) throw new Error("围棋引擎安装后仍未通过检查，请查看上方结果。");
+        if (attemptedAnalysis.size) {
+          updateText(progress, `前一个围棋后端未通过检查，正在尝试 ${analysisBackendNames[variant] || variant}…`);
+        }
+        const automatic = computeForm.elements.namedItem("analysis-backend").value === "auto";
+        if (automatic && (variant.endsWith("managed") || variant === "opencl")) {
+          const reason = attemptedAnalysis.size ? "上一个围棋方案未通过检查。" : "服务器运行库未匹配到官方 CUDA 组合。";
+          const download = variant === "opencl" ? "OpenCL 分析引擎（约 36 MB）"
+            : variant === "cuda121managed" ? "CUDA 12.1 + cuDNN 8.9.7 独立环境（约 1.18 GB）"
+              : "CUDA 12.8 + cuDNN 9.8.0 独立环境（约 1.42 GB）";
+          if (!window.confirm(`${reason}\n是否下载并安装 ${download}？\n仅用于围棋分析，不修改系统环境。取消将停止本次准备。`)) {
+            updateText(progress, "已取消后续下载。已完成的组件会保留。");
+            return;
+          }
+        }
+        attemptedAnalysis.add(variant);
+      } else {
+        if (attempted.has(next)) throw new Error("安装后该组件仍未通过检查，请查看上方结果并处理运行环境。");
+        attempted.add(next);
+      }
+      try {
+        if (!await installComputeComponent(next, version, progress, variant)) return;
+      } catch (error) {
+        if (next !== "analysis" || version !== computeRevision || !computeDialog.open
+            || !nextAnalysisAttempt(attemptedAnalysis)) throw error;
+        updateText(progress, "围棋后端准备失败，正在尝试其他可用方案…");
+        continue;
+      }
+      completedAny = true;
+      if (component) {
+        const requirements = lastDirectCompute?.capabilities?.requirements;
+        const analysisFailed = component === "analysis"
+          && (requirements?.analysisEngine === false || requirements?.analysisRun === false);
+        if (!analysisFailed) return;
+        if (!nextAnalysisAttempt(attemptedAnalysis)) throw new Error("围棋引擎安装后仍未通过检查，请查看上方结果。");
+      }
     }
   } catch (error) {
     if (version === computeRevision && computeDialog.open) {
+      updateText(progress, error.code === "analysis_backend_unresolved" ? "未开始下载。" : "准备未完成，请查看下方提示。");
       updateText(errorBox, error.message);
       errorBox.hidden = false;
     }
@@ -1052,7 +1144,7 @@ async function refreshDirectCompute() {
   errorBox.hidden = true;
   progress.hidden = false;
   setupBusy(true);
-  updateText(progress, "正在重新检查所选任务…");
+  updateText(progress, checks.analysis ? "正在重新检查所选任务；OpenCL 首次调优可能需要几分钟…" : "正在重新检查所选任务…");
   try {
     const result = await api("/api/compute-refresh", { sessionId: preparedCompute, checks });
     if (version !== computeRevision || !computeDialog.open) return;

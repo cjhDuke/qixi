@@ -22,6 +22,8 @@ APP = ROOT / "app"
 sys.path.insert(0, str(APP))
 MAX_FRAME = 4_000_000
 MFD_CLOEXEC = getattr(os, "MFD_CLOEXEC", 0x0001)
+_KATAGO_ENVIRONMENTS = {}
+_KATAGO_VARIANTS = {}
 
 
 def _libc_memfd_create(name):
@@ -162,14 +164,14 @@ def _extract_appimage(source, managed=None):
     return str(target / "squashfs-root" / relative)
 
 
-def _resolve_appimage(path, managed=None):
+def _resolve_appimage(path, managed=None, env=None):
     """Prefer a direct AppImage run, then fall back to a no-FUSE extraction."""
     source = Path(path).resolve()
     if not _is_appimage(source):
         return path
     try:
         result = subprocess.run([str(source), "version"], stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, timeout=15, check=False)
+                                stderr=subprocess.STDOUT, timeout=15, check=False, env=env)
         output = result.stdout.decode("utf-8", "replace")
         if result.returncode == 0 and "katago" in output.lower():
             return path
@@ -203,6 +205,20 @@ def _support_file(exe, name):
     return None
 
 
+def _analysis_environment(executable):
+    """Use a managed CUDA runtime only for the engine it was installed with."""
+    folder = Path(executable).resolve().parent
+    managed = (Path.home() / ".qixi" / "managed").resolve()
+    libraries = folder / "runtime" / "lib"
+    if (folder.parent != managed or not folder.name.startswith("katago-analysis-")
+            or not (folder / ".qixi-ready").is_file() or not libraries.is_dir()):
+        return None
+    env = os.environ.copy()
+    previous = env.get("LD_LIBRARY_PATH", "")
+    env["LD_LIBRARY_PATH"] = str(libraries) + ((":" + previous) if previous else "")
+    return env
+
+
 def katago(mode):
     name = "katago-contribute" if mode == "contribution" else "katago-analysis"
     managed = Path.home() / ".qixi" / "managed"
@@ -216,7 +232,16 @@ def katago(mode):
     result = result or shutil.which("katago")
     if not result:
         raise FileNotFoundError("未安装 KataGo 引擎")
-    return _resolve_appimage(result)
+    env = _analysis_environment(result) if mode == "analysis" else None
+    resolved = _resolve_appimage(result, env=env) if env is not None else _resolve_appimage(result)
+    if env is not None:
+        _KATAGO_ENVIRONMENTS[resolved] = env
+    if mode == "analysis":
+        match = re.fullmatch(r"katago-analysis-(opencl|cuda121|cuda125|cuda128|cuda121managed|cuda128managed|cuda121partial|cuda128partial)-[a-f0-9]{16}-[a-f0-9]{8}",
+                             Path(result).parent.name)
+        if match:
+            _KATAGO_VARIANTS[resolved] = match.group(1)
+    return resolved
 
 
 def analysis(custom=False):
@@ -243,12 +268,17 @@ def analysis(custom=False):
             raise ValueError("围棋分析权重哈希不匹配")
     os.chdir(ROOT)
     exe = katago("analysis")
+    env = _KATAGO_ENVIRONMENTS.get(exe)
     version = subprocess.run([exe, "version"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                             check=False, timeout=12)
+                             check=False, timeout=12, env=env)
     if version.returncode or not re.search(rb"(?m)^KataGo " + re.escape(VERSION.encode("ascii")) + rb"(?:\s|$)", version.stdout):
         raise ValueError("围棋分析引擎版本与棋谱标识不匹配")
-    os.execv(exe, [exe, "analysis", "-config", str(APP / "go_analysis.cfg"),
-                    "-model", str(net), "-override-config", "homeDataDir=cache"])
+    args = [exe, "analysis", "-config", str(APP / "go_analysis.cfg"),
+            "-model", str(net), "-override-config", "homeDataDir=cache"]
+    if env is None:
+        os.execv(exe, args)
+    else:
+        os.execve(exe, args, env)
 
 
 def _control(callback, disconnected):
@@ -449,12 +479,12 @@ def _cudnn_text(value):
 
 def _analysis_backend(cuda_version, cudnn_version):
     cuda = _version_pair(cuda_version)[:2]
-    cudnn = _version_pair(cudnn_version)[:2]
-    if cuda == (12, 8) and cudnn == (9, 8):
+    cudnn = str(cudnn_version).strip()
+    if cuda == (12, 8) and cudnn == "9.8.0":
         return "cuda128"
-    if cuda == (12, 5) and cudnn == (8, 9):
+    if cuda == (12, 5) and cudnn == "8.9.7":
         return "cuda125"
-    if cuda == (12, 1) and cudnn == (8, 9):
+    if cuda == (12, 1) and cudnn == "8.9.7":
         return "cuda121"
     return ""
 
@@ -534,6 +564,91 @@ def _system_analysis_backend():
     return ""
 
 
+def _isolated_system_analysis_backend():
+    """Do not load system CUDA/cuDNN into the process that later imports torch."""
+    env = os.environ.copy()
+    env["QIXI_REMOTE_PYTHON_LOCKED"] = "1"
+    try:
+        result = subprocess.run([sys.executable, "-B", str(Path(__file__).resolve()), "analysis-probe"],
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                timeout=15, check=False, env=env)
+        backend = result.stdout.decode("ascii", "replace").strip()
+        return backend if result.returncode == 0 and backend in {"cuda121", "cuda125", "cuda128"} else ""
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def _managed_cuda_backend():
+    """Choose an isolated NVIDIA runtime using the driver and first visible GPU."""
+    import ctypes
+    try:
+        driver = ctypes.CDLL("libcuda.so.1")
+        count, version, device = ctypes.c_int(), ctypes.c_int(), ctypes.c_int()
+        major, minor = ctypes.c_int(), ctypes.c_int()
+        if (driver.cuInit(0) or driver.cuDeviceGetCount(ctypes.byref(count)) or count.value < 1
+                or driver.cuDriverGetVersion(ctypes.byref(version))
+                or driver.cuDeviceGet(ctypes.byref(device), 0)
+                or driver.cuDeviceGetAttribute(ctypes.byref(major), 75, device.value)
+                or driver.cuDeviceGetAttribute(ctypes.byref(minor), 76, device.value)):
+            return ""
+        capability = (major.value, minor.value)
+        supported_121 = {(5, 0), (6, 0), (6, 1), (7, 0), (7, 5), (8, 0), (8, 6), (8, 9), (9, 0)}
+        if version.value >= 12010 and capability in supported_121:
+            return "cuda121managed"
+        if version.value >= 12080 and capability in {(10, 0), (12, 0)}:
+            return "cuda128managed"
+    except (OSError, AttributeError, TypeError, ValueError):
+        pass
+    return ""
+
+
+# An OpenCL loader alone does not imply that an available GPU exists. Run the
+# vendor ICD in a separate process so a broken driver cannot take down checking.
+_OPENCL_GPU_PROBE = r"""
+import ctypes as c, re, sys
+try:
+    cl = c.CDLL("libOpenCL.so.1")
+    cl.clGetPlatformIDs.argtypes = [c.c_uint, c.POINTER(c.c_void_p), c.POINTER(c.c_uint)]
+    cl.clGetDeviceIDs.argtypes = [c.c_void_p, c.c_ulong, c.c_uint, c.POINTER(c.c_void_p), c.POINTER(c.c_uint)]
+    cl.clGetDeviceInfo.argtypes = [c.c_void_p, c.c_uint, c.c_size_t, c.c_void_p, c.POINTER(c.c_size_t)]
+    count = c.c_uint()
+    if cl.clGetPlatformIDs(0, None, c.byref(count)) or not 0 < count.value <= 128:
+        sys.exit(1)
+    platforms = (c.c_void_p * count.value)()
+    if cl.clGetPlatformIDs(count.value, platforms, None):
+        sys.exit(1)
+    for platform in platforms:
+        count = c.c_uint()
+        if cl.clGetDeviceIDs(platform, 4, 0, None, c.byref(count)) or not 0 < count.value <= 128:
+            continue
+        devices = (c.c_void_p * count.value)()
+        if cl.clGetDeviceIDs(platform, 4, count.value, devices, None):
+            continue
+        for device in devices:
+            available, version = c.c_uint(), c.create_string_buffer(256)
+            if (cl.clGetDeviceInfo(device, 0x1027, c.sizeof(available), c.byref(available), None)
+                    or not available.value
+                    or cl.clGetDeviceInfo(device, 0x102F, len(version), version, None)):
+                continue
+            match = re.match(rb"OpenCL (\d+)\.(\d+)", version.value)
+            if match and tuple(map(int, match.groups())) >= (1, 2):
+                sys.exit(0)
+except Exception:
+    pass
+sys.exit(1)
+"""
+
+
+def _opencl_gpu_available():
+    try:
+        result = subprocess.run([sys.executable, "-B", "-c", _OPENCL_GPU_PROBE],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                timeout=10, check=False)
+        return result.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def _test_go_analysis(exe, net):
     """Run one small analysis, without changing games or submitting a task."""
     import queue
@@ -544,7 +659,8 @@ def _test_go_analysis(exe, net):
         process = subprocess.Popen(
             [exe, "analysis", "-config", str(APP / "go_analysis.cfg"), "-model", str(net),
              "-override-config", "homeDataDir=cache"], cwd=str(ROOT), stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8")
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
+            env=_KATAGO_ENVIRONMENTS.get(exe))
         responses = queue.Queue(maxsize=1)
 
         def read_response():
@@ -566,7 +682,7 @@ def _test_go_analysis(exe, net):
         process.stdin.write(json.dumps(query) + "\n")
         process.stdin.flush()
         try:
-            result = responses.get(timeout=90)
+            result = responses.get(timeout=300)
         except queue.Empty:
             return False, "简短围棋推理检查超时，尚不能确认引擎可用。"
         if not result or result.get("error") or not isinstance(result.get("rootInfo"), dict):
@@ -630,8 +746,12 @@ def check(selection=None):
         return
     need_torch = selected["gomoku"] or selected["training"]
     vendor = _gpu_vendor() if any(selected.values()) else ""
-    # Probe before importing torch so its private libraries do not masquerade as system libraries.
-    analysis_backend = _system_analysis_backend() if selected["analysis"] else ""
+    # Probe separately so neither system nor PyTorch libraries contaminate each other.
+    analysis_backend = _isolated_system_analysis_backend() if selected["analysis"] else ""
+    managed_backend = _managed_cuda_backend() if selected["analysis"] else ""
+    opencl_gpu = _opencl_gpu_available() if selected["analysis"] else False
+    if selected["analysis"] and not analysis_backend:
+        analysis_backend = managed_backend or ("opencl" if opencl_gpu else "")
     torch_ok = cuda = False
     torch_run = None
     cuda_version = cudnn_version = hip_version = ""
@@ -665,7 +785,8 @@ def check(selection=None):
         try:
             exe = katago(mode)
             result = subprocess.run([exe, "version"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                    timeout=10, check=False)
+                                    timeout=10, check=False,
+                                    env=_KATAGO_ENVIRONMENTS.get(exe) if mode == "analysis" else None)
             return result.stdout.decode("utf-8", "replace"), result.returncode == 0, True, exe
         except (OSError, subprocess.TimeoutExpired):
             return "", False, False, ""
@@ -688,10 +809,12 @@ def check(selection=None):
     analysis_ok = False
     analysis_run = None
     analysis_detail = "未检查"
+    analysis_active_backend = ""
     if selected["analysis"]:
         from setup_katago import NETWORK, VERSION
         net = APP / "models" / "katago" / NETWORK
         output, running, analysis_present, exe = version("analysis")
+        analysis_active_backend = _KATAGO_VARIANTS.get(exe, "")
         if net.is_file():
             try:
                 with net.open("rb") as stream:
@@ -749,7 +872,10 @@ def check(selection=None):
               "contributionEngine": contribution_engine if selected["contribution"] else None,
               "contributionInstalled": contribution_present if selected["contribution"] else None,
               "contributionNetwork": network_ok, "torch": torch_ok if need_torch else None,
-              "torchRun": torch_run, "memfd": memfd_ok, "analysisBackend": analysis_backend},
+              "torchRun": torch_run, "memfd": memfd_ok, "analysisBackend": analysis_backend,
+              "analysisOpenclGpu": opencl_gpu if selected["analysis"] else None,
+              "analysisManagedBackend": managed_backend,
+              "analysisActiveBackend": analysis_active_backend},
           "details": {"analysis": analysis_detail, "contribution": contribution_detail,
               "gomoku": ("缺少五子棋模型清单。" if torch_run and not gomoku_manifest else torch_detail)
                         if selected["gomoku"] else "未检查",
@@ -760,7 +886,8 @@ def check(selection=None):
 def main():
     modes = {"analysis": analysis, "analysis-custom": lambda: analysis(custom=True),
              "contribution": contribution, "training": training, "gomoku": gomoku,
-             "check": lambda: check(read_frame(1024))}
+             "check": lambda: check(read_frame(1024)),
+             "analysis-probe": lambda: print(_system_analysis_backend())}
     if len(sys.argv) != 2 or sys.argv[1] not in modes:
         return 2
     # Honor a dedicated venv when present without any extra SSH command interpolation.

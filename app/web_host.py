@@ -288,13 +288,13 @@ def launch(root) -> bool:
                 return self.send(200, _safe_json(connection_tracker.status(body["progressId"])))
             if path == "/api/compute-connect":
                 required = {"command", "password", "fingerprint"}
-                if (not required <= set(body) or set(body) - required - {"progressId", "checks"}
+                if (not required <= set(body) or set(body) - required - {"progressId", "checks", "previousFingerprint"}
                         or any(type(body[key]) is not str for key in set(body) - {"checks"})):
                     return self.send(400, _safe_json({"error": "请输入 SSH 命令和密码。"}))
                 progress_id = body.get("progressId")
                 if progress_id is not None and not re.fullmatch(r"[a-f0-9]{32}", progress_id):
                     return self.send(400, _safe_json({"error": "连接请求无效。"}))
-                from ssh_password import HostKeyRequired, connect_and_prepare
+                from ssh_password import HostKeyChanged, HostKeyRequired, connect_and_prepare
                 if not compute_checks.acquire(blocking=False):
                     return self.send(429, _safe_json({"error": "连接测试繁忙，请稍后重试。"}))
                 started_progress = False
@@ -302,6 +302,8 @@ def launch(root) -> bool:
                     cancel_event = connection_tracker.begin(progress_id) if progress_id else None
                     started_progress = bool(progress_id)
                     extra = {"checks": body["checks"]} if "checks" in body else {}
+                    if "previousFingerprint" in body:
+                        extra["replacing"] = body["previousFingerprint"]
                     target, capabilities = connect_and_prepare(
                         body["command"], body["password"], body["fingerprint"] or None,
                         progress=(lambda message: connection_tracker.update(progress_id, message)) if progress_id else None,
@@ -311,6 +313,9 @@ def launch(root) -> bool:
                     token_id = remote_sessions.add(target)
                     return self.send(200, _safe_json({"sessionId": token_id, "host": target.alias,
                                                      "capabilities": capabilities}))
+                except HostKeyChanged as error:
+                    return self.send(409, _safe_json({"error": str(error), "fingerprint": error.fingerprint,
+                                                     "previousFingerprint": error.previous}))
                 except HostKeyRequired as error:
                     return self.send(409, _safe_json({"error": str(error), "fingerprint": error.fingerprint}))
                 except ImportError:
