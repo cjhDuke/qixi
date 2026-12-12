@@ -135,6 +135,18 @@ test("本地双人对局同时显示黑白双方胜率", () => {
   assert.equal(chart.circles.length, 2);
 });
 
+test("本地双人复盘只显示黑方胜率", () => {
+  const { container, render } = chartFixture("review", [], true, { opponent: "本地双人" });
+  render(curve, 2, true);
+  const chart = visibleChart(container);
+  assert.equal(chart.legend.children.length, 1);
+  assert.equal(chart.legend.children[0].children[1].textContent, "黑 80%");
+  assert.equal(chart.lines.length, 1);
+  assert.equal(chart.lines[0].attributes.stroke, "#2e2b27");
+  assert.equal(chart.circles.some(item => item.attributes.fill === "#fffdfa"), false);
+  assert.equal(chart.circles.some(item => item.attributes.fill === "#2e2b27"), true);
+});
+
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const pointer = (container, type, clientX) => container.listeners[type]({
   type, clientX, button: 0, pointerId: 1, preventDefault() {},

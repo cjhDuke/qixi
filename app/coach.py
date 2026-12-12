@@ -261,20 +261,33 @@ def _legal_variation(state, moves, limit=8):
     return legal
 
 
-def variation_preview(state, moves):
+def variation_preview(state, moves, *, include_steps=False):
     """返回变化终局和仍留在棋盘上的变化手数，不修改原始局面。"""
-    numbered = {}
+    numbered, steps = {}, []
     for number, move in enumerate(moves, 1):
+        previous_board = state.board
         color = state.turn
         state = state.play(move)
         numbered = {point: item for point, item in numbered.items() if state.board[point] == item[1]}
         if move != PASS:
             numbered[move] = (number, color)
+        if include_steps:
+            points = [None] * number
+            for point, (ply, _) in numbered.items():
+                points[ply - 1] = point
+            steps.append({
+                "changes": [[point, value] for point, (before, value) in
+                            enumerate(zip(previous_board, state.board)) if before != value],
+                "movePoints": points,
+            })
     move_points = [None] * len(moves)
     for point, (number, _) in numbered.items():
         move_points[number - 1] = point
-    return {"board": list(state.board), "movePoints": move_points,
-            "sequence": [label(point, state.size) for point in moves]}
+    preview = {"board": list(state.board), "movePoints": move_points,
+               "sequence": [label(point, state.size) for point in moves]}
+    if include_steps:
+        preview["steps"] = steps
+    return preview
 
 
 def _go_position_variations(state, analysis, top_k):

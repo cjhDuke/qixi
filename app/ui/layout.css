@@ -159,7 +159,9 @@ h1,h2,p { margin:0; }
 #continuous-analysis[aria-pressed="true"] { background:rgba(33,102,79,.12); color:#1d5c46; border-color:rgba(33,102,79,.28); }
 .variation-count-row { display:flex; align-items:center; gap:8px; margin-top:8px; font-size:13px; }
 .variation-count-row select { min-width:64px; min-height:30px; padding:2px 6px; border-radius:6px; color:var(--ink); }
-.variation-note,.variation-sequence { margin:7px 0; font-size:13px; line-height:1.5; overflow-wrap:anywhere; }
+#variation-list:not(:empty) { margin-top:8px; }
+/* 状态和逐手坐标仅供读屏使用。 */
+.variation-note,.variation-sequence { position:absolute; width:1px; height:1px; margin:-1px; padding:0; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
 .variation-reset { margin-top:4px; }
 .variation-button:disabled { opacity:.5; }
 .review-actions { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:var(--control-gap); }

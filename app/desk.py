@@ -3357,7 +3357,7 @@ class Desk:
         for item in options:
             moves = tuple(item["pv"])
             if moves not in self._variation_preview_cache:
-                self._variation_preview_cache[moves] = variation_preview(position, moves)
+                self._variation_preview_cache[moves] = variation_preview(position, moves, include_steps=True)
             rate = item["winrate"]
             black_rate = None if rate is None else (rate if black else round(1 - rate, 3))
             entries.append({"point": item["point"], "label": label(item["point"], self.state.size),

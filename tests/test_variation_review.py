@@ -121,6 +121,28 @@ class VariationAnalysisTests(unittest.TestCase):
         self.assertEqual(passed["movePoints"], [None, 9])
         self.assertEqual(passed["sequence"], ["停着", "A8"])
 
+    def test_preview_steps_replay_captures_and_passes_without_changing_position(self):
+        state = replay("go", [1, 0], 9)[-1]
+        preview = variation_preview(state, [10, 9, 18], include_steps=True)
+        self.assertEqual(preview["steps"][0], {"changes": [[10, 1]], "movePoints": [10]})
+        self.assertEqual(preview["steps"][1], {"changes": [[9, -1]], "movePoints": [10, 9]})
+        self.assertEqual(preview["steps"][2], {
+            "changes": [[0, 0], [9, 0], [18, 1]], "movePoints": [10, None, 18],
+        })
+        board = list(state.board)
+        current = state
+        for move, step in zip([10, 9, 18], preview["steps"]):
+            current = current.play(move)
+            for point, value in step["changes"]:
+                board[point] = value
+            self.assertEqual(board, list(current.board))
+        self.assertEqual(board, preview["board"])
+        self.assertEqual(state.board[0], -1)
+        passed = variation_preview(state, [PASS, 9], include_steps=True)
+        self.assertEqual(passed["steps"][0], {"changes": [], "movePoints": [None]})
+        self.assertEqual(passed["steps"][1]["movePoints"], [None, 9])
+        self.assertNotIn("steps", variation_preview(state, [9]))
+
     def test_forced_gomoku_move_still_compares_other_legal_choices(self):
         state = replay("gomoku", [112, 0, 113, 1, 114, 2, 115, 3], 15)[-1]
         root = Node()
@@ -255,6 +277,8 @@ class WebVariationTests(unittest.TestCase):
         data = self.web.snapshot()["variationReview"]
         self.assertEqual(data["count"], 6)
         self.assertEqual([item["preview"]["movePoints"] for item in data["options"]], [[32, 23], [22, 21]])
+        self.assertEqual(data["options"][0]["preview"]["steps"][0],
+                         {"changes": [[32, -1]], "movePoints": [32]})
         self.assertIs(self.web.snapshot()["variationReview"]["options"][0]["preview"],
                       self.web.snapshot()["variationReview"]["options"][0]["preview"])
         self.web.dispatch("selectVariation", {"index": 1})

@@ -162,7 +162,7 @@ function reviewFixture() {
   const contextBegin = controller.indexOf("function variationContext(");
   const contextEnd = controller.indexOf("\nasync function api(", contextBegin);
   assert.ok(begin >= 0 && end > begin && contextBegin >= 0 && contextEnd > contextBegin);
-  vm.runInContext(`let state, stateText, draft, variationHover = null, mainView = "play", immersive = false, pending = false;
+  vm.runInContext(`let state, stateText, draft, variationHover = null, variationPinned = null, mainView = "play", immersive = false, pending = false;
     let connectionLost = false, showMoveNumbers = false, showHeatmap = false;
     function render() { if (state) { renderImmersive(); renderVariations(); renderVariationDisplay(); } }
     function currentOpponents() { return []; }
@@ -181,8 +181,11 @@ function reviewState() {
   board[40] = 1;
   const preview = (points, colors) => {
     const position = board.slice();
-    points.forEach((point, index) => { if (point != null) position[point] = colors[index]; });
-    return { board: position, movePoints: points, sequence: points.map(p => p == null ? "停着" : `P${p}`) };
+    const steps = points.map((point, index) => {
+      if (point != null) position[point] = colors[index];
+      return { changes: point == null ? [] : [[point, colors[index]]], movePoints: points.slice(0, index + 1) };
+    });
+    return { board: position, movePoints: points, sequence: points.map(p => p == null ? "停着" : `P${p}`), steps };
   };
   const options = [
     { point: 0, label: "A9", winrate: 0.6, blackWinrate: 0.4, preview: preview([0, 1], [-1, 1]) },
@@ -196,6 +199,12 @@ function reviewState() {
     variationReview: { count: 6, busy: false, canAnalyze: true, color: -1, options, selected: null, preview: null },
     continuousAnalysis: { enabled: false, cached: 0 },
   };
+}
+
+async function wheel(element, deltaY, extra = {}) {
+  let prevented = false;
+  await element.dispatch("wheel", { deltaY, preventDefault() { prevented = true; }, ...extra });
+  return prevented;
 }
 
 test("棋盘的鼠标悬停仅在交叉点变更时通知，离开和触屏可清除", async () => {
@@ -258,6 +267,126 @@ test("悬停进入、切换、离开恢复原局，且悬停不发送动作", ()
   assert.equal(ui.calls.length, 0);
 });
 
+test("棋盘悬停时滚轮逐手查看变化，停着计入手数且不更改原局", async () => {
+  const ui = reviewFixture();
+  const state = reviewState();
+  const original = structuredClone(state);
+  ui.apply(state);
+  ui.hover(2);
+  const board = ui.byId("board");
+  assert.match(ui.byId("variation-status").textContent, /3\/3 手/);
+  assert.equal(await wheel(board, -120), true);
+  assert.equal(ui.last().board[2], -1);
+  assert.equal(ui.last().board[3], 0);
+  assert.deepEqual(Array.from(ui.last().movePoints), [2, null]);
+  assert.equal(ui.byId("variation-sequence").textContent, "变化手数：1. P2  2. 停着");
+  await wheel(board, -120);
+  assert.deepEqual(Array.from(ui.last().movePoints), [2]);
+  await wheel(board, -120);
+  assert.deepEqual(Array.from(ui.last().board), state.board);
+  assert.equal(ui.byId("variation-sequence").textContent, "变化手数：当前局面");
+  assert.equal(await wheel(board, -120), true);
+  assert.match(ui.byId("variation-status").textContent, /0\/3 手/);
+  await wheel(board, 120);
+  await wheel(board, 120);
+  await wheel(board, 120);
+  assert.equal(ui.last().board, state.variationReview.options[1].preview.board);
+  ui.hover(0);
+  assert.match(ui.byId("variation-status").textContent, /2\/2 手/);
+  ui.hover(null);
+  assert.equal(ui.last().board, state.board);
+  assert.equal(ui.calls.length, 0);
+  assert.deepEqual(state, original);
+});
+
+test("列表悬停和固定选择都可滚动变化，组合键仍交给页面", async () => {
+  const ui = reviewFixture();
+  const state = reviewState();
+  state.variationReview.selected = 0;
+  state.variationReview.preview = state.variationReview.options[0].preview;
+  ui.apply(state);
+  const board = ui.byId("board");
+  const list = ui.byId("variation-list");
+  assert.equal(await wheel(board, -120), true);
+  assert.match(ui.byId("variation-status").textContent, /1\/2 手/);
+  assert.equal(await wheel(board, 120), true);
+  const pass = list.children[3];
+  await pass.dispatch("pointerenter", { pointerType: "mouse" });
+  assert.equal(await wheel(board, -120), false);
+  assert.equal(await wheel(list, -120, { ctrlKey: true }), false);
+  assert.equal(await wheel(list, -120, { deltaX: 150 }), false);
+  assert.equal(await wheel(list, -10), true);
+  assert.match(ui.byId("variation-status").textContent, /2\/2 手/);
+  await wheel(list, -10);
+  await wheel(list, -10);
+  await wheel(list, -10);
+  assert.match(ui.byId("variation-status").textContent, /1\/2 手/);
+  assert.deepEqual(Array.from(ui.last().movePoints), [null]);
+  await pass.dispatch("pointerleave");
+  assert.deepEqual(Array.from(ui.last().board), state.variationReview.preview.board);
+  assert.equal(await wheel(list, -120), true);
+  assert.match(ui.byId("variation-status").textContent, /1\/2 手/);
+  assert.equal(ui.calls.length, 0);
+});
+
+test("变化提子可随滚轮还原，试下编号不会落在已被提走的棋子上", async () => {
+  const ui = reviewFixture();
+  const state = reviewState();
+  state.board[0] = -1;
+  state.board[1] = 1;
+  state.reviewTrial = { active: true, count: 1, movePoints: [0] };
+  const final = state.board.slice();
+  final[0] = 0;
+  final[10] = final[18] = 1;
+  state.variationReview.options = [{
+    point: 10, label: "B8", preview: {
+      board: final, movePoints: [10, null, 18], sequence: ["B8", "A8", "A7"],
+      steps: [
+        { changes: [[10, 1]], movePoints: [10] },
+        { changes: [[9, -1]], movePoints: [10, 9] },
+        { changes: [[0, 0], [9, 0], [18, 1]], movePoints: [10, null, 18] },
+      ],
+    },
+  }];
+  ui.apply(state);
+  ui.hover(10);
+  assert.deepEqual(Array.from(ui.last().movePoints), [null, 10, null, 18]);
+  await wheel(ui.byId("board"), -120);
+  assert.equal(ui.last().board[0], -1);
+  assert.equal(ui.last().board[9], -1);
+  assert.equal(ui.last().board[18], 0);
+  assert.deepEqual(Array.from(ui.last().movePoints), [0, 10, 9]);
+  assert.equal(ui.byId("variation-sequence").textContent, "变化手数：2. B8  3. A8");
+});
+
+test("持续分析不会替换悬停线路，离开后才恢复", async () => {
+  const ui = reviewFixture();
+  const state = reviewState();
+  ui.apply(state);
+  ui.hover(2);
+  await wheel(ui.byId("board"), -120);
+  const polling = structuredClone(state);
+  polling.status = "持续采样中";
+  ui.apply(polling);
+  assert.match(ui.byId("variation-status").textContent, /2\/3 手/);
+  assert.equal(ui.last().board[3], 0);
+  const shorter = structuredClone(polling);
+  shorter.variationReview.options[1].preview.steps.pop();
+  shorter.variationReview.options[1].preview.sequence.pop();
+  shorter.variationReview.options[1].preview.movePoints.pop();
+  shorter.variationReview.options[1].preview.board[3] = 0;
+  ui.apply(shorter);
+  assert.match(ui.byId("variation-status").textContent, /2\/3 手/);
+  assert.equal(ui.last().board[3], 0);
+  assert.equal(ui.byId("variation-sequence").textContent, "变化手数：1. P2  2. 停着");
+  const next = structuredClone(shorter);
+  next.moves += 1;
+  next.variationReview.options = [];
+  ui.apply(next);
+  assert.equal(ui.last().board, next.board);
+  assert.equal(await wheel(ui.byId("board"), -120), false);
+});
+
 test("固定变化不被悬停修改，离开后恢复；列表支持停着与键盘", async () => {
   const ui = reviewFixture();
   const state = reviewState();
@@ -269,7 +398,7 @@ test("固定变化不被悬停修改，离开后恢复；列表支持停着与�
   assert.equal(ui.last().reviewCandidates.length, 0);
   ui.hover(null);
   assert.equal(ui.last().board, state.variationReview.preview.board);
-  assert.equal(ui.last().reviewCandidates.length, 3);
+  assert.equal(ui.last().reviewCandidates.length, 0);
   assert.equal(ui.byId("variation-reset").hidden, false);
   const list = ui.byId("variation-list");
   assert.equal(list.children[0].children[1].textContent, "黑胜率 40.0%");
@@ -282,9 +411,54 @@ test("固定变化不被悬停修改，离开后恢复；列表支持停着与�
   assert.equal(ui.last().reviewCandidates.length, 0);
   await pass.dispatch("blur");
   assert.equal(ui.last().board, state.variationReview.preview.board);
-  assert.equal(ui.last().reviewCandidates.length, 3);
+  assert.equal(ui.last().reviewCandidates.length, 0);
   await pass.dispatch("click");
   assert.deepEqual(JSON.parse(JSON.stringify(ui.calls)), [{ action: "selectVariation", args: { index: 3, point: -1 } }]);
+});
+
+test("点击列表固定变化后冻结线路，再次点击恢复普通候选点", async () => {
+  const ui = reviewFixture();
+  const state = reviewState();
+  ui.apply(state);
+  const list = ui.byId("variation-list");
+  const row = list.children[1];
+  await row.dispatch("pointerenter", { pointerType: "mouse" });
+  await row.dispatch("click");
+  assert.equal(ui.last().reviewCandidates.length, 0);
+  assert.equal(ui.byId("variation-reset").hidden, false);
+  assert.match(ui.byId("variation-status").textContent, /已固定 C9/);
+
+  const polling = structuredClone(state);
+  polling.continuousAnalysis = { enabled: true, cached: 3 };
+  polling.variationReview.selected = 1;
+  polling.variationReview.preview = polling.variationReview.options[1].preview;
+  polling.variationReview.options[1].preview.steps.pop();
+  polling.variationReview.options[1].preview.sequence.pop();
+  polling.variationReview.options[1].preview.movePoints.pop();
+  polling.variationReview.options[1].preview.board[3] = 0;
+  ui.apply(polling);
+  assert.equal(ui.last().board[3], -1);
+  assert.equal(ui.last().reviewCandidates.length, 0);
+  assert.equal(ui.byId("variation-sequence").textContent, "变化手数：1. P2  2. 停着  3. P3");
+
+  await wheel(ui.byId("board"), -120);
+  assert.match(ui.byId("variation-status").textContent, /2\/3 手/);
+  const later = structuredClone(polling);
+  later.variationReview.options[1].preview.board[2] = 0;
+  later.variationReview.options[1].preview.sequence = ["P3"];
+  ui.apply(later);
+  assert.match(ui.byId("variation-status").textContent, /2\/3 手/);
+  assert.equal(ui.last().board[2], -1);
+
+  await list.children[1].dispatch("click");
+  assert.deepEqual(Array.from(ui.last().board), state.board);
+  assert.equal(ui.last().reviewCandidates.length, 3);
+  assert.equal(ui.byId("variation-sequence").hidden, true);
+  assert.equal(ui.byId("variation-reset").hidden, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(ui.calls)), [
+    { action: "selectVariation", args: { index: 1, point: 2 } },
+    { action: "selectVariation", args: { index: null } },
+  ]);
 });
 
 test("数量选择提交动作，减少结果时同步棋盘和列表并清除过期悬停", async () => {
@@ -340,7 +514,7 @@ test("同手轮询不会丢失悬停，手数、候选或模型状态改变时�
   const polling = structuredClone(state);
   polling.status = "轮询状态更新";
   ui.apply(polling);
-  assert.equal(ui.last().board, polling.variationReview.options[0].preview.board);
+  assert.deepEqual(Array.from(ui.last().board), polling.variationReview.options[0].preview.board);
   const next = structuredClone(polling);
   next.moves = 2;
   next.board[41] = -1;
@@ -408,7 +582,7 @@ test("复盘点击候选点也会直接试下", () => {
   const controller = source("desk.js");
   const end = controller.indexOf("const gameNames");
   vm.runInContext(`let state = { mode: "review", variationReview: { options: [{ point: 2 }] } };
-    function clearVariationHover() {}
+    function clearVariationView() {}
     function setVariationHover() {}
     function runAction(action, args) { calls.push({ action, args }); }
     ${controller.slice(0, end)}`, context);

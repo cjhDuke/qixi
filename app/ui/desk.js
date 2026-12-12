@@ -3,7 +3,7 @@
 const byId = id => document.getElementById(id);
 const session = document.querySelector('meta[name="qixi-session"]')?.content;
 const boardView = window.createQixiBoard(byId("board"), point => {
-  if (state?.mode === "review") clearVariationHover();
+  if (state?.mode === "review") clearVariationView();
   runAction("place", { point });
 }, point => setVariationHover("board", point));
 const gameNames = { go19: "围棋", go9: "围棋", gomoku: "9 路五子棋", gomoku15: "15 路五子棋" };
@@ -125,13 +125,20 @@ byId("winrate-visibility-toggle")?.addEventListener("click", () => {
 });
 
 let variationHover = null;
+let variationPinned = null;
 
 function variationContext(next) {
   if (next?.mode !== "review") return "";
   return JSON.stringify([next.game, next.size, next.moves, next.turn, next.board]);
 }
 
-function clearVariationHover() {
+function clearVariationView() {
+  variationHover = null;
+  variationPinned = null;
+  boardView.resetHover();
+}
+
+function clearVariationHoverPoint() {
   variationHover = null;
   boardView.resetHover();
 }
@@ -140,7 +147,18 @@ function clearVariationHover() {
 function settleVariationHover(options) {
   if (variationHover?.source !== "board") return;
   const option = (options || []).find(item => item.point === variationHover.point);
-  if (!option) clearVariationHover();
+  if (!option) clearVariationHoverPoint();
+}
+
+function syncVariationPinned(data) {
+  const selected = Number.isInteger(data?.selected) ? data.options?.[data.selected] : null;
+  if (!selected?.preview) {
+    variationPinned = null;
+  } else if (variationPinned?.point !== selected.point) {
+    variationPinned = {
+      source: "pinned", point: selected.point, preview: selected.preview, step: null, wheelDelta: 0,
+    };
+  }
 }
 
 function updateText(element, value) {
@@ -209,8 +227,9 @@ function applyState(next, origin) {
     lastTrackedGameId = next.recordId || `${next.game}:${next.size}:${next.opponent}:${next.side}`;
   }
 
-  if (variationContext(next) !== variationContext(state)) clearVariationHover();
+  if (variationContext(next) !== variationContext(state)) clearVariationView();
   state = next;
+  syncVariationPinned(next.variationReview);
   stateText = text;
   connectionLost = false;
   if (draft) {
@@ -561,7 +580,7 @@ function closeRecordLibrary(onClose) {
 }
 
 function showOpenedGame() {
-  clearVariationHover();
+  clearVariationView();
   mainView = "play";
   closeRecordLibrary(() => {
     window.scrollTo(0, 0);
@@ -1351,12 +1370,12 @@ const actions = {
     }
   },
   training(trigger) {
-    clearVariationHover();
+    clearVariationView();
     mainView = trainingMode === "go" ? "contribute" : "training";
     render(trigger?.getBoundingClientRect());
   },
   report(trigger) {
-    clearVariationHover();
+    clearVariationView();
     mainView = "report";
     render(trigger?.getBoundingClientRect());
   },
@@ -1512,28 +1531,28 @@ const variationList = byId("variation-list");
 let variationSignature;
 
 byId("review-trial-undo").addEventListener("click", () => {
-  clearVariationHover();
+  clearVariationView();
   runAction("undoReviewTrial");
 });
 byId("review-trial-reset").addEventListener("click", () => {
-  clearVariationHover();
+  clearVariationView();
   runAction("resetReviewTrial");
 });
 byId("variation-analyze").addEventListener("click", () => {
-  clearVariationHover();
+  clearVariationView();
   runAction("analyzeVariations");
 });
 byId("continuous-analysis").addEventListener("click", () => {
-  clearVariationHover();
+  clearVariationView();
   runAction("setContinuousAnalysis", { enabled: !Boolean(state?.continuousAnalysis?.enabled) });
 });
 byId("variation-reset").addEventListener("click", () => {
-  clearVariationHover();
+  clearVariationView();
   runAction("selectVariation", { index: null });
 });
 byId("variation-count").addEventListener("change", async event => {
   const count = Number(event.currentTarget.value);
-  clearVariationHover();
+  clearVariationView();
   renderVariationDisplay();
   await runAction("setVariationCount", { count });
   // 若动作被拒绝或另一个动作正在等待，则恢复后端的实际数值。
@@ -1544,10 +1563,19 @@ function activeVariation() {
   const data = state?.mode === "review" && mainView === "play" ? state.variationReview : null;
   const options = data?.options || [];
   const index = variationHover == null ? -1 : options.findIndex(item => item.point === variationHover.point);
-  const hovered = index >= 0 && options[index].preview ? options[index] : null;
-  const preview = hovered?.preview || data?.preview || null;
-  const activeIndex = hovered ? index : preview ? data.selected : null;
-  return { data, options, hovered, preview, activeIndex };
+  const hovered = index >= 0 && variationHover?.preview
+    ? { ...options[index], preview: variationHover.preview } : null;
+  const pinnedIndex = variationPinned == null
+    ? -1 : options.findIndex(item => item.point === variationPinned.point);
+  const pinned = pinnedIndex >= 0 && variationPinned?.preview
+    ? { ...options[pinnedIndex], preview: variationPinned.preview } : null;
+  const preview = hovered?.preview || pinned?.preview || null;
+  const activeIndex = hovered ? index : pinned ? pinnedIndex : preview ? data.selected : null;
+  const view = hovered ? variationHover : pinned ? variationPinned : null;
+  const total = preview?.sequence.length || 0;
+  const hasSteps = Array.isArray(preview?.steps) && preview.steps.length === total;
+  const step = view && hasSteps ? Math.max(0, Math.min(view.step ?? total, total)) : total;
+  return { data, options, hovered, pinned, preview, activeIndex, total, step, hasSteps, view };
 }
 
 // 复盘统一按黑方视角显示胜率；后端已给出 blackWinrate，旧快照按行棋方换算兜底。
@@ -1561,27 +1589,76 @@ function setVariationHover(source, point) {
   if (point == null && variationHover?.source !== source) return;
   const data = state?.mode === "review" && mainView === "play" ? state.variationReview : null;
   const option = point == null ? null : (data?.options || []).find(item => item.point === point);
-  const next = option?.preview ? { source, point } : null;
+  const next = option?.preview ? {
+    source, point, preview: option.preview, step: null, wheelDelta: 0,
+  } : null;
   if (variationHover?.source === next?.source && variationHover?.point === next?.point) return;
   variationHover = next;
   renderVariationDisplay();
 }
 
+function pinVariation(point) {
+  const option = (state?.variationReview?.options || []).find(item => item.point === point);
+  if (!option?.preview) return variationPinned;
+  const preview = variationHover?.point === point ? variationHover.preview : option.preview;
+  variationPinned = {
+    source: "pinned", point, preview, step: null, wheelDelta: 0,
+  };
+  renderVariationDisplay();
+  return variationPinned;
+}
+
+function scrollVariation(event, source) {
+  const view = variationHover
+    ? (variationHover.source === source ? variationHover : null)
+    : variationPinned;
+  if (!view || event.defaultPrevented || event.ctrlKey || event.metaKey
+      || event.altKey || event.shiftKey || !Number.isFinite(event.deltaY) || !event.deltaY
+      || Math.abs(event.deltaX || 0) > Math.abs(event.deltaY)) return;
+  const { total, step, hasSteps } = activeVariation();
+  if (!hasSteps || !total) return;
+  event.preventDefault();
+  const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 120 : 1);
+  if (Math.sign(delta) !== Math.sign(view.wheelDelta)) view.wheelDelta = 0;
+  view.wheelDelta += delta;
+  // 精密触控板会连续发出很小的增量；普通滚轮的一个事件至多推进一手。
+  if (Math.abs(view.wheelDelta) < 40) return;
+  view.wheelDelta = 0;
+  const next = Math.max(0, Math.min(total, step + Math.sign(delta)));
+  view.step = next === total ? null : next;
+  if (next !== step) renderVariationDisplay();
+}
+
+byId("board").addEventListener("wheel", event => scrollVariation(event, "board"), { passive: false });
+variationList.addEventListener("wheel", event => scrollVariation(event, "list"), { passive: false });
+
 function renderVariationBoard(style) {
   if (!state) return;
-  const { data, options, preview, activeIndex, hovered } = activeVariation();
+  const { data, options, preview, activeIndex, total, step, hasSteps, view } = activeVariation();
   const boardStyle = style || state.boardStyle;
-  // 悬停时只看当前这条变化，避免其他胜率点混在编号棋谱上。
-  const reviewCandidates = hovered ? [] : options.filter(item => Number.isInteger(item.point) && item.point >= 0)
+  // 查看任一条变化时只看当前线路，避免其他胜率点混在编号棋谱上。
+  const reviewCandidates = preview ? [] : options.filter(item => Number.isInteger(item.point) && item.point >= 0)
     .map(item => ({ point: item.point, winrate: variationBlackRate(data, item),
       active: item === options[activeIndex] }));
   const trialMoves = state.reviewTrial?.active ? state.reviewTrial.movePoints : [];
+  const steps = hasSteps ? preview.steps.slice(0, step) : [];
+  const changedPoints = new Set(steps.flatMap(item => item.changes.map(([point]) => point)));
+  let previewBoard = preview?.board;
+  let variationMoves = preview?.movePoints;
+  if (preview && view && hasSteps && step < total) {
+    previewBoard = state.board.slice();
+    for (const item of steps) {
+      for (const [point, value] of item.changes) previewBoard[point] = value;
+    }
+    variationMoves = step ? steps[step - 1].movePoints : [];
+  }
   const previewMoves = preview ? [
-    ...trialMoves.map(point => point != null && state.board[point] === preview.board[point] ? point : null),
-    ...preview.movePoints,
+    ...trialMoves.map(point => point != null && !changedPoints.has(point)
+      && state.board[point] === previewBoard[point] ? point : null),
+    ...variationMoves,
   ] : [];
   boardView.render(preview
-    ? { ...state, board: preview.board, last: null, marks: [], dead: [], pv: [],
+    ? { ...state, board: previewBoard, last: null, marks: [], dead: [], pv: [],
       movePoints: previewMoves, showMoveNumbers: true, showHeatmap: false,
       boardStyle, reviewCandidates, variationPreview: true }
     : { ...state, pv: options.length ? [] : state.pv, marks: options.length ? [] : state.marks,
@@ -1595,19 +1672,25 @@ function renderVariationBoard(style) {
 // 指针移动只刷新棋盘和变化文案，不重绘 React 控件、不访问后端。
 function renderVariationDisplay(style) {
   if (!state) return;
-  const { data, options, hovered, preview } = activeVariation();
+  const { data, options, hovered, pinned, preview, total, step, hasSteps } = activeVariation();
   if (data) {
     const continuous = Boolean(state.continuousAnalysis?.enabled);
-    const status = hovered ? `悬停预览 ${hovered.label}；点击棋盘可试下。`
-      : preview ? "已固定变化；点击棋盘可试下。"
+    const status = hovered ? (hasSteps && total
+      ? `悬停预览 ${hovered.label}（${step}/${total} 手）；线路已暂停更新，滚轮切换。`
+      : `悬停预览 ${hovered.label}；线路已暂停更新。`)
+      : pinned ? (hasSteps && total
+        ? `已固定 ${pinned.label}（${step}/${total} 手）；线路更新已暂停，滚轮切换。`
+        : `已固定 ${pinned.label}；线路更新已暂停。`)
+        : preview ? "已固定变化；线路更新已暂停。"
         : options.length ? (continuous ? "持续采样中；悬停预览，点击列表固定变化。" : "悬停预览，点击列表固定变化；点击棋盘试下。")
           : data.busy ? "正在分析当前局面…"
             : data.canAnalyze ? "分析当前局面，查看推荐选点和变化。" : "当前局面无法分析，请检查棋局状态和模型开关。";
     updateText(byId("variation-status"), status);
     byId("variation-sequence").hidden = !preview;
-    byId("variation-reset").hidden = !data.preview;
-    if (preview) updateText(byId("variation-sequence"), "变化手数：" + preview.sequence.map((name, i) =>
-      `${(state.reviewTrial?.count || 0) + i + 1}. ${name}`).join("  "));
+    byId("variation-reset").hidden = !pinned;
+    if (preview) updateText(byId("variation-sequence"), "变化手数：" + (step
+      ? preview.sequence.slice(0, step).map((name, i) =>
+        `${(state.reviewTrial?.count || 0) + i + 1}. ${name}`).join("  ") : "当前局面"));
   }
   renderVariationBoard(style);
 }
@@ -1617,7 +1700,10 @@ function renderVariations() {
   byId("variation-review").hidden = state.mode !== "review";
   if (!data) return;
   if (variationHover && !(data.options || []).some(item => item.point === variationHover.point)) {
-    clearVariationHover();
+    clearVariationHoverPoint();
+  }
+  if (variationPinned && !(data.options || []).some(item => item.point === variationPinned.point)) {
+    variationPinned = null;
   }
   byId("variation-analyze").disabled = !data.canAnalyze || pending;
   const continuous = Boolean(state.continuousAnalysis?.enabled);
@@ -1653,9 +1739,29 @@ function renderVariations() {
       });
       row.addEventListener("blur", () => setVariationHover("list", null));
       row.addEventListener("click", async () => {
-        // 列表选择固定变化；指针若还停在同一行，不能继续用悬停遮住固定结果。
-        clearVariationHover();
-        await runAction("selectVariation", { index, point: item.point });
+        // 列表点选切换固定变化；再次点击同一项时退出并恢复普通候选点。
+        const previous = variationPinned;
+        if (previous?.point === item.point) {
+          variationPinned = null;
+          clearVariationHoverPoint();
+          renderVariationDisplay();
+          const removed = await runAction("selectVariation", { index: null });
+          if (!removed) {
+            variationPinned = previous;
+            renderVariationDisplay();
+          }
+          return;
+        }
+        pinVariation(item.point);
+        clearVariationHoverPoint();
+        renderVariationDisplay();
+        const selected = await runAction("selectVariation", {
+          index: Number(row.dataset.index), point: item.point,
+        });
+        if (!selected) {
+          variationPinned = previous;
+          renderVariationDisplay();
+        }
       });
       return row;
     }));
@@ -2079,7 +2185,8 @@ function renderWinrateChart(containerId, curve, currentPly, interactive, totalPl
   const spanY = height - padY * 2;
   const humanVsHuman = state?.opponent === "本地双人";
   const humanSide = state?.side === "执白" ? -1 : 1;
-  const displaySides = humanVsHuman ? [1, -1] : [humanSide];
+  // 复盘走势固定展示黑方胜率；对局中的实时图仍按当前玩家方显示。
+  const displaySides = interactive ? [1] : humanVsHuman ? [1, -1] : [humanSide];
   const colors = { 1: "#2e2b27", "-1": "#a9583e" };
   const names = { 1: "黑", "-1": "白" };
   const rateFor = (point, side) => side === 1 ? point.black : 1 - point.black;
