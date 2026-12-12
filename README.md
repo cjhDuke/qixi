@@ -8,8 +8,8 @@
 [![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](docs/development.md)
 [![PyTorch](https://img.shields.io/badge/PyTorch-CPU%20Offline-EE4C2C?logo=pytorch&logoColor=white)](docs/architecture.md)
 [![Engine](https://img.shields.io/badge/Go%20Engine-KataGo-2E7D32)](docs/development.md)
-[![Release](https://img.shields.io/badge/Release-v0.6.0-9C4D34)](docs/releases/v0.6.0.md)
-[![Tests](https://img.shields.io/badge/Tests-80%20passing-2EA44F)](tests/)
+[![Release](https://img.shields.io/badge/Release-v0.7.0-9C4D34)](docs/releases/v0.7.0.md)
+[![Tests](https://img.shields.io/badge/Tests-340%2B%20passing-2EA44F)](tests/)
 
 [界面一览](#-界面一览) · [核心特性](#-核心特性) · [系统架构](#-系统架构) · [快速上手](#-快速上手) · [开发与测试](#-开发与测试) · [版本记录](#-版本记录)
 
@@ -36,7 +36,7 @@
 </p>
 
 ### 3. 训练报告 · 损失曲线与分档权重评测
-> 内置五子棋 AlphaZero 风格自博弈训练曲线、策略/价值损失走势，以及 9×9 与 15×15 多轮次权重（第 50 / 125 / 200 轮）的交叉对弈评测摘要。
+> 内置五子棋 AlphaZero 风格自博弈训练曲线、策略/价值损失走势与模型评估报告，并保留历史交叉对弈评测档案。
 
 <p align="center">
   <img src="docs/ui-preview/03-training.png" alt="棋习训练报告：策略损失、价值损失曲线与分档权重评测" width="92%">
@@ -49,12 +49,12 @@
 | 模块 | 功能亮点 |
 | --- | --- |
 | **围棋（9 路 / 19 路）** | 支持本地双人与 **KataGo** 离线陪练；连续停着后支持标记死子与面积数子（白贴 7.5 目）；人机对局直接复用 KataGo 返回胜率，零额外开销同步绘制实时双胜率曲线。 |
-| **五子棋（9 路 / 15 路）** | 自由规则五子棋，内置第 **50 / 125 / 200 轮** 初、中、高三档 PyTorch 权重，15 路采用密度加权滑动窗口推理；支持导入自定义训练权重。 |
-| **实时 & 复盘双胜率曲线** | 黑白双方互补胜率同屏对称展示；五子棋中途退出再续下时自动单次批量补全前半盘曲线；复盘曲线标出红色关键手，支持**点击任意手数直接跳转**。 |
-| **复盘 AI 候选热力图** | 仅复盘模式可见且默认关闭（防对局剧透）：五子棋关键手展示 **MCTS 搜索访问分布**、普通手即时展示 **神经网络策略先验 Top-6**；围棋自动复用已分析手数的 KataGo `moveInfos` 缓存。 |
-| **渐进式教练与关键手练习** | 提示分三阶渐进揭示（启发提问 → 区域标记 → 编号变化图）；选中关键手点击「从此处重下」可先独立试走，再对比 AI 应手、实战记录与参考变化，并可「保存为分支」。 |
-| **Liquid Glass 界面与棋盘优化** | 基于 Glisse/React 打造温润宣纸与液态玻璃控件，保留漏斗弹窗与弹簧动效；采用棋子离屏精灵与静态层缓存，移动光标零全盘重绘，响应丝滑流畅。 |
-| **本地棋谱库与分支管理** | 自动保存对局至 `app/games/`，支持按棋种/状态筛选、重命名、移入 Windows 回收站及重下分支删除；主界面最近棋谱与棋谱库弹窗共用同一套管理操作。 |
+| **五子棋（9 路 / 15 路）** | 内置三档五子棋权重升级为 **原生多尺寸 FCN 神经网络（第 20 / 80 / 200 轮）**，15 路引入局部候选剪枝与 VCF（连续冲四）战术层；支持连珠禁手（关闭/仅黑棋/双方）、开局悔棋次数限制、纯离线 Web Audio 音效与 5 套差异化棋盘材质。 |
+| **实时 & 复盘双胜率曲线** | 黑白双方互补胜率同屏对称展示；五子棋中途退出再续下时自动单次批量补全前半盘曲线；复盘曲线标出红色关键手，支持**点击任意手数直接跳转**与持续分析流式采样。 |
+| **复盘推荐与持续分析** | 复盘支持 1–6 个推荐变化、悬停预览与点击棋盘独立试下；支持 AI 候选热力图、编号变化图（PV）与持续分析流式采样。 |
+| **训练室与 SSH 远程算力** | 新增「训练室」承载围棋 KataGo 官方远程贡献与五子棋本地自对弈训练/评测；「远程算力」支持 SSH 密码直连（SHA-256 指纹校验）、按需按任务安装 CUDA/OpenCL/ROCm 远端依赖。 |
+| **残局练习与错题本** | 内置 9/15 路五子棋与 9/19 路围棋残局题库（支持自定义题包导入导出）与错题本自动/手动收录。 |
+| **统一 SGF 与 AI 开关** | 围棋与五子棋统一支持 SGF（GM[1]/GM[4]）导入导出；顶栏新增「启动/关闭 AI」快捷开关、沉浸模式与「模型调试」参数面板。 |
 
 ---
 
@@ -136,8 +136,9 @@ py -3.12 -m venv .venv
 # 1. 前端组件依赖安装与打包（修改 app/ui/components.jsx 后执行）
 npm.cmd --prefix app/ui ci
 npm.cmd --prefix app/ui run build
+node --test tests/*.js
 
-# 2. 运行全部 Python 回归测试（当前 80 项）
+# 2. 运行全部 Python 回归测试（260+ 项）
 .\.venv\Scripts\python.exe -B -m unittest discover -s tests -v
 # 离线包环境也可用内置运行时：
 .\runtime\python.exe -B -m unittest discover -s tests -v
@@ -157,15 +158,15 @@ npm.cmd --prefix app/ui run build
 | `app/rules.py`、`app/engines.py`、`app/az.py`、`app/coach.py` | 围棋/五子棋规则、KataGo 适配、MCTS 推理、胜率曲线与教练分析 |
 | `app/ui/` | 页面布局、Liquid Glass 样式、Canvas 棋盘引擎与 React/Glisse 打包产物 |
 | `app/models/gomoku-checkpoints/`、`app/runs/` | 内置三档五子棋权重与训练评测报告数据 |
-| `tests/`、`tools/` | 80 项自动化回归测试与离线 ZIP 打包脚本 |
+| `tests/`、`tools/` | Python / Node.js 自动化回归测试、远程算力 worker 与离线 ZIP 打包脚本 |
 | `docs/` | 架构设计、接口文档、开发指南、发布说明与界面截图 |
 
 ---
 
 ## 📌 版本记录
 
-- **最新版本**：[v0.6.0 发布说明](docs/releases/v0.6.0.md) — 实时/复盘黑白双胜率曲线、点击跳手、复盘 AI 候选热力图、主界面最近棋谱管理、棋盘离屏渲染与动效优化
-- **历史版本**：[v0.5.1](docs/releases/v0.5.1.md) · [v0.5.0](docs/releases/v0.5.0.md) · [v0.4.0](docs/releases/v0.4.0.md) · [v0.3.0](docs/releases/v0.3.0.md) · [v0.2.0](docs/releases/v0.2.0.md) · [v0.1.0](docs/releases/v0.1.0.md)
+- **最新版本**：[v0.7.0 发布说明](docs/releases/v0.7.0.md) — 原生多尺寸 FCN 五子棋引擎与 20/80/200 轮新权重、训练室与 SSH 远程算力协同、复盘推荐变化/独立试下/持续分析、残局练习与错题本、统一 SGF、5 套棋盘材质与全景 Liquid Glass 统一
+- **历史版本**：[v0.6.0](docs/releases/v0.6.0.md) · [v0.5.1](docs/releases/v0.5.1.md) · [v0.5.0](docs/releases/v0.5.0.md) · [v0.4.0](docs/releases/v0.4.0.md) · [v0.3.0](docs/releases/v0.3.0.md) · [v0.2.0](docs/releases/v0.2.0.md) · [v0.1.0](docs/releases/v0.1.0.md)
 - **后续规划**：详见 [路线图](docs/roadmap.md)
 
 ---
