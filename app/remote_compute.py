@@ -14,9 +14,9 @@ DIGEST = re.compile(r"[a-f0-9]{64}\Z")
 CHECKPOINT = re.compile(r"\A[a-f0-9]{12}-latest\.pt\Z")
 MAX_SNAPSHOT = 65536
 MAX_FRAME = 4_000_000
-# Keep in sync with training.GAMES / VISITS and the batch size used by the worker.
+# Keep in sync with training.GAMES / SELF_PLAY_VISITS and the batch size used by the worker.
 MAX_TRAINING_GAMES = 128
-MAX_TRAINING_VISITS = 128
+MAX_TRAINING_VISITS = 512
 MAX_TRAINING_BATCHES = 256
 MODES = frozenset({
     "analysis", "analysis-custom", "analysis-preinstalled", "analysis-preinstalled-custom",
@@ -94,12 +94,15 @@ class RemoteCompute:
             raise
         return process
 
-    def training(self, rounds, seed=None, seed_name=None, seed_rating=None, *, draft=False):
+    def training(self, rounds, seed=None, seed_name=None, seed_rating=None, *, draft=False, board_size=9):
         if seed is not None:
             raise ValueError("SSH 别名不支持上传权重")
         if type(rounds) is not int or not 1 <= rounds <= 20:
             raise ValueError("训练轮数须为 1–20 的整数")
-        return self._job("training", {"rounds": rounds, **({"draft": True} if draft else {})})
+        if type(board_size) is not int or board_size not in (9, 15):
+            raise ValueError("训练棋盘尺寸须为 9 或 15")
+        return self._job("training", {"rounds": rounds, "boardSize": board_size,
+                                      **({"draft": True} if draft else {})})
 
     def contribution(self, config):
         if not isinstance(config, bytes) or not 1 <= len(config) <= 8192:
@@ -126,8 +129,10 @@ class RemoteCompute:
         raise RuntimeError("远程 worker 版本不兼容")
 
 
-def _clean_learning(data, rounds, board, last):
+def _clean_learning(data, rounds, board, last, board_size=9):
     """Accept only bounded numeric diagnostic data, or omit optional telemetry."""
+    cells = board_size * board_size
+
     def integer(value, lo, hi):
         return type(value) is int and lo <= value <= hi
 
@@ -147,7 +152,7 @@ def _clean_learning(data, rounds, board, last):
         game_total = data["gameTotal"]
         if not integer(game_total, 1, MAX_TRAINING_GAMES):
             return None
-        fields = {"games": game_total, "gameTotal": game_total, "positions": game_total * 81,
+        fields = {"games": game_total, "gameTotal": game_total, "positions": game_total * cells,
                   "batch": MAX_TRAINING_BATCHES, "batches": MAX_TRAINING_BATCHES}
         for key, hi in fields.items():
             if not integer(data[key], 0, hi):
@@ -173,7 +178,7 @@ def _clean_learning(data, rounds, board, last):
             return cleaned
         selected, ply, turn, value, target, visits, candidates = (
             trace[key] for key in ("move", "ply", "turn", "value", "target", "visits", "candidates"))
-        if (not integer(selected, 0, 80) or selected != last or not integer(ply, 1, 81)
+        if (not integer(selected, 0, cells - 1) or selected != last or not integer(ply, 1, cells)
                 or ply != sum(point != 0 for point in board)
                 or not integer(turn, -1, 1) or not turn or board[selected] != turn
                 or not real(value, -1, 1) or (target is not None and not integer(target, -1, 1))
@@ -183,7 +188,7 @@ def _clean_learning(data, rounds, board, last):
         seen, entries = set(), []
         for candidate in candidates:
             move, prior, count = candidate["move"], candidate["prior"], candidate["visits"]
-            if (not integer(move, 0, 80) or move in seen or (move != selected and board[move])
+            if (not integer(move, 0, cells - 1) or move in seen or (move != selected and board[move])
                     or not real(prior, 0, 1) or not integer(count, 0, visits)):
                 return None
             seen.add(move)
@@ -198,8 +203,9 @@ def _clean_learning(data, rounds, board, last):
         return None
 
 
-def _clean_learner(data, rounds, metrics, samples):
+def _clean_learner(data, rounds, metrics, samples, board_size=9):
     """Old workers can omit optional learner telemetry without failing the run."""
+    cells = board_size * board_size
     saved_rounds = len(metrics)
     expected_round = max((row["round"] for row in metrics if row.get("accepted") is not False), default=0)
 
@@ -220,7 +226,7 @@ def _clean_learner(data, rounds, metrics, samples):
         if (not integer(width, 1, 512) or not integer(blocks, 0, 32) or device not in ("cpu", "cuda", "mps")
                 or not real(lr, 0, 1) or not integer(checkpoint_round, expected_round, expected_round)
                 or not integer(updates, saved_rounds, rounds * MAX_TRAINING_BATCHES)
-                or not integer(generated, samples, rounds * MAX_TRAINING_GAMES * 81)
+                or not integer(generated, samples, rounds * MAX_TRAINING_GAMES * cells)
                 or not real(seconds, 0, 7 * 86400)
                 or (rate is not None and not (generated and seconds and real(rate, 0, 1e9)))):
             return None
@@ -239,8 +245,10 @@ def _clean_learner(data, rounds, metrics, samples):
         return None
 
 
-def clean_training_snapshot(raw, rounds):
+def clean_training_snapshot(raw, rounds, board_size=None):
     """Validate worker output before publishing onto the local UI bridge."""
+    from training import BOARD_SIZES, DEFAULT_BOARD_SIZE
+
     def integer(value, limit):
         return type(value) is int and 0 <= value <= limit
 
@@ -250,17 +258,22 @@ def clean_training_snapshot(raw, rounds):
         state = json.loads(raw)
         if not isinstance(state, dict):
             raise ValueError()
+        size = state.get("boardSize", DEFAULT_BOARD_SIZE)
+        if (type(size) is not int or size not in BOARD_SIZES
+                or (board_size is not None and size != board_size)):
+            raise ValueError()
+        cells = size * size
         phase, board, last, metrics = (state[k] for k in ("phase", "board", "last", "metrics"))
         games, samples, elapsed = (state[k] for k in ("games", "samples", "elapsed"))
         checkpoint = state.get("checkpoint", "")
         if (phase not in ("running", "stopping", "finished", "cancelled", "failed")
                 or not integer(state["rounds"], 20) or state["rounds"] != rounds
                 or not integer(games, rounds * MAX_TRAINING_GAMES)
-                or not integer(samples, rounds * MAX_TRAINING_GAMES * 81)
+                or not integer(samples, rounds * MAX_TRAINING_GAMES * cells)
                 or not integer(elapsed, 7 * 86400)
-                or not isinstance(board, list) or len(board) != 81
+                or not isinstance(board, list) or len(board) != cells
                 or any(type(point) is not int or point not in (-1, 0, 1) for point in board)
-                or (last is not None and not integer(last, 80))
+                or (last is not None and not integer(last, cells - 1))
                 or not isinstance(metrics, list) or len(metrics) > rounds
                 or not isinstance(checkpoint, str)):
             raise ValueError()
@@ -277,10 +290,11 @@ def clean_training_snapshot(raw, rounds):
         name = checkpoint.rsplit("/", 1)[-1]
         if name and not CHECKPOINT.fullmatch(name):
             raise ValueError()
-        return {"phase": phase, "rounds": rounds, "games": games, "samples": samples, "elapsed": elapsed,
+        return {"phase": phase, "rounds": rounds, "boardSize": size,
+                "games": games, "samples": samples, "elapsed": elapsed,
                 "board": board, "last": last, "metrics": cleaned,
-                "learning": _clean_learning(state.get("learning"), rounds, board, last),
-                "learner": _clean_learner(state.get("learner"), rounds, cleaned, samples), "checkpoint":
+                "learning": _clean_learning(state.get("learning"), rounds, board, last, size),
+                "learner": _clean_learner(state.get("learner"), rounds, cleaned, samples, size), "checkpoint":
                 ("远程：app/runs/local-training/" + name) if name else ""}
     except (ValueError, TypeError, KeyError, RecursionError, OverflowError):
         raise ValueError("远程训练返回了无效的进度数据") from None

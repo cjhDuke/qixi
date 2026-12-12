@@ -78,7 +78,7 @@
       model: current,
       samples: snap.samples ?? null, targets:learn?.targets, generated:info?.generatedPositions ?? null,
       capabilities: tabs.gomoku,
-      kpis: [["当前模型", current || "未训练"],
+      kpis: [["当前模型", (snap.boardSize || 9) + " 路 · " + (current || "未训练")],
         ["已计入对局", count(snap.games)], [info?.latestBatch ? "最近批次 Loss" : "最近轮次 Loss", last ? num(last.policy + last.value, 3) : "—"],
         ["已计入训练局面", count(snap.samples)]],
       stages:[

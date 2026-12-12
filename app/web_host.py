@@ -15,7 +15,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
-from training import RATING_ANCHOR, BUILTINS, Training, builtin_models
+from training import BOARD_SIZES, RATING_ANCHOR, RATING_REFERENCE, BUILTINS, Training, builtin_models
 from compute_metrics import ComputeMetrics
 from training_evaluation import TrainingEvaluation, custom_checkpoint, trained_checkpoint
 from web_desk import WebDesk
@@ -371,9 +371,15 @@ def launch(root) -> bool:
                     return self.send(400, _safe_json({"error": "重新检查失败，请检查服务器连接。"}))
             if path == "/api/training":
                 try:
-                    if body.get("action") == "start" and set(body) in (
-                            {"action", "rounds"}, {"action", "rounds", "builtin"}, {"action", "rounds", "runId"},
-                            {"action", "rounds", "runId", "round"}, {"action", "rounds", "custom"}):
+                    if (body.get("action") == "start"
+                            and set(body) - {"boardSize"} in (
+                                {"action", "rounds"}, {"action", "rounds", "builtin"},
+                                {"action", "rounds", "runId"}, {"action", "rounds", "runId", "round"},
+                                {"action", "rounds", "custom"})):
+                        board_size = body.get("boardSize")
+                        if board_size is not None and (type(board_size) is not int
+                                                       or board_size not in BOARD_SIZES):
+                            raise ValueError("训练棋盘尺寸须为 9 或 15。")
                         with training_job_lock:
                             if evaluation.snapshot().get("status") in ("running", "stopping"):
                                 raise ValueError("请等模型评估结束，或停止评估后再训练。")
@@ -407,8 +413,11 @@ def launch(root) -> bool:
                                 rating = next((model["rating"] for model in evaluation.models()
                                                if model.get("kind") == "custom" and model.get("file") == name
                                                and model.get("rating") is not None), RATING_ANCHOR)
+                            if board_size == 15 and "builtin" in body:
+                                rating = RATING_REFERENCE
                             snapshot = training.start(body["rounds"], seed,
-                                                      seed_name if "custom" in body else name, rating)
+                                                      seed_name if "custom" in body else name, rating,
+                                                      board_size)
                     elif body == {"action": "stop"}:
                         snapshot = training.stop()
                     elif ((body.get("action") == "deleteRun" and set(body) == {"action", "runId"})

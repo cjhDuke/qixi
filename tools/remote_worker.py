@@ -745,16 +745,19 @@ def _training_seed(payload):
 
 
 def training():
-    from training import Training
+    from training import BOARD_SIZES, DEFAULT_BOARD_SIZE, Training
 
     payload = read_frame(4096) or {}
     rounds = payload.get("rounds")
     if type(rounds) is not int or not 1 <= rounds <= 20:
         raise ValueError("训练轮数无效")
+    board_size = payload.get("boardSize", DEFAULT_BOARD_SIZE)
+    if type(board_size) is not int or board_size not in BOARD_SIZES:
+        raise ValueError("训练棋盘尺寸无效")
     seed, seed_name, seed_rating = _training_seed(payload)
     draft = payload.get("draft") is True
     job = Training(output=APP / "runs" / "local-training", device=compute_device(), manual_submit=draft)
-    job.start(rounds, seed, seed_name, seed_rating)
+    job.start(rounds, seed, seed_name, seed_rating, board_size)
     reader = threading.Thread(target=_control, args=(lambda _: job.stop(), job.stop), daemon=True)
     reader.start()
     previous = None

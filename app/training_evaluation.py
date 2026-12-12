@@ -10,9 +10,9 @@ from uuid import uuid4
 from az import load_net
 from recycle_bin import recycle_file
 from training import (
-    RATING_ANCHOR, RATING_OPENINGS as OPENINGS, RATING_REFERENCE, RATING_VERSION,
-    RATING_VISITS as VISITS, REFERENCE, builtin_models, calibrated_rating, paired_games,
-    performance, random_games,
+    BOARD_SIZES, DEFAULT_BOARD_SIZE, RATING_ANCHOR, RATING_OPENINGS as OPENINGS,
+    RATING_REFERENCE, RATING_VERSION, RATING_VISITS as VISITS, REFERENCE, builtin_models,
+    calibrated_rating, openings_for, paired_games, performance, random_games,
 )
 
 
@@ -76,6 +76,7 @@ def _reference_rating():
 
 def _state(run_id="", status="idle", **extra):
     return {"runId": run_id, "status": status, "rounds": 0,
+            "boardSize": DEFAULT_BOARD_SIZE,
             "baseline": BASELINE_NAME + " + 随机落子基准",
             "visitsPerMove": VISITS, **_summary([]),
             "totalGames": len(OPENINGS) * 4, "elapsed": 0, "results": [],
@@ -156,8 +157,10 @@ class TrainingEvaluation:
         root = _output_root(self.training)
         return root, root / self._result_name(run_id, index)
 
-    def _load(self, run_id, index=None):
+    def _load(self, run_id, index=None, board_size=DEFAULT_BOARD_SIZE):
         try:
+            if type(board_size) is not int or board_size not in BOARD_SIZES:
+                return None
             root, path = self._paths(run_id, index)
             if not path.exists():
                 path = root / f"{run_id}{'' if index is None else f'-r{index}'}-rating.json"
@@ -173,6 +176,8 @@ class TrainingEvaluation:
             version = payload["version"]
             if payload["runId"] != run_id or version not in (1, 2):
                 return None
+            if payload.get("boardSize", board_size) != board_size:
+                return None
             rounds, elapsed, visits = (payload[key] for key in ("rounds", "elapsed", "visitsPerMove"))
             if (type(rounds) is not int or not 0 <= rounds <= 10**9 or (index is not None and rounds != index)
                     or type(elapsed) not in (int, float)
@@ -181,24 +186,28 @@ class TrainingEvaluation:
             results = payload["results"]
             if not isinstance(results, list) or len(results) not in (4, len(OPENINGS) * 2):
                 return None
-            cleaned = self._clean_results(results)
+            cleaned = self._clean_results(results, board_size)
             if cleaned is None:
                 return None
             random_results = []
             if version == 2:
                 if len(results) != len(OPENINGS) * 2 or not isinstance(payload.get("randomResults"), list):
                     return None
-                random_results = self._clean_results(payload["randomResults"])
+                random_results = self._clean_results(payload["randomResults"], board_size)
                 if random_results is None or len(random_results) != len(OPENINGS) * 2:
                     return None
-            return _state(run_id, "finished", rounds=rounds, visitsPerMove=visits, elapsed=elapsed,
+            return _state(run_id, "finished", rounds=rounds, boardSize=board_size,
+                          visitsPerMove=visits, elapsed=elapsed,
                           results=cleaned, saved=True,
                           **_summary(cleaned, random_results))
         except (OSError, TypeError, KeyError, ValueError, RecursionError):
             return None
 
     @staticmethod
-    def _clean_results(results):
+    def _clean_results(results, board_size=DEFAULT_BOARD_SIZE):
+        if type(board_size) is not int or board_size not in BOARD_SIZES:
+            return None
+        cells = board_size * board_size
         cleaned = []
         for i, row in enumerate(results):
             if not isinstance(row, dict):
@@ -207,7 +216,7 @@ class TrainingEvaluation:
             if (i >= len(OPENINGS) * 2 or type(opening) is not int or opening != i // 2 + 1 or
                     side != ("black" if i % 2 == 0 else "white") or
                     result not in ("win", "loss", "draw") or
-                    type(plies) is not int or not len(OPENINGS[opening - 1]) <= plies <= 81):
+                    type(plies) is not int or not len(OPENINGS[opening - 1]) <= plies <= cells):
                 return None
             cleaned.append({"opening": opening, "side": side, "result": result, "plies": plies})
         return cleaned
@@ -269,7 +278,8 @@ class TrainingEvaluation:
                     self._result_name(run_id, index, legacy=True),
                 )
                 has_result = any(name in names for name in names_for_result)
-                saved = self._load(run_id, index) if has_result else None
+                saved = (self._load(run_id, index, report.get("boardSize", DEFAULT_BOARD_SIZE))
+                         if has_result else None)
                 if saved and saved["rounds"] == report.get("sourceRound", number):
                     if saved["rating"] is not None and saved["visitsPerMove"] == VISITS:
                         weight.update(rating=saved["rating"], ratingVersion=saved["ratingVersion"],
@@ -338,9 +348,15 @@ class TrainingEvaluation:
     def models(self):
         """Return one validated catalog of every locally selectable Gomoku model."""
         reports = self.reports(best_only=True)
+
+        def sizes(architecture):
+            return list(BOARD_SIZES) if (isinstance(architecture, dict)
+                                         and architecture.get("arch") == "fcn") else [DEFAULT_BOARD_SIZE]
+
         models = [{
             "id": "anchor:random", "key": "", "seedKey": "", "kind": "anchor",
             "category": "基准", "name": "随机落子基准", "rating": RATING_ANCHOR,
+            "boardSize": None, "sizes": list(BOARD_SIZES),
             "ratingVersion": RATING_VERSION, "ratingSource": "anchor",
             "seedable": True, "playable": False, "evaluable": False,
         }]
@@ -363,6 +379,8 @@ class TrainingEvaluation:
                     "ratingAdjustmentReason": weight.get("ratingAdjustmentReason", ""),
                     "reference": weight.get("reference"), "random": weight.get("random"),
                     "runId": report["id"], "round": weight["round"], "file": weight["filename"],
+                    "boardSize": report.get("boardSize", DEFAULT_BOARD_SIZE),
+                    "sizes": sizes(report.get("architecture")),
                     "seedable": True, "playable": True, "evaluable": True,
                 })
         try:
@@ -376,6 +394,7 @@ class TrainingEvaluation:
                         "seedKey": f"custom:{path.name}", "kind": "custom",
                         "category": "已导入对局模型", "name": path.name, "file": path.name,
                         "opponent": "自选 · " + path.name, "rating": None, "ratingVersion": 0,
+                        "boardSize": None, "sizes": list(BOARD_SIZES),
                         "ratingSource": "unrated", "seedable": True, "playable": True,
                         "evaluable": False,
                     })
@@ -402,8 +421,10 @@ class TrainingEvaluation:
             self.cancelled.clear()
             self.index = index
             rounds = index or report.get("sourceRound") or report.get("checkpointRound", report["completedRounds"])
-            self.state = _state(run_id, "running", rounds=rounds)
-            worker = threading.Thread(target=self._run, args=(candidate, result_path, run_id, rounds), daemon=True)
+            board_size = report.get("boardSize", DEFAULT_BOARD_SIZE)
+            self.state = _state(run_id, "running", rounds=rounds, boardSize=board_size)
+            worker = threading.Thread(target=self._run, args=(candidate, result_path, run_id, rounds, board_size),
+                                      daemon=True)
             try:
                 worker.start()
             except RuntimeError:
@@ -427,10 +448,11 @@ class TrainingEvaluation:
             self.closed = True
             self.cancelled.set()
 
-    def _matches(self, candidate, baseline):
-        return paired_games(candidate, baseline, OPENINGS, VISITS, self.cancelled)
+    def _matches(self, candidate, baseline, board_size=DEFAULT_BOARD_SIZE):
+        openings = OPENINGS if board_size == DEFAULT_BOARD_SIZE else openings_for(board_size)[0]
+        return paired_games(candidate, baseline, openings, VISITS, self.cancelled, board_size)
 
-    def _run(self, candidate_path, result_path, run_id, rounds):
+    def _run(self, candidate_path, result_path, run_id, rounds, board_size=DEFAULT_BOARD_SIZE):
         started = time.monotonic()
         results = []
         random_results = []
@@ -442,7 +464,7 @@ class TrainingEvaluation:
             baseline, baseline_round = load_net(self.baseline)
             if loaded_round != rounds or baseline_round != BASELINE_ROUND:
                 raise ValueError("Unexpected checkpoint round")
-            for result in self._matches(candidate, baseline):
+            for result in self._matches(candidate, baseline, board_size):
                 results = [*results, result]
                 summary = _summary(results)
                 summary["totalGames"] = len(OPENINGS) * 4
@@ -450,7 +472,8 @@ class TrainingEvaluation:
                     self.state.update(results=results, elapsed=round(time.monotonic() - started, 3),
                                       **summary)
             if not self.cancelled.is_set():
-                for result in random_games(deepcopy(candidate).cpu(), self.cancelled, OPENINGS, VISITS):
+                openings = OPENINGS if board_size == DEFAULT_BOARD_SIZE else openings_for(board_size)[0]
+                for result in random_games(deepcopy(candidate).cpu(), self.cancelled, openings, VISITS, board_size):
                     random_results = [*random_results, result]
                     summary = _summary(results, random_results)
                     summary["totalGames"] = len(OPENINGS) * 4
@@ -472,6 +495,7 @@ class TrainingEvaluation:
                         try:
                             with temporary.open("x", encoding="utf-8") as file:
                                 json.dump({"version": 2, "runId": run_id, "rounds": rounds,
+                                           "boardSize": board_size,
                                            "elapsed": elapsed, "visitsPerMove": VISITS,
                                            "results": results, "randomResults": random_results},
                                           file, allow_nan=False)

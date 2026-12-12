@@ -74,12 +74,16 @@ def load_net(path, device="cpu"):
     data = torch.load(path, map_location="cpu", weights_only=True)
     if data["rules"] not in (RULES["gomoku"], "freestyle-15"):
         raise ValueError("权重棋规与当前棋局不匹配")
+    board_size = data.get("boardSize", 9)
+    if board_size not in (9, 15):
+        raise ValueError("权重棋盘尺寸无效")
     cfg = dict(data["config"])
     if cfg.get("arch") == "fcn":
         net = FCNNetwork(width=cfg["width"], blocks=cfg["blocks"])
     else:
         net = Network(**cfg)
     net.load_state_dict(data["weights"])
+    net.board_size = board_size
     return net.to(device).eval(), data["round"]
 
 
@@ -253,7 +257,7 @@ def choose_move(net, state, visits=64):
 
 @torch.inference_mode()
 def _search_same_size(net, positions, visits, rng=None, *, max_time=0, exploration=1.5, cancelled=None,
-                      progress=None):
+                      progress=None, prior_temperature=1.0, noise_total=None):
     """同步推进多盘搜索，每次将不同棋局的叶子合成一个设备批次。"""
     if visits < 1 or any(s.ended for s in positions):
         raise ValueError("搜索需要正访问数和未终局的盘面")
@@ -293,13 +297,14 @@ def _search_same_size(net, positions, visits, rng=None, *, max_time=0, explorati
             for (state, node, path), scores, value in zip(pending, logits.cpu().numpy(), values.cpu().tolist()):
                 valid = state.legal_moves
                 scores = scores[valid]
-                # 自对弈开局软化过度集中的先验，让搜索有机会探索低概率合法点。
+                # 自对弈时软化过度集中的先验，让搜索有机会探索低概率合法点。
                 if step == 0 and rng is not None:
-                    scores = scores / 2.0
+                    scores = scores / prior_temperature
                 probs = np.exp(scores - scores.max())
                 probs /= probs.sum()
                 if step == 0 and rng is not None:
-                    probs = 0.75 * probs + 0.25 * rng.dirichlet(np.full(len(valid), 0.3))
+                    alpha = noise_total / len(valid) if noise_total else 0.3
+                    probs = 0.75 * probs + 0.25 * rng.dirichlet(np.full(len(valid), alpha))
                 node.expansion = (valid, probs)
                 paths.append((path, value))
         for path, value in paths:
@@ -317,7 +322,7 @@ def _search_same_size(net, positions, visits, rng=None, *, max_time=0, explorati
 
 
 def searches(net, positions, visits, rng=None, *, max_time=0, exploration=1.5, cancelled=None,
-             progress=None):
+             progress=None, prior_temperature=1.0, noise_total=None):
     """搜索一批同尺寸或混合尺寸的未终局盘面，返回次序与输入一致。"""
     if visits < 1 or any(s.ended for s in positions):
         raise ValueError("搜索需要正访问数和未终局的盘面")
@@ -335,7 +340,8 @@ def searches(net, positions, visits, rng=None, *, max_time=0, exploration=1.5, c
     for items in groups.values():
         result = _search_same_size(net, [state for _, state in items], visits, rng,
                                    max_time=max_time, exploration=exploration, cancelled=cancelled,
-                                   progress=progress)
+                                   progress=progress, prior_temperature=prior_temperature,
+                                   noise_total=noise_total)
         for (index, _), root in zip(items, result):
             roots[index] = root
     return roots

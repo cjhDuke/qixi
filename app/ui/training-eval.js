@@ -53,6 +53,7 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
     const score = state.scoreRate == null ? "—" : (state.scoreRate * 100).toFixed(1) + "%";
     const randomScore = state.randomScoreRate == null ? "—" : (state.randomScoreRate * 100).toFixed(1) + "%";
     for (const [label,value] of [
+      ["棋盘", (state.boardSize ?? selectedRun()?.boardSize ?? 9) + " 路"],
       ["比较基准", state.baseline], ["完成对局", state.games + " / " + state.totalGames],
       ["对内置200", state.wins + " 胜 · " + state.draws + " 和 · " + state.losses + " 负"],
       ["内置200得分率", score],
@@ -130,6 +131,7 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
     const delta = rating != null && initial != null ? rating - initial : null;
     const summary = allowed ? [
       location === "report" ? window.qixiWeightName(run, round) : "",
+      (run?.boardSize ?? 9) + " 路",
       rating == null ? "待评估" : rating + " Elo",
       delta == null ? "" : "较起点 " + (delta > 0 ? "+" : "") + delta,
       metric?.match ? "对上一版胜率 " + (metric.winRate * 100).toFixed(0) + "%" : "",

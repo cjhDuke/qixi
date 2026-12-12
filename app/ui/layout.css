@@ -221,6 +221,9 @@ h1,h2,p { margin:0; }
 @media(max-width:600px){.report-view{padding:19px 0 24px}.report-view .report-title{font-size:30px}.report-view .report-meta{flex-wrap:wrap;row-gap:10px}.report-view .report-meta-item{padding:0 12px}.report-view .report-meta-item:nth-child(3){border-left:0;padding-left:0}}
 
 .report-view .report-heading { margin-bottom:20px; }
+.report-view .report-heading-actions { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.report-view .report-heading-actions label { display:flex; align-items:center; gap:6px; font-size:12px; color:var(--report-muted); }
+.report-view .report-heading-actions select { background:var(--surface,#fff); color:inherit; border:1px solid var(--report-line); border-radius:8px; padding:6px 10px; font:inherit; }
 .report-view .report-table :is(th,td):not(:first-child) { text-align:right; }
 .report-view .report-meta { padding:15px 0; margin-bottom:20px; }
 .report-view .report-meta-item { font-size:13px; }

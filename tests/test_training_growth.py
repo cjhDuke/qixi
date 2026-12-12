@@ -75,7 +75,7 @@ class GrowthTests(unittest.TestCase):
         service = Training(self.root, manual_submit=True)
         self.addCleanup(service.close)
         with patch("training.GAMES", 1), patch("training.VISITS", 1), \
-                patch("training.gate_match", return_value="D" * 12), \
+                patch("training.gate_match", return_value="W" * 12), \
                 patch("training.benchmark_games", side_effect=["D" * 12, "W" * 12, "L" * 12]), \
                 patch("training.random_benchmark_games", return_value="W" * 12):
             run = service.start(2, seed_rating=1500)["runId"]
@@ -355,23 +355,28 @@ class GrowthTests(unittest.TestCase):
         self.assertEqual(len(set(policies.argmax(axis=1))), 8)
 
     def test_exploration_stops_after_opening(self):
-        from training import SAMPLE_PLIES
+        from training import TEMPERATURE_PLIES, move_temperature
 
         self.training._update(learner={"generatedPositions": 0, "selfPlaySeconds": 0},
                               learning={})
         rng = np.random.default_rng(7)
         with patch("training.GAMES", 2), patch("training.VISITS", 2), \
                 patch("training.searches", wraps=searches) as search:
-            samples = self.training._round_data(Network(width=4, blocks=1), rng, time.monotonic())
-        self.assertGreater(len(search.call_args_list), SAMPLE_PLIES)
-        for ply, call in enumerate(search.call_args_list):
-            self.assertIs(call.args[3], rng if ply < SAMPLE_PLIES else None)
+            samples, health = self.training._round_data(Network(width=4, blocks=1), rng,
+                                                        time.monotonic())
+        self.assertTrue(search.call_args_list)
+        for call in search.call_args_list:
+            self.assertIs(call.args[3], rng)
         for board, policy, result in samples:
             self.assertAlmostEqual(float(policy.sum()), 1)
             self.assertFalse(np.any(policy * board[:2].sum(axis=0).flatten()))
             self.assertIn(result, (-1, 0, 1))
+        self.assertEqual(sum(health[key] for key in ("blackWins", "whiteWins", "draws")), 2)
+        for size, limit in TEMPERATURE_PLIES.items():
+            self.assertEqual(move_temperature(limit - 1, size), 1.0)
+            self.assertEqual(move_temperature(limit, size), 0.0)
 
-    def test_rejection_preserves_learner_and_optimizer_but_not_candidate_for_play(self):
+    def test_rejection_restores_learner_and_optimizer_but_not_candidate_for_play(self):
         learners, incumbents, optimizers = [], [], []
         adam = torch.optim.AdamW
 
@@ -380,7 +385,7 @@ class GrowthTests(unittest.TestCase):
             optimizers.append(optimizer)
             return optimizer
 
-        def compare(candidate, incumbent, cancel):
+        def compare(candidate, incumbent, cancel, board_size=9):
             learners.append(next(candidate.parameters()).detach().clone())
             incumbents.append(next(incumbent.parameters()).detach().clone())
             return "L" * 12
@@ -392,7 +397,8 @@ class GrowthTests(unittest.TestCase):
             state = self.finish(self.training)
         self.assertEqual(state["phase"], "finished")
         self.assertEqual(len(optimizers), 1)
-        self.assertEqual(int(next(iter(optimizers[0].state.values()))["step"]), state["learner"]["updates"])
+        self.assertGreater(state["learner"]["updates"], 0)
+        self.assertFalse(optimizers[0].state)
         self.assertTrue(torch.equal(*incumbents))
         self.assertFalse(torch.equal(*learners))
         self.assertEqual(state["checkpoint"], "")

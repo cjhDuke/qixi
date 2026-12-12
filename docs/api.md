@@ -129,11 +129,11 @@ HTTP 处理线程把动作排进队列。Tk 每 40 ms 在主线程处理队列�
 
 远程训练的 `draft=true` 请求在终态快照后通过 SSH 仅回传最强晋级权重。每个文件以 `weight 轮次 字节数` 行开头，紧跟指定长度的二进制数据，全部结束后发送 `done` 行。接收阶段为 `transfer`。提交后 `retrieved=true` 表示远程计算、本机保存，`compute` 保留主机名称。报告的 `checkpointRound` 为所保留权重的实际轮次（新版 `bestOnly=true`，同分选较晚轮次），无权重时为 0，`completedRounds` 包含未晋级轮次。
 
-`GET /api/training` 返回自对弈训练状态（轮次、局数、样本、棋盘、逐轮损失、检查点与计算位置）。`POST /api/training` 接受 `{"action":"start","rounds":1}`（轮数 1–20）或 `{"action":"stop"}`。GET 的 `ratingAnchor` 固定为 1000，`models` 是统一模型目录，覆盖随机落子基准、全部内置权重、自训逐轮权重、导入权重及 `app/models/gomoku-custom/` 中的 `.pt`。每项至少含 `id`、`name`、`category`、`rating`、`ratingVersion`、`seedKey`、`seedable`、`playable` 和 `evaluable`，训练与导入项另带 `runId`、`round`、`file`。启动时可附带 `builtin`（内置轮次整数）、`runId` 及可选的 `round`（1–20），或 `custom`（已导入对弈权重的安全文件名），从指定本机权重另开任务，省略轮次使用最新权重。旧字段 `builtins` 保留兼容。两者沿用环回服务的会话认证。任务切换页面时继续运行，退出棋习时停止。
+`GET /api/training` 返回自对弈训练状态（轮次、局数、样本、`boardSize`、棋盘、逐轮损失、检查点与计算位置）。`POST /api/training` 接受 `{"action":"start","rounds":1,"boardSize":9}`（轮数 1–20，`boardSize` 为 9 或 15，省略时按起始权重推断并默认 9）或 `{"action":"stop"}`。GET 的 `ratingAnchor` 固定为 1000，`models` 是统一模型目录，覆盖随机落子基准、全部内置权重、自训逐轮权重、导入权重及 `app/models/gomoku-custom/` 中的 `.pt`。每项至少含 `id`、`name`、`category`、`rating`、`ratingVersion`、`boardSize`、`sizes`、`seedKey`、`seedable`、`playable` 和 `evaluable`，训练与导入项另带 `runId`、`round`、`file`。`boardSize` 是该权重训练时的棋盘尺寸，`sizes` 是可用于继续训练的尺寸；9 路与 15 路的评分和训练记录分开统计，内置权重作为多尺寸校准基准。启动时可附带 `builtin`（内置轮次整数）、`runId` 及可选的 `round`（1–20），或 `custom`（已导入对弈权重的安全文件名），从指定本机权重另开任务，省略轮次使用最新权重。旧字段 `builtins` 保留兼容。两者沿用环回服务的会话认证。任务切换页面时继续运行，退出棋习时停止。
 
-可选 `learning` 表示当前轮次的学习细节：`stage`（`prepare`、`selfplay`、`samples`、`update`、`save`、`evaluate` 或 `complete`）、`round`、局数、样本数、批次数、价值目标分布（负/和/胜）、本轮混入的回放样本数 `replay` 及近期第 1 局棋步的 `example`。自对弈搜索保留全部合法点。前 6 手的根先验经过温度 2 平滑并混入 25% 探索噪声，候选访问次数由实际 MCTS 提供；终局前价值目标可为空。旧版 SSH 工作程序未返回 `learning` 时仍显示基础进度。可选 `learner` 提供真实网络结构、学习率、设备、检查点轮次、优化批次损失和实测自对弈吞吐，不包含估算 GPU 利用率。训练报告的单轮记录另含 `accepted` 与 `gateScoreRate`，用于表示该轮是否通过晋级门禁。
+可选 `learning` 表示当前轮次的学习细节：`stage`（`prepare`、`selfplay`、`samples`、`update`、`save`、`evaluate` 或 `complete`）、`round`、局数、样本数、批次数、价值目标分布（负/和/胜）、本轮混入的回放样本数 `replay` 及近期第 1 局棋步的 `example`。自对弈搜索保留全部合法点，不加入固定走法或必防点策略集。每手根先验按温度 1.2 处理并混入 25% Dirichlet 噪声（总浓度 10.83，按合法点数折算 α）；9 路开局后直接选择访问最多的走法，15 路开局后前 4 手按 τ=1 抽样。CPU 每手 32 次访问，CUDA 每手 9 路 192 次、15 路 320 次，自对弈与门禁保持一致。候选访问次数由实际 MCTS 提供；终局前价值目标可为空。旧版 SSH 工作程序未返回 `learning` 时仍显示基础进度。可选 `learner` 提供真实网络结构、学习率、设备、检查点轮次、优化批次损失和实测自对弈吞吐，不包含估算 GPU 利用率。训练报告的单轮记录另含 `accepted` 与 `gateScoreRate`，用于表示该轮是否通过晋级门禁。
 
-同一训练任务由实时快照的 `runId` 与报告的 `id` 关联。`GET /api/training-reports` 沿用环回会话鉴权，返回 `{"runs":[...]}`，仅列出最近 30 份通过校验的终态记录。条目含起止时间、状态、计划与完成轮次、局数、样本、损失、耗时、计算位置、相对权重路径及本机结果清单路径；不接受路径参数、也不直接提供文件下载。
+同一训练任务由实时快照的 `runId` 与报告的 `id` 关联。`GET /api/training-reports` 沿用环回会话鉴权，返回 `{"runs":[...]}`，仅列出最近 30 份通过校验的终态记录。条目含 `boardSize`、起止时间、状态、计划与完成轮次、局数、样本、损失、耗时、计算位置、相对权重路径及本机结果清单路径；`boardSize` 缺失的旧记录按 9 路兼容。不接受路径参数、也不直接提供文件下载。
 
 `setRemoteCompute` 仅接受 play、training、contribution 全为空串，用于恢复本机。对局 AI 正忙时禁止切换对局算力。远程连接只走指定镜像的 SSH 密码直连流程。
 
@@ -149,13 +149,13 @@ HTTP 处理线程把动作排进队列。Tk 每 40 ms 在主线程处理队列�
 
 ### 逐轮权重与训练成长
 
-- 训练的 `learning.stage` 增加 `evaluate`。完整换色后 `metrics[]` 追加 `match`（对上一版的 12 局或含加赛的 36 局 W/D/L）、`winRate`、`scoreRate`、`random`（对固定随机落子的 12 局 W/D/L）、`reference`（对内置第 200 轮的 12 局 W/D/L）、`ratingVersion=2`、`ratingAnchor=1000`、有上限的 `ratingAdjustments`、连续计分的 `elo` 和相较上一版的 `delta`。`vsSeed` 保存对起始模型的 12 局战绩，`seedRating` 记录训练起点 Elo。未通过晋级门禁的轮次带 `accepted=false` 和 `gateScoreRate`，不更新 Elo 或自对弈模型。同一任务内训练网络与优化器继续累积更新。`replay` 记录本轮混入的回放样本数。明显不符合随机基准的极端分数按保守阈值校正，并写入 `ratingAdjustmentReason`。旧记录仅有的相对 elo 不参与排名。
-- `POST /api/training` 的 `start` 接受 `builtin`、`runId`（可带 `round`）或 `custom` 选择起始权重。密码型远程连接会先上传该权重再启动远端训练；SSH 别名连接不能上传文件，只允许从零训练。远端回报的 `seedName` 和 `seedRating` 随任务状态保存。
+- 训练的 `learning.stage` 增加 `evaluate`。完整换色后 `metrics[]` 追加 `match`（对上一版的 12 局或含加赛的 36 局 W/D/L）、`winRate`、`scoreRate`、`gateBlackRate`、`gateWhiteRate`、`random`（对固定随机落子的 12 局 W/D/L）、`reference`（对内置第 200 轮的 12 局 W/D/L）、`ratingVersion=2`、`ratingAnchor=1000`、有上限的 `ratingAdjustments`、连续计分的 `elo` 和相较上一版的 `delta`。`vsSeed` 保存对起始模型的 12 局战绩，`seedRating` 记录训练起点 Elo。总分低于 52% 时 `accepted=false`，不更新 Elo 或自对弈模型，并将网络与优化器回滚到最近一次晋级状态；`gateBlackRate`、`gateWhiteRate` 保留为黑白两侧的诊断指标。`selfPlay` 记录本轮自对弈的黑胜、白胜、和棋、平均手数与健康标记；`replay` 记录本轮混入的回放样本数。明显不符合随机基准的极端分数按保守阈值校正，并写入 `ratingAdjustmentReason`。旧记录仅有的相对 elo 不参与排名。
+- `POST /api/training` 的 `start` 接受 `builtin`、`runId`（可带 `round`）或 `custom` 选择起始权重，并接受 `boardSize`（9 或 15）指定本次自对弈棋盘；15 路训练要求全卷积权重，从零训练会自动建立 FCN。密码型远程连接会先上传该权重和棋盘尺寸再启动远端训练；SSH 别名连接不能上传文件，只允许从零训练。远端回报的 `seedName`、`seedRating` 和 `boardSize` 随任务状态保存。
 - `uploadTrainingWeight` 不接受参数，原生文件框选择本机 .pt，返回 `uploadedRun`（取消为 null）或 `uploadError`。记录以 `kind=upload`、`label`、`sourceRound` 标识，单份权重按第 1 个槽位读取，无训练损失或训练局数。
 - `GET /api/training-reports` 中的本机可用权重列表为 `weights[]`，包含 `round`、`filename` 、可选的统一评分 `rating` 和手动对战摘要 `benchmark`。旧任务只列实际存在的文件。计分与文件命名见[强化学习可视化](rl-visualization.md)。
 
 ### 本机训练评估与算力
 
 - GET /api/host-metrics?mode=go 查询正在执行的围棋贡献，mode=gomoku 查询正在执行的五子棋训练。省略查询参数沿用围棋入口。接口需要本机会话鉴权，只接受这两个任务选择，不接受主机地址或命令。scope 取 local-host、remote-host 或 idle。活动任务返回 runId、host、cpuPercent、cpuCores、gpuPercent、gpuScope、gpuSource、sampledAt、gpuSampledAt 和 failed。host 只包含远端地址和端口，cpuCores 是容器 CPU 配额，缺失时 CPU 按整机计。GPU 来源为 Windows 最忙引擎或 NVIDIA 最忙可见设备。采样值不可用时为 null，断线不切换采样主机。cloudTraining.runId 为活动贡献会话标识，和训练的 runId 一样用于丢弃迟到的采样。
-- GET /api/training-evaluation?runId=… 查询训练任务的当前或持久结果；POST /api/training-evaluation 接受 action（start 或 stop）与 runId。GET 与 POST 均可附带 round 指定已存档轮次，默认最新。评估和五子棋训练不可并行启动；仅接受有效本机训练任务的已完成轮次权重。新版评估先完成对内置第 200 轮的 12 局，再完成对随机落子基准的 12 局，状态分别发布 `results`/`randomResults`、得分率、表现分与 `ratingVersion=2`。新版结果写到 `rating-v2` 文件，不覆盖已有的 `rating` 或 `evaluation` 文件。
+- GET /api/training-evaluation?runId=… 查询训练任务的当前或持久结果；POST /api/training-evaluation 接受 action（start 或 stop）与 runId。GET 与 POST 均可附带 round 指定已存档轮次，默认最新。评估和五子棋训练不可并行启动；仅接受有效本机训练任务的已完成轮次权重，并按该任务的 `boardSize` 使用 9 路或 15 路开局和内置第 200 轮基准。新版评估先完成对内置第 200 轮的 12 局，再完成对随机落子基准的 12 局，状态分别发布 `results`/`randomResults`、得分率、表现分与 `ratingVersion=2`。新版结果写到 `rating-v2` 文件，不覆盖已有的 `rating` 或 `evaluation` 文件。
 - Web 动作 importTrainingWeight 接受 runId 和可选的 round，返回训练模型标识 trainingWeight 或可读的 trainingWeightError，不接受浏览器传入路径，不改变当前棋局。newGame 的可选布尔字段 followChosen 仅用于显式选择本机自选五子棋模型，确认新局时才清除五子棋的调试覆盖。

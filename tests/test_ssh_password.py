@@ -537,7 +537,7 @@ raise SystemExit(ssh._bridge())
             process = refreshed.training(2)
             self.assertNotIn("test-only-password", str(process.args))
             try:
-                self.assertEqual(process.stdout.readline(), b'received:{"rounds": 2}\n')
+                self.assertEqual(process.stdout.readline(), b'received:{"rounds": 2, "boardSize": 9}\n')
                 self.assertEqual(process.wait(timeout=10), 0)
             finally:
                 if process.poll() is None:

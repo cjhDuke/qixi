@@ -881,9 +881,11 @@ class PasswordRemoteCompute:
         finally:
             client.close()
 
-    def training(self, rounds, seed=None, seed_name=None, seed_rating=None, *, draft=False):
+    def training(self, rounds, seed=None, seed_name=None, seed_rating=None, *, draft=False, board_size=9):
+        if type(board_size) is not int or board_size not in (9, 15):
+            raise ValueError("训练棋盘尺寸须为 9 或 15")
         if seed is None:
-            return RemoteCompute.training(self, rounds, draft=draft)
+            return RemoteCompute.training(self, rounds, draft=draft, board_size=board_size)
         seed = Path(seed)
         if (not seed.is_file() or seed.is_symlink() or seed.suffix.lower() != ".pt"
                 or seed.stat().st_size > 32 * 1024 * 1024):
@@ -895,7 +897,8 @@ class PasswordRemoteCompute:
             "file": seed.name, "sha256": digest, "kind": "gomoku", "path": str(seed)})
         try:
             _send(process, {"rounds": rounds, "seed": "app/models/gomoku-custom/" + remote_name,
-                            "seedName": seed_name or seed.name, "seedRating": seed_rating, "draft": draft})
+                            "seedName": seed_name or seed.name, "seedRating": seed_rating,
+                            "boardSize": board_size, "draft": draft})
         except BaseException:
             stop_process(process)
             process.stdin.close()

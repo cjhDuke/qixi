@@ -10,10 +10,15 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import numpy as np
+import torch
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
-from az import load_net
+from az import encode, load_net
 from remote_compute import clean_training_snapshot
+from rules import Position
 from training import REPORT_LIMIT, Training
+from training_evaluation import TrainingEvaluation
 import web_host
 
 
@@ -91,7 +96,8 @@ class TrainingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as output:
             service = Training(Path(output))
             self.addCleanup(service.close)
-            service.set_remote(SimpleNamespace(alias="training-gpu", training=lambda rounds: process))
+            service.set_remote(SimpleNamespace(alias="training-gpu",
+                                               training=lambda rounds, **kwargs: process))
             service.start(1)
             final = self.until_terminal(service)
             self.assertEqual((final["phase"], final["compute"], final["samples"]), ("finished", "training-gpu", 40))
@@ -104,6 +110,32 @@ class TrainingTests(unittest.TestCase):
             self.assertEqual(report["checkpoint"], payload["checkpoint"])
             self.assertEqual(report["elapsed"], 3)
             self.assertFalse(list(Path(output).glob("*.pt")))
+
+    def test_fifteen_board_training_and_report(self):
+        with tempfile.TemporaryDirectory() as output:
+            service = Training(Path(output))
+            self.addCleanup(service.close)
+            with patch("training.GAMES", 1), patch("training.VISITS", 1), \
+                    patch("training.gate_match", return_value="W" * 12), \
+                    patch("training.benchmark_games", return_value="D" * 12), \
+                    patch("training.random_benchmark_games", return_value="W" * 12):
+                service.start(1, board_size=15)
+                state = self.until_terminal(service)
+            self.assertEqual((state["phase"], state["boardSize"]), ("finished", 15))
+            self.assertEqual(len(state["board"]), 225)
+            self.assertTrue(all(point in (-1, 0, 1) for point in state["board"]))
+            checkpoint = Path(output) / f"{state['runId']}-latest.pt"
+            saved, checkpoint_round = load_net(checkpoint)
+            self.assertEqual(checkpoint_round, 1)
+            self.assertEqual((saved.board_size, torch.load(checkpoint, weights_only=True)["rules"]),
+                             (15, "freestyle-15"))
+            report, = Training(Path(output)).reports()
+            self.assertEqual(report["boardSize"], 15)
+            self.assertEqual(report["architecture"]["arch"], "fcn")
+            evaluation = TrainingEvaluation(service)
+            self.addCleanup(evaluation.close)
+            model = next(item for item in evaluation.models() if item.get("runId") == report["id"])
+            self.assertEqual((model["boardSize"], tuple(model["sizes"])), (15, (9, 15)))
 
     def test_optional_remote_learning_validation(self):
         payload = {"phase": "running", "rounds": 1, "games": 0, "samples": 0,
@@ -119,9 +151,9 @@ class TrainingTests(unittest.TestCase):
             return clean_training_snapshot(json.dumps(payload).encode(), 1)
 
         self.assertEqual(cleaned()["learning"], learning)
-        example["visits"] = 32
+        example["visits"] = 320
         self.assertEqual(cleaned()["learning"], learning)
-        for invalid_visits in (True, 0, 129):
+        for invalid_visits in (True, 0, 513):
             example["visits"] = invalid_visits
             self.assertIsNone(cleaned()["learning"])
         example["visits"] = 8
@@ -239,6 +271,65 @@ class TrainingTests(unittest.TestCase):
                     self.assertEqual(get("/api/training-reports/arbitrary.json", {"X-Qixi-Session": session})[0], 404)
                 finally:
                     close["WM_DELETE_WINDOW"]()
+
+    def test_training_state_snapshot_restores_weights_and_moments(self):
+        from training import _restore_training_state, _snapshot_training_state
+        net = torch.nn.Linear(2, 2)
+        optimizer = torch.optim.AdamW(net.parameters(), lr=0.01)
+        inputs = torch.tensor([[1.0, 2.0]])
+        for _ in range(2):
+            optimizer.zero_grad()
+            net(inputs).sum().backward()
+            optimizer.step()
+        snapshot = _snapshot_training_state(net, optimizer)
+        weights = {key: value.clone() for key, value in net.state_dict().items()}
+        moments = {key: {name: value.clone() for name, value in values.items()}
+                   for key, values in optimizer.state_dict()["state"].items()}
+        self.assertTrue(moments)
+        for _ in range(2):
+            optimizer.zero_grad()
+            net(inputs).sum().backward()
+            optimizer.step()
+        self.assertFalse(all(torch.equal(net.state_dict()[key], value)
+                             for key, value in weights.items()))
+        _restore_training_state(net, optimizer, snapshot)
+        for key, value in weights.items():
+            self.assertTrue(torch.equal(net.state_dict()[key], value))
+        restored = optimizer.state_dict()["state"]
+        self.assertEqual(set(restored), set(moments))
+        for key, values in moments.items():
+            for name, value in values.items():
+                self.assertTrue(torch.equal(restored[key][name], value))
+
+    def test_rejected_rounds_restart_from_accepted_weights(self):
+        sample = (encode(Position(board=(0,) * 81)), np.full(81, 1 / 81, dtype=np.float32), 1.0)
+        seen = []
+
+        def reject(candidate, previous, cancel, board_size=9):
+            seen.append({key: value.detach().cpu().clone()
+                         for key, value in candidate.state_dict().items()})
+            return "L" * 12
+
+        def identity(boards, policies, rng):
+            return np.stack(boards), np.stack(policies).reshape(len(boards), -1)
+
+        with tempfile.TemporaryDirectory() as output:
+            service = Training(Path(output))
+            self.addCleanup(service.close)
+            with patch("training.GAMES", 1), patch("training.VISITS", 1), \
+                    patch.object(Training, "_round_data",
+                                 return_value=([sample], {"blackWins": 1, "whiteWins": 0,
+                                                          "draws": 0, "averagePlies": 20.0,
+                                                          "healthy": True})), \
+                    patch("training.replay_sample", return_value=([sample], 0)), \
+                    patch("training.augment_batch", side_effect=identity), \
+                    patch("training.gate_match", side_effect=reject):
+                service.start(2)
+                state = self.until_terminal(service)
+            self.assertEqual([row["accepted"] for row in state["metrics"]], [False, False])
+            self.assertEqual(len(seen), 2)
+            for key in seen[0]:
+                self.assertTrue(torch.allclose(seen[0][key], seen[1][key], atol=1e-6, rtol=0))
 
     def test_round_limit_and_closed_state(self):
         service = Training()

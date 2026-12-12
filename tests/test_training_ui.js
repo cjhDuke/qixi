@@ -122,3 +122,61 @@ test("密码型远程可以选择起始模型，SSH 别名模式仍保持禁用"
   assert.deepEqual(optionValues(seed), [""]);
   assert.match(seed.title, /密码连接/);
 });
+
+test("训练报告和模型榜单按 9 路与 15 路分开", async () => {
+  const nodes = {};
+  const document = {
+    getElementById: id => (nodes[id] ||= new Element(id)),
+    createElement: tag => new Element(tag),
+    createElementNS: (_namespace, tag) => new Element(tag),
+  };
+  let timer;
+  const runs = [
+    { id: "aaaaaaaaaaaa", status: "finished", boardSize: 9, completedRounds: 1, rounds: 1,
+      metrics: [], weights: [{ round: 1, rating: 1400 }], location: "local", finishedAt: "2026-12-13T10:00:00Z" },
+    { id: "bbbbbbbbbbbb", status: "finished", boardSize: 15, completedRounds: 1, rounds: 1,
+      metrics: [], weights: [{ round: 1, rating: 1600 }], location: "local", finishedAt: "2026-12-13T11:00:00Z" },
+  ];
+  const catalog = [
+    { id: "builtin:200", key: "builtin:200", seedKey: "builtin:200", kind: "builtin",
+      category: "内置模型", name: "内置第 200 轮", round: 200, rating: 1500, boardSize: 9,
+      sizes: [9, 15], seedable: true, playable: true },
+    { id: "aaaaaaaaaaaa:1", key: "aaaaaaaaaaaa:1", seedKey: "aaaaaaaaaaaa:1", kind: "training",
+      category: "自训模型", name: "自训 aaaaaa · 第 1 轮", runId: "aaaaaaaaaaaa", round: 1,
+      rating: 1400, boardSize: 9, sizes: [9], seedable: true, playable: true, evaluable: true },
+    { id: "bbbbbbbbbbbb:1", key: "bbbbbbbbbbbb:1", seedKey: "bbbbbbbbbbbb:1", kind: "training",
+      category: "自训模型", name: "自训 bbbbbb · 第 1 轮", runId: "bbbbbbbbbbbb", round: 1,
+      rating: 1600, boardSize: 15, sizes: [15], seedable: true, playable: true, evaluable: true },
+  ];
+  const snapshot = { phase: "idle", rounds: 0, boardSize: 0, board: [], last: null, metrics: [],
+    games: 0, samples: 0, elapsed: 0, checkpoint: "", learning: null, models: catalog,
+    builtins: catalog.filter(item => item.kind === "builtin") };
+  const api = async endpoint => {
+    if (endpoint === "/api/training") return snapshot;
+    if (endpoint === "/api/training-reports") return { runs };
+    throw new Error("unexpected endpoint " + endpoint);
+  };
+  const context = vm.createContext({
+    window: {}, document, api,
+    setTimeout: callback => { timer = callback; return 1; },
+    clearTimeout: () => { timer = undefined; },
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../app/ui/training.js"), "utf8"), context);
+  const view = context.window.createQixiTraining(api, () => {}, () => {});
+  view.show("report");
+  await timer();
+
+  const experimentRows = () => nodes["experiment-list"].children[0].children.slice(1);
+  const modelRows = () => nodes["ranking-list"].children[0].children.slice(1);
+  assert.equal(experimentRows().length, 1);
+  assert.equal(experimentRows()[0].children[2].textContent, "9 路");
+  assert.ok(modelRows().every(row => !row.children[0].textContent.includes("bbbbbb")));
+
+  nodes["report-board-size"].value = "15";
+  nodes["report-board-size"].onchange();
+  assert.equal(experimentRows().length, 1);
+  assert.equal(experimentRows()[0].children[2].textContent, "15 路");
+  assert.ok(modelRows().every(row => !row.children[0].textContent.includes("aaaaaa")));
+  assert.ok(optionValues(nodes["training-seed"]).includes("bbbbbbbbbbbb:1"));
+  assert.ok(!optionValues(nodes["training-seed"]).includes("aaaaaaaaaaaa:1"));
+});
