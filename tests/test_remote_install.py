@@ -697,7 +697,7 @@ class RemoteInstallTests(unittest.TestCase):
                 exe = worker.katago("analysis")
                 env = worker._KATAGO_ENVIRONMENTS[exe]
                 self.assertEqual(worker._KATAGO_VARIANTS[exe], "cuda121managed")
-                self.assertEqual(env["LD_LIBRARY_PATH"], str(library) + ":/existing")
+                self.assertEqual(env["LD_LIBRARY_PATH"], str(library.resolve()) + ":/existing")
                 self.assertEqual(os.environ["LD_LIBRARY_PATH"], "/existing")
                 self.assertEqual(resolve.call_args.kwargs["env"], env)
                 process = SimpleNamespace(stdin=io.StringIO(), stdout=io.StringIO(
