@@ -48,7 +48,7 @@ class ModelWeightTests(unittest.TestCase):
         self.root.after_cancel(self.web.poll_id)
         self.web.poll()
 
-    def import_gomoku(self, round_number=125):
+    def import_gomoku(self, round_number=20):
         source = PROJECT / f"app/models/gomoku-checkpoints/round-{round_number:05}.pt"
         return self.web.engines.import_weight("gomoku", source)
 
@@ -66,7 +66,7 @@ class ModelWeightTests(unittest.TestCase):
         self.assertEqual(path.stat().st_mtime_ns, first_stat)
         net, loaded = self.web.engines.gomoku(opponent)
         self.assertEqual(loaded["sha256"], meta["sha256"])
-        self.assertEqual(net.config, {"width": 64, "blocks": 4})
+        self.assertEqual(net.config, {"arch": "fcn", "width": 128, "blocks": 8})
         self.assertIn(opponent, self.web.snapshot()["modelDebug"]["weightOptions"]["gomoku"])
 
     def test_invalid_file_and_wrong_game_are_rejected(self):
@@ -162,7 +162,7 @@ class ModelWeightTests(unittest.TestCase):
         self.assertEqual(self.web.mode, "review")
 
     def test_selected_gomoku_checkpoint_really_plays_and_is_saved(self):
-        opponent = self.import_gomoku(125)
+        opponent = self.import_gomoku(80)
         values = self.preferences(gomoku=opponent)
         values["settings"]["gomoku"]["visits"] = 2
         self.web.dispatch("setModelDebug", values)
@@ -175,7 +175,7 @@ class ModelWeightTests(unittest.TestCase):
         self.assertEqual(self.web.snapshot()["modelDebug"]["last"]["opponent"], opponent)
 
     def test_import_action_publishes_result_to_debug_panel(self):
-        source = PROJECT / "app/models/gomoku-checkpoints/round-00050.pt"
+        source = PROJECT / "app/models/gomoku-checkpoints/round-00020.pt"
         with patch.object(self.web, "select_model_weight_file", return_value=str(source)):
             self.web.dispatch("importModelWeight", {"game": "gomoku"})
         self.assertTrue(self.web.snapshot()["busy"])

@@ -537,7 +537,7 @@ raise SystemExit(ssh._bridge())
         self.addCleanup(server.close)
         root = "/home/test/.qixi/workers/" + "c" * 20
         server.fs.dirs.update({"/home/test/.qixi", "/home/test/.qixi/workers", root})
-        local = ROOT / "app" / "models" / "gomoku-checkpoints" / "round-00050.pt"
+        local = ROOT / "app" / "models" / "gomoku-checkpoints" / "round-00020.pt"
         import hashlib
         digest = hashlib.sha256(local.read_bytes()).hexdigest()
         target = ssh.PasswordRemoteCompute(ssh.SSHAddress("127.0.0.1", server.port, "tester"),
@@ -555,7 +555,7 @@ raise SystemExit(ssh._bridge())
         self.addCleanup(server.close)
         root = "/home/test/.qixi/workers/" + "d" * 20
         server.fs.dirs.update({"/home/test/.qixi", "/home/test/.qixi/workers", root})
-        local = ROOT / "app" / "models" / "gomoku-checkpoints" / "round-00050.pt"
+        local = ROOT / "app" / "models" / "gomoku-checkpoints" / "round-00020.pt"
         import hashlib
         digest = hashlib.sha256(local.read_bytes()).hexdigest()
         target = ssh.PasswordRemoteCompute(ssh.SSHAddress("127.0.0.1", server.port, "tester"),
@@ -579,7 +579,7 @@ raise SystemExit(ssh._bridge())
         root = "/home/test/.qixi/workers/" + "e" * 20
         server.fs.dirs.update({"/home/test/.qixi", "/home/test/.qixi/workers", root})
         server.fs.delay = 2
-        local = ROOT / "app" / "models" / "gomoku-checkpoints" / "round-00050.pt"
+        local = ROOT / "app" / "models" / "gomoku-checkpoints" / "round-00020.pt"
         import hashlib
         digest = hashlib.sha256(local.read_bytes()).hexdigest()
         target = ssh.PasswordRemoteCompute(ssh.SSHAddress("127.0.0.1", server.port, "tester"),

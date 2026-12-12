@@ -54,7 +54,7 @@ class TransportTests(unittest.TestCase):
 
 class RemoteWorkerTests(unittest.TestCase):
     def test_stop_does_not_wait_for_request_lock(self):
-        net = RemoteGomoku(RemoteCompute("localhost-test"), "f" * 64, "round-00050.pt")
+        net = RemoteGomoku(RemoteCompute("localhost-test"), "f" * 64, "round-00020.pt")
         with patch("remote_compute.subprocess.Popen") as launch:
             net.process = launch.return_value
             net.process.poll.return_value = None
@@ -98,7 +98,7 @@ class RemoteWorkerTests(unittest.TestCase):
             self.assertTrue((Path(folder) / "runs" / "local-training" / checkpoint).is_file())
 
     def test_real_worker_gomoku_round_trip_without_ssh(self):
-        path = APP / "models" / "gomoku-checkpoints" / "round-00050.pt"
+        path = APP / "models" / "gomoku-checkpoints" / "round-00020.pt"
         if not path.is_file():
             self.skipTest("requires bundled checkpoint")
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -125,7 +125,7 @@ class RemoteWorkerTests(unittest.TestCase):
                     process.stderr.close()
 
     def test_remote_search_honours_renju_forbidden(self):
-        path = APP / "models" / "gomoku-checkpoints" / "round-00050.pt"
+        path = APP / "models" / "gomoku-checkpoints" / "round-00020.pt"
         if not path.is_file():
             self.skipTest("requires bundled checkpoint")
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
