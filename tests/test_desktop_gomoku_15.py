@@ -12,6 +12,7 @@ PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT / "app"))
 
 import desk
+from tk_cleanup import close_tk
 
 
 class DesktopGomoku15Tests(unittest.TestCase):
@@ -30,7 +31,7 @@ class DesktopGomoku15Tests(unittest.TestCase):
         self.root = desk.tk.Tk()
         self.root.withdraw()
         self.desk = desk.Desk(self.root, game="五子棋")
-        self.addCleanup(self.desk.close)
+        self.addCleanup(close_tk, self, "desk", "root")
         self.root.update_idletasks()
 
     def test_15_line_record_reopens_and_replays_after_switching_to_9(self):

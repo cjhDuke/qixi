@@ -19,6 +19,7 @@ from az import Network, Node, best, searches
 from engines import KataGo
 from rules import replay
 from web_desk import WebDesk
+from tk_cleanup import close_tk
 
 
 class ModelDebugTests(unittest.TestCase):
@@ -27,7 +28,7 @@ class ModelDebugTests(unittest.TestCase):
         self.enterContext(patch.object(desk, "SAVES", folder / "games"))
         self.root = desk.tk.Tk()
         self.web = WebDesk(self.root)
-        self.addCleanup(self.web.close)
+        self.addCleanup(close_tk, self, "web", "root")
 
     def settings(self):
         values = deepcopy(desk.MODEL_DEBUG_DEFAULTS)

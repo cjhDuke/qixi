@@ -12,6 +12,7 @@ sys.path.insert(0, str(PROJECT / "app"))
 import desk
 from puzzles import PuzzleBank
 from web_desk import WebDesk
+from tk_cleanup import close_tk
 
 
 class WebPuzzlesTests(unittest.TestCase):
@@ -22,7 +23,7 @@ class WebPuzzlesTests(unittest.TestCase):
         self.root = desk.tk.Tk()
         self.published = []
         self.web = WebDesk(self.root, lambda: self.published.append(self.web.snapshot()))
-        self.addCleanup(self.web.close)
+        self.addCleanup(close_tk, self, "web", "root")
         # 准备初始对局并进入复盘，验证进入/退出残局练习能正确保存和恢复原上下文
         self.web.record.update(
             id="rec-puzzle-test",

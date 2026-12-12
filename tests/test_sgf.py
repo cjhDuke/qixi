@@ -14,6 +14,7 @@ import desk as desk_module
 from rules import PASS, RESUME
 from sgf import decode_sgf, export_sgf, parse_sgf, to_record_moves
 from web_desk import WebDesk
+from tk_cleanup import close_tk
 
 
 class SgfCodecTests(unittest.TestCase):
@@ -138,7 +139,8 @@ class SgfWebTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.root = tk.Tk()
         self.root.withdraw()
-        self.addCleanup(self.root.destroy)
+        self.app = None
+        self.addCleanup(close_tk, self, "app", "root")
         self.app = WebDesk(self.root)
 
     def test_invalid_komi_does_not_replace_or_save_game(self):

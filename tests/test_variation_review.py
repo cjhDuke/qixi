@@ -20,6 +20,12 @@ from az import Node
 from coach import Lesson, position_variations, variation_preview
 from rules import PASS, RESUME, replay
 from web_desk import WebDesk
+from tk_cleanup import close_tk
+
+
+def keep_tk(test, root, app):
+    test.root, test.app = root, app
+    test.addCleanup(close_tk, test, "app", "root")
 
 
 class VariationAnalysisTests(unittest.TestCase):
@@ -201,7 +207,7 @@ class WebVariationTests(unittest.TestCase):
         self.root = desk.tk.Tk()
         self.published = []
         self.web = WebDesk(self.root, lambda: self.published.append(self.web.snapshot()))
-        self.addCleanup(self.web.close)
+        self.addCleanup(close_tk, self, "web", "root")
         self.web.record.update(game="gomoku", size=15, rules="freestyle-15", opponent=desk.HUMAN,
                                moves=[112, 113, 127])
         self.web.dispatch("review", {})
@@ -300,7 +306,7 @@ class WebVariationTests(unittest.TestCase):
         root = desk.tk.Tk()
         root.withdraw()
         app = desk.Desk(root, game="五子棋（9路）")
-        self.addCleanup(app.close)
+        keep_tk(self, root, app)
         app.record.update(game="gomoku", size=9, rules="freestyle-9", opponent=desk.HUMAN,
                           moves=[40, 41])
         app.mode, app.cursor = "review", 2
@@ -327,7 +333,7 @@ class WebVariationTests(unittest.TestCase):
         root = desk.tk.Tk()
         root.withdraw()
         app = desk.Desk(root, game="五子棋（9路）")
-        self.addCleanup(app.close)
+        keep_tk(self, root, app)
         app.record.update(game="gomoku", size=9, rules="freestyle-9", opponent=desk.HUMAN,
                           moves=[40, 41])
         app.mode, app.cursor = "play", 2
@@ -546,7 +552,7 @@ class TkVariationTests(unittest.TestCase):
         root = desk.tk.Tk()
         root.withdraw()
         app = desk.Desk(root, game="五子棋（9路）")
-        self.addCleanup(app.close)
+        keep_tk(self, root, app)
         app.review_curve = [{"ply": 1, "winrate": 0.5}]
         app.ticket = 7
         app.progress.put((7, [{"ply": 3, "winrate": 0.9123}, {"ply": 2, "winrate": 0.1}]))
@@ -564,7 +570,7 @@ class TkVariationTests(unittest.TestCase):
         root = desk.tk.Tk()
         root.withdraw()
         app = desk.Desk(root, game="五子棋（9路）")
-        self.addCleanup(app.close)
+        keep_tk(self, root, app)
         app.record.update(game="gomoku", size=9, rules="freestyle-9", opponent=desk.HUMAN,
                           moves=[40, 41])
         app.mode, app.cursor = "review", 2
@@ -597,7 +603,7 @@ class TkVariationTests(unittest.TestCase):
         root = desk.tk.Tk()
         root.withdraw()
         app = desk.Desk(root, game="五子棋（9路）")
-        self.addCleanup(app.close)
+        keep_tk(self, root, app)
         app.record.update(game="gomoku", size=9, rules="freestyle-9", opponent=desk.HUMAN,
                           moves=[40, 41])
         app.mode, app.cursor = "review", 2
@@ -618,7 +624,7 @@ class TkVariationTests(unittest.TestCase):
         root = desk.tk.Tk()
         root.withdraw()
         app = desk.Desk(root, game="五子棋（9路）")
-        self.addCleanup(app.close)
+        keep_tk(self, root, app)
         app.record.update(game="gomoku", size=9, rules="freestyle-9", opponent=desk.HUMAN,
                           moves=[40, 41])
         app.mode, app.cursor = "review", 2

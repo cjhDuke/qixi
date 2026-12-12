@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT / "app"))
 import desk
 from rules import PASS, rules_for
 from web_desk import WebDesk
+from tk_cleanup import close_tk
 
 
 class RecentRecordTests(unittest.TestCase):
@@ -26,12 +27,7 @@ class RecentRecordTests(unittest.TestCase):
         self.root = desk.tk.Tk()
         self.root.withdraw()
         self.web = WebDesk(self.root)
-        self.addCleanup(self.close_desk)
-
-    def close_desk(self):
-        if self.web is not None:
-            self.web.close()
-            self.web = None
+        self.addCleanup(close_tk, self, "web", "root")
 
     def record_file(self, suffix, game, size, moves, *, scored=False, opponent=desk.HUMAN, model=None):
         record_id = f"20260101-010101-{suffix:08x}"
@@ -171,7 +167,7 @@ class RecentRecordTests(unittest.TestCase):
         self.web.dispatch("place", {"point": 0})
         self.web.dispatch("place", {"point": 1})
         record_id = self.web.record["id"]
-        self.close_desk()
+        close_tk(self, "web", "root")
         self.root = desk.tk.Tk()
         self.root.withdraw()
         self.web = WebDesk(self.root)
@@ -310,7 +306,7 @@ class RecentRecordTests(unittest.TestCase):
         self.assertFalse(result["recordManageError"])
         self.assertEqual(self.web.history(), [])
         self.assertEqual(self.web.snapshot()["continueRecordId"], other.stem)
-        self.close_desk()
+        close_tk(self, "web", "root")
         self.assertFalse(path.exists())
         self.assertEqual(desk.read_record(recycled)["moves"], [0])
 

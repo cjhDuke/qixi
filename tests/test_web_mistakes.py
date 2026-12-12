@@ -11,6 +11,7 @@ sys.path.insert(0, str(PROJECT / "app"))
 import desk
 from coach import Lesson
 from web_desk import WebDesk
+from tk_cleanup import close_tk
 
 
 class WebMistakesTests(unittest.TestCase):
@@ -21,7 +22,7 @@ class WebMistakesTests(unittest.TestCase):
         self.root = desk.tk.Tk()
         self.published = []
         self.web = WebDesk(self.root, lambda: self.published.append(self.web.snapshot()))
-        self.addCleanup(self.web.close)
+        self.addCleanup(close_tk, self, "web", "root")
         # 初始化一局五子棋
         self.web.record.update(id="rec-mistake-test", game="gomoku", size=15, rules="freestyle-15",
                                player=1, opponent=desk.HUMAN, moves=[112, 113, 127])
