@@ -21,22 +21,43 @@
 
 ## 🖼 界面一览
 
-### 1. 对局室 · 实时黑白胜率曲线与手数显示
-> 对局中实时追踪黑/白双方胜率走势，支持半透明幽灵落子预览、一键开关手数编号，底部「最近棋谱」支持直接续下、重命名与删除管理。
+### 1. 对局室 · 15 路原生 FCN 五子棋、实时胜率与沉浸/调试入口
+> 全新顶栏集成 **「启动/关闭 AI」状态指示开关**、**「远程算力」**、**「残局练习」与「错题本」** 入口；标题栏提供 **「进入沉浸」** 放大棋盘与 **「模型调试」** 参数/权重面板；右侧支持实时胜率开关、纯离线 Web Audio 音效与 **5 套材质棋盘样式**（本榧金纹 / 古韵红木 / 青花釉瓷 / 鎏金汉白玉 / 大漆描金），底部工具栏支持悔棋、手数编号与统一 SGF 导出。
 
 <p align="center">
-  <img src="docs/images/play-live-winrate.png" alt="棋习对局室：15路五子棋、手数显示与实时黑白双胜率曲线" width="92%">
+  <img src="docs/images/play-live-winrate.png" alt="棋习 v0.7.0 对局室：15路原生FCN五子棋、顶栏AI开关、远程算力、沉浸模式与多材质棋盘" width="92%">
 </p>
 
-### 2. 棋谱复盘 · AI 候选热力图、编号变化图与点击跳手
-> 切入复盘模式后，可一键开启 **AI 候选点热力图** 与 **编号参考变化（PV）**；点击胜率曲线上任意手数即可秒切局面，选中关键手还可进入「关键手练习」先试走再对照实战。
+### 2. 棋谱复盘 · 推荐变化、独立试下、持续分析与关键手收录
+> 切入复盘模式后，除整局胜率曲线与 **AI 候选点热力图** 外，新增 **「推荐变化」**（1–6 个候选着法调节、悬停预览、点击固定变化）、**「持续分析」** 流式采样与 **直接点击棋盘独立试下**（不修改原谱）；支持一键「收录当前手」进入错题本或「从此处重下」保存分支。
 
 <p align="center">
-  <img src="docs/images/review-heatmap.png" alt="棋习棋谱复盘：AI候选点热力图、编号变化图与胜率曲线点击跳手" width="92%">
+  <img src="docs/images/review-heatmap.png" alt="棋习 v0.7.0 棋谱复盘：推荐变化、持续分析、关键手收录与实体复盘导航" width="92%">
 </p>
 
-### 3. 训练报告 · 损失曲线与分档权重评测
-> 内置五子棋 AlphaZero 风格自博弈训练曲线、策略/价值损失走势与模型评估报告，并保留历史交叉对弈评测档案。
+### 3. 远程算力 · SSH 密码直连、指纹校验与按需环境准备
+> 点击顶栏「远程算力」以 Liquid Glass 锚定展开动效打开配置弹窗：支持直接粘贴 **SSH 命令 + 密码** 连接远端 GPU 主机，首次及变更均核对 **SHA-256 主机指纹**；按任务独立勾选「对局与分析 / 自对弈训练 / 官方贡献」，自动检测并按需安装 CUDA / OpenCL / ROCm 远端依赖，同时保留已有 SSH 别名模式。
+
+<p align="center">
+  <img src="docs/images/remote-compute.png" alt="棋习 v0.7.0 远程算力毛玻璃弹窗：SSH命令密码直连、任务勾选与依赖检查" width="92%">
+</p>
+
+### 4. 训练室 · 围棋远程贡献与五子棋自对弈训练流水线
+> 统一承载 **「围棋 · 远程贡献（KataGo 官方分布式训练）」** 与 **「五子棋 · 本地自对弈训练」**：内置 01–08 强化学习阶段导航、实时 KPI 指标、强化学习流水线进度、算力监控、换色评估与训练历史追踪，并支持将新训练权重一键导入对局室试玩。
+
+<p align="center">
+  <img src="docs/images/training-room.png" alt="棋习 v0.7.0 训练室：围棋远程贡献、五子棋本地训练与强化学习流水线" width="92%">
+</p>
+
+### 5. 残局练习与错题本 · 多棋种题库与自定义题包导入导出
+> 内置 9/15 路五子棋与 9/19 路围棋精选残局题库，顶部实时统计各棋种通关进度，支持按棋种/难度/进度筛选与 **自定义题包 JSON 导入导出**；对局与复盘中可自动或手动收录错题至「错题本」反复巩固。
+
+<p align="center">
+  <img src="docs/images/puzzle-bank.png" alt="棋习 v0.7.0 残局练习题库弹窗：多棋种进度胶囊、难度筛选与自定义题包导入导出" width="92%">
+</p>
+
+### 6. 训练报告 · 损失曲线与评测档案
+> 展示五子棋自对弈任务逐轮结果、策略/价值损失走势、换色评测与历史交叉对弈档案。
 
 <p align="center">
   <img src="docs/ui-preview/03-training.png" alt="棋习训练报告：策略损失、价值损失曲线与分档权重评测" width="92%">
@@ -155,9 +176,11 @@ node --test tests/*.js
 | --- | --- |
 | `启动棋习.vbs` / `备用启动.cmd` | Windows 离线版一键启动入口 |
 | `app/desk.py`、`app/web_host.py`、`app/web_desk.py` | 桌面主控、本机安全环回服务与前后端桥接 |
-| `app/rules.py`、`app/engines.py`、`app/az.py`、`app/coach.py` | 围棋/五子棋规则、KataGo 适配、MCTS 推理、胜率曲线与教练分析 |
-| `app/ui/` | 页面布局、Liquid Glass 样式、Canvas 棋盘引擎与 React/Glisse 打包产物 |
-| `app/models/gomoku-checkpoints/`、`app/runs/` | 内置三档五子棋权重与训练评测报告数据 |
+| `app/rules.py`、`app/engines.py`、`app/az.py`、`app/coach.py`、`app/sgf.py` | 围棋/五子棋（含连珠禁手）规则、KataGo 适配、原生多尺寸 FCN + VCF 搜索、教练分析与统一 SGF |
+| `app/training*.py`、`app/cloud_training.py`、`app/remote_*.py`、`app/ssh_password.py` | 训练室、KataGo 官方贡献、SSH 远程算力直连与远端依赖自动准备 |
+| `app/puzzles.py`、`app/mistakes.py`、`app/game_library.py` | 残局题库（含自定义题包）、错题本与本地棋谱库 |
+| `app/ui/` | 页面布局、Liquid Glass 暖白玻璃样式、Canvas 多材质棋盘、Web Audio 音效与 React/Glisse 打包产物 |
+| `app/models/gomoku-checkpoints/`、`app/runs/` | 内置三档原生 FCN15 五子棋权重（20/80/200 轮）与训练评测报告数据 |
 | `tests/`、`tools/` | Python / Node.js 自动化回归测试、远程算力 worker 与离线 ZIP 打包脚本 |
 | `docs/` | 架构设计、接口文档、开发指南、发布说明与界面截图 |
 
