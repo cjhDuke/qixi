@@ -1298,12 +1298,10 @@ class RemoteInstallTests(unittest.TestCase):
                 self.sessions = remote_sessions
                 self.cloud_training = SimpleNamespace(host_metrics=SimpleNamespace(
                     snapshot=lambda: {"scope": "remote-host", "runId": "go-test"}))
-                training.host_metrics = SimpleNamespace(snapshot=lambda: {"scope": "local-host", "runId": "gomoku-test"})
+                training.host_metrics = SimpleNamespace(snapshot=lambda: {"scope": "local-host", "runId": "gomoku-test"},
+                                                        close=lambda wait: None)
                 FakeDesk.instance = self
             def snapshot(self): return {}
-            def close(self): pass
-
-        class FakeTraining:
             def close(self): pass
 
         class TrackingServer(web_host._Server):
@@ -1318,7 +1316,7 @@ class RemoteInstallTests(unittest.TestCase):
         root = Root()
         with patch.object(web_host, "_find_edge", return_value="edge"), \
              patch.object(web_host.subprocess, "Popen", FakeProcess), \
-             patch.object(web_host, "WebDesk", FakeDesk), patch.object(web_host, "Training", FakeTraining), \
+             patch.object(web_host, "WebDesk", FakeDesk), \
              patch.object(web_host, "_Server", TrackingServer), \
              patch.object(web_host.tempfile, "mkdtemp", return_value=str(ROOT / "not-created-profile")), \
              patch.object(web_host.shutil, "rmtree") as cleanup, \

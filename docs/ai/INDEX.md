@@ -37,7 +37,7 @@ Edge 首页和 Tk 共用 `Desk.refresh_recent_records` / `open_recent_record`。
 
 棋谱管理由 `Desk.rename_saved_record`、`delete_saved_record` 和 `delete_saved_branch` 执行。标题是 JSON 可选字段，`RecordLibrary` 管理条目版本与原子写入，`app/recycle_bin.py` 调用 Windows 回收站。删掉活动对局后重置活动棋谱及后台任务。分支列表版本只在结构或当前棋谱变化时更新，删除活动分支后回到分支起点。管理与 AI 取消回归见 `tests/test_recent_records.py` 和 `tests/test_branch_ai.py`。
 
-五子棋推理位于 `app/az.py`：兼容旧 9×9 `Network`（15 路通过九块重叠 9×9 窗口合并）以及原生多尺寸全卷积 `FCNNetwork`（`config.arch == "fcn"`，9×9 与 15×15 均一次前向推理）。15 路搜索使用 `local_candidates` 裁剪局部候选（空盘直落天元），并在 `app/desk.py` 中接入 `tactical_move`（成五、挡五、活四、轻量 VCF 连冲四算杀与防活四）与 `FCNNetwork` 15 路分级访问预算（初级 48 / 中级 96 / 高级 160 visits）。权重清单的训练棋规保持 `freestyle-9`，与棋谱的实际棋规分别校验。回归测试见 `tests/test_gomoku_15.py`。
+五子棋推理位于 `app/az.py`：兼容旧 9×9 `Network`（15 路通过九块重叠 9×9 窗口合并）以及原生多尺寸全卷积 `FCNNetwork`（`config.arch == "fcn"`，9×9 与 15×15 均一次前向推理）。对局、自对弈和评估的搜索节点均保留全部合法点，不使用战术选点。对局室对 `FCNNetwork` 15 路使用分级访问预算（初级 48 / 中级 96 / 高级 160 visits）。权重清单的训练棋规保持 `freestyle-9`，与棋谱的实际棋规分别校验。回归测试见 `tests/test_gomoku_15.py`。
 
 「模型调试」为围棋和五子棋分别设置 AI 对弈的访问上限、每次搜索时间上限及搜索参数；普通重下复用同一设置。`Desk.set_model_debug_settings` 原子校验参数，`Desk.maybe_ai` 在提交任务时复制设置并在有效应手完成后记录实际耗时和访问数。围棋由 `KataGo.analyze` 传递请求参数，五子棋由 `az.searches` 在搜索迭代间检查时间。设置不影响提示与复盘，只在进程内保留。Web 状态和动作见[内部界面接口](../api.md)，回归见 `tests/test_model_debug.py`。
 
@@ -52,9 +52,11 @@ Edge 首页和 Tk 共用 `Desk.refresh_recent_records` / `open_recent_record`。
 模型控制集中在 `Desk.selected_model`、`Desk.set_model_debug_settings` 和任务票号。分析、对弈和启动共用权重；关停会取消 AI 任务，KataGo 可重新启动，五子棋搜索在下一搜索批次响应取消。当前棋局不会重置。
 训练室的主机监控由 app/cloud_training.py 和 app/training.py 按任务绑定 app/compute_metrics.py。查看算力页时，app/ui/training-room.js 按棋种和运行编号查询。远端由 app/ssh_password.py 通过独立 SSH 通道请求 tools/remote_worker.py 的 metrics 模式，按需读取 Linux cgroup 和 NVIDIA 设备计数。测试见 tests/test_compute_metrics.py 和 tests/test_training_room.js。
 
+训练室由 `app/web_host.py` 启用手动提交。`Training.resolve_draft` 处理本机和 SSH 的临时结果，`tools/remote_worker.py` 仅回传最高 Elo 的晋级权重。`app/ui/training.js` 在三个报告页签共用任务选择、榜单和历史入口，`app/training_evaluation.py` 按保留的权重轮次查找权重。`TrainingEvaluation.recycle` 根据已验证的记录回收单轮模型或整次实验，使用 `app/recycle_bin.py`。
+
 远程贡献的逐手局面由 `app/contribution_boards.py` 从 KataGo 官方 JSON 更新棋盘（含初始摆子、提子和停着），再通过 `cloudTraining.boards` 交给训练室的围棋贡献阶段绘制。
 
-Edge 自对弈训练由 `app/training.py` 执行，`app/ui/training.js` 只在训练页可见时轮询可视化数据；切到其他页面不暂停训练。`paired_games`、`benchmark_games`、`random_games` 和 `rated_metrics` 负责逐轮换色、随机落子 1000 Elo 基准、内置模型校准、有上限的动态校正与旧版评分兼容；`app/training_evaluation.py` 负责轮次定位、统一模型目录、新版 `rating-v2` 评估和报告汇总。`app/ui/training-eval.js` 提供导入、续训、评估和开局入口，模型列表在每行显示 Elo 与可用操作。生成的权重独立存放，且不自动激活。回归测试见 `tests/test_training_growth.py`。两条强化学习观测路径与验收步骤见[强化学习可视化](../rl-visualization.md)。三个工作负载可以分别配置 SSH 远程算力；参见[远程算力](../remote-compute.md)。
+Edge 自对弈训练由 `app/training.py` 执行，`app/ui/training.js` 只在训练页可见时轮询可视化数据；切到其他页面不暂停训练。每轮进行 100 局自对弈，回放最近 8 轮自对弈局面。对上一版先下 12 局，得 4～8 分时加赛至 36 局，得分率低于 50% 时保留原自对弈模型，训练网络与优化器持续更新。自对弈前 6 手使用根先验温度 2 和探索噪声，随后按最大访问数落子。`paired_games`、`benchmark_games`、`random_games` 和 `rated_metrics` 负责逐轮换色、随机落子 1000 Elo 基准、内置模型校准、有上限的动态校正与旧版评分兼容；`app/training_evaluation.py` 负责轮次定位、统一模型目录、新版 `rating-v2` 评估和报告汇总。`app/ui/training-eval.js` 提供导入、续训、评估和开局入口，模型列表在每行显示 Elo 与可用操作。提交后每次训练只保留一个最强权重，且不自动激活。回归测试见 `tests/test_training_growth.py`。两条强化学习观测路径与验收步骤见[强化学习可视化](../rl-visualization.md)。三个工作负载可以分别配置 SSH 远程算力；参见[远程算力](../remote-compute.md)。
 
 个人错题本由 `app/mistakes.py`（`MistakeBook`）管理，原子写入到 `app/training/mistakes.json` 与 `app/training/settings.json`。支持复盘分析完成后自动收录玩家明显恶手（带可持久化开关，删除自动错题后记入忽略键防重复弹回）、复盘关键手/当前手手动收录，以及残局错题联动（`kind="puzzle"`、`puzzleId`、`add_puzzle_mistake`、`has_puzzle_mistake`、`get_puzzle_mistake_id`，删除后以 `puzzle:<id>` 记入 `dismissedAutoKeys` 防自动重收，手动收录可解除忽略）；`summary()` 额外提供 `puzzleCount` 与 `masteryRate`。错题重做复用 `Desk` 的 `practice` 模式（`kind="mistake"`）和内存临时棋谱，残局错题则经 `Desk.start_mistake` 直接跳转对应残局练习并在无失误通关时推进掌握度（`unmastered` → `reviewing` → `mastered`，连对 2 次掌握），绝不向 `app/games/` 写入临时文件，退出时恢复原棋谱上下文。回归测试见 `tests/test_mistakes.py` 和 `tests/test_web_mistakes.py`。
 

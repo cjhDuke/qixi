@@ -31,7 +31,8 @@ class TrainingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as output:
             service = Training(Path(output))
             self.addCleanup(service.close)
-            with patch("training.GAMES", 1), patch("training.VISITS", 2):
+            with patch("training.GAMES", 1), patch("training.VISITS", 2), \
+                    patch("training.GATE_MIN_RATE", 0):
                 service.start(1)
                 state = self.until_terminal(service)
             self.assertEqual(state["phase"], "finished")
@@ -111,14 +112,16 @@ class TrainingTests(unittest.TestCase):
                    "candidates": [{"move": 0, "prior": 0.2, "visits": 4},
                                   {"move": 1, "prior": 0.19, "visits": 4}]}
         learning = {"stage": "selfplay", "round": 1, "games": 0, "gameTotal": 4,
-                    "positions": 4, "batch": 0, "batches": 0, "example": example}
+                    "positions": 4, "batch": 0, "batches": 0, "replay": 4, "example": example}
         payload["learning"] = learning
 
         def cleaned():
             return clean_training_snapshot(json.dumps(payload).encode(), 1)
 
         self.assertEqual(cleaned()["learning"], learning)
-        for invalid_visits in (True, 0, 9):
+        example["visits"] = 32
+        self.assertEqual(cleaned()["learning"], learning)
+        for invalid_visits in (True, 0, 129):
             example["visits"] = invalid_visits
             self.assertIsNone(cleaned()["learning"])
         example["visits"] = 8

@@ -693,6 +693,10 @@ const trainingView = window.createQixiTraining(api, snapshot => {
   if (mainView === "training") trainingRoom.render("gomoku", roomSelection.gomoku);
 }, (runs, id, round) => evaluationView.update(runs, id, round), {
   prepareModelPlay: prepareCatalogPlay,
+  continueTraining(trigger) {
+    trainingMode = "gomoku";
+    actions.training(trigger);
+  },
   evaluateModel: model => evaluationView.evaluateModel(model.runId, model.round),
 });
 const computeDialog = byId("compute-dialog");
@@ -1724,6 +1728,7 @@ byId("room-history-list").addEventListener("click", event => {
   actions.report(choice);
   byId("report-open-training").focus({ preventScroll: true });
 });
+byId("review-draft").addEventListener("click", () => byId("training-open-report").click());
 byId("training-open-report").addEventListener("click", event => {
   trainingView.openCurrentReport();
   actions.report(event.currentTarget);
@@ -1776,7 +1781,7 @@ function render(origin) {
     trainingRoom.render(trainingMode, roomSelection[trainingMode]);
   }
   const trainHost = state?.remoteCompute?.training;
-  trainingView.setRemote(Boolean(trainHost));
+  trainingView.setRemote(Boolean(trainHost), state?.remoteComputeType?.training);
   updateText(byId("training-compute"), trainHost ? `下次训练：远程 · ${trainHost}` : "下次训练：本机 CPU");
   const playHost = state?.remoteCompute?.play;
   updateText(byId("compute-open"), playHost && mainView === "play" ? `远程算力 · ${playHost}` : "远程算力");

@@ -92,7 +92,7 @@ POST 请求必须是 `application/json`，正文上限 64 KiB，顶层必须为�
 }
 ```
 
-`visits` 围棋为 2–100000、五子棋为 1–100000 的整数；KataGo 需要至少两次访问才能返回候选着法。`maxTime` 是 0–600 秒，0 表示不设时间上限。围棋 `policyTemperature` 为 0（使用引擎默认值）或 0.01–5；五子棋 `exploration` 为 0.1–5。访问数和时间是独立上限，先达到任一上限即结束搜索。五子棋至少完成一次子节点访问，单次网络推理或引擎初始化也可能超过所设时间。参数仅存于本次进程，应用于之后的对弈与普通重下 AI 应手，不改变提示、复盘或棋谱格式。`last` 初始为 `null`，成功返回后包括 `game`、`opponent`、`move`、实际 `visits`（不可得时为 `null`）、总 `elapsed` 秒以及本次任务所用 `settings`。切换局面后被丢弃的结果不会发布。
+`visits` 围棋为 2–100000、五子棋为 1–100000 的整数；KataGo 需要至少两次访问才能返回候选着法。`maxTime` 是 0–600 秒，0 表示不设时间上限。围棋 `policyTemperature` 为 0（使用引擎默认值）或 0.01–5；五子棋 `exploration` 为 0.1–5。访问数和时间是独立上限，先达到任一上限即结束搜索。五子棋对弈在所有合法点上搜索，不强制战术手或首手。15 路远程搜索若未返回全部合法根候选点，客户端会提示更新远端代码。五子棋至少完成一次子节点访问，单次网络推理或引擎初始化也可能超过所设时间。参数仅存于本次进程，应用于之后的对弈与普通重下 AI 应手，不改变提示、复盘或棋谱格式。`last` 初始为 `null`，成功返回后包括 `game`、`opponent`、`move`、实际 `visits`（不可得时为 `null`）、总 `elapsed` 秒以及本次任务所用 `settings`。切换局面后被丢弃的结果不会发布。
 
 可选 `weights` 必须完整包含 `go`、`gomoku`，值属于对应 `weightOptions`；默认值均为 `跟随开局选择`。选择具体权重后，Web 新对局弹窗和 Tk 新开局默认选用该对手，用户仍可在开局设置中另选对手。权重选择只影响新对局，不改变当前或已保存棋谱；普通重下和续下继续核对棋谱原有的模型版本。新对局默认选择仅保留至进程退出，导入的文件则保留在本地。
 
@@ -123,9 +123,15 @@ HTTP 处理线程把动作排进队列。Tk 每 40 ms 在主线程处理队列�
 
 ### 训练与算力
 
+`POST /api/training` 的 `deleteModel` 接受 `runId` 和整数 `round`，回收该轮本机权重和独立评估文件，保留训练曲线。导入项同时回收导入记录，原始文件不变。`deleteRun` 仅接受 `runId`，回收实验记录及关联的本机权重和评估文件。两者均须在训练和评估空闲时执行，不接受路径，不操作内置模型、对局副本或远端文件。
+
+训练室共用本机和 SSH 提交流程。任务完成或停止且有完整轮次时，快照的 `pending=true` 表示等待用户决定。向 `POST /api/training` 发送 `{"action":"submit","runId":"任务编号"}` 保存完整记录与最高 Elo 的一个晋级权重，或发送 `{"action":"discard","runId":"任务编号"}` 放弃结果。待提交时拒绝新训练，过期编号和重复提交返回 400。放弃或退出后临时结果不可恢复。未提交任务不进入报告列表、模型目录和排名。
+
+远程训练的 `draft=true` 请求在终态快照后通过 SSH 仅回传最强晋级权重。每个文件以 `weight 轮次 字节数` 行开头，紧跟指定长度的二进制数据，全部结束后发送 `done` 行。接收阶段为 `transfer`。提交后 `retrieved=true` 表示远程计算、本机保存，`compute` 保留主机名称。报告的 `checkpointRound` 为所保留权重的实际轮次（新版 `bestOnly=true`，同分选较晚轮次），无权重时为 0，`completedRounds` 包含未晋级轮次。
+
 `GET /api/training` 返回自对弈训练状态（轮次、局数、样本、棋盘、逐轮损失、检查点与计算位置）。`POST /api/training` 接受 `{"action":"start","rounds":1}`（轮数 1–20）或 `{"action":"stop"}`。GET 的 `ratingAnchor` 固定为 1000，`models` 是统一模型目录，覆盖随机落子基准、全部内置权重、自训逐轮权重、导入权重及 `app/models/gomoku-custom/` 中的 `.pt`。每项至少含 `id`、`name`、`category`、`rating`、`ratingVersion`、`seedKey`、`seedable`、`playable` 和 `evaluable`，训练与导入项另带 `runId`、`round`、`file`。启动时可附带 `builtin`（内置轮次整数）、`runId` 及可选的 `round`（1–20），或 `custom`（已导入对弈权重的安全文件名），从指定本机权重另开任务，省略轮次使用最新权重。旧字段 `builtins` 保留兼容。两者沿用环回服务的会话认证。任务切换页面时继续运行，退出棋习时停止。
 
-可选 `learning` 表示当前轮次的学习细节：`stage`（`prepare`、`selfplay`、`samples`、`update`、`save`、`evaluate` 或 `complete`）、`round`、局数、样本数、批次数、价值目标分布（负/和/胜）及近期第 1 局棋步的 `example`。搜索先验含探索噪声，候选访问次数由实际 MCTS 提供；终局前价值目标可为空。旧版 SSH 工作程序未返回 `learning` 时仍显示基础进度。可选 `learner` 提供真实网络结构、学习率、设备、检查点轮次、优化批次损失和实测自对弈吞吐，不包含估算 GPU 利用率。
+可选 `learning` 表示当前轮次的学习细节：`stage`（`prepare`、`selfplay`、`samples`、`update`、`save`、`evaluate` 或 `complete`）、`round`、局数、样本数、批次数、价值目标分布（负/和/胜）、本轮混入的回放样本数 `replay` 及近期第 1 局棋步的 `example`。自对弈搜索保留全部合法点。前 6 手的根先验经过温度 2 平滑并混入 25% 探索噪声，候选访问次数由实际 MCTS 提供；终局前价值目标可为空。旧版 SSH 工作程序未返回 `learning` 时仍显示基础进度。可选 `learner` 提供真实网络结构、学习率、设备、检查点轮次、优化批次损失和实测自对弈吞吐，不包含估算 GPU 利用率。训练报告的单轮记录另含 `accepted` 与 `gateScoreRate`，用于表示该轮是否通过晋级门禁。
 
 同一训练任务由实时快照的 `runId` 与报告的 `id` 关联。`GET /api/training-reports` 沿用环回会话鉴权，返回 `{"runs":[...]}`，仅列出最近 30 份通过校验的终态记录。条目含起止时间、状态、计划与完成轮次、局数、样本、损失、耗时、计算位置、相对权重路径及本机结果清单路径；不接受路径参数、也不直接提供文件下载。
 
@@ -143,7 +149,8 @@ HTTP 处理线程把动作排进队列。Tk 每 40 ms 在主线程处理队列�
 
 ### 逐轮权重与训练成长
 
-- 训练的 `learning.stage` 增加 `evaluate`。完整换色后 `metrics[]` 追加 `match`（对上一版的四个 W/D/L）、`winRate`、`scoreRate`、`random`（对固定随机落子的 12 局 W/D/L）、`reference`（对内置第 200 轮的 12 局 W/D/L）、`ratingVersion=2`、`ratingAnchor=1000`、有上限的 `ratingAdjustments`、连续计分的 `elo` 和相较上一版的 `delta`。`vsSeed` 保存对起始模型的四局战绩，`seedRating` 记录训练起点 Elo。明显不符合随机基准的极端分数按保守阈值校正，并写入 `ratingAdjustmentReason`。旧记录仅有的相对 elo 不参与排名。
+- 训练的 `learning.stage` 增加 `evaluate`。完整换色后 `metrics[]` 追加 `match`（对上一版的 12 局或含加赛的 36 局 W/D/L）、`winRate`、`scoreRate`、`random`（对固定随机落子的 12 局 W/D/L）、`reference`（对内置第 200 轮的 12 局 W/D/L）、`ratingVersion=2`、`ratingAnchor=1000`、有上限的 `ratingAdjustments`、连续计分的 `elo` 和相较上一版的 `delta`。`vsSeed` 保存对起始模型的 12 局战绩，`seedRating` 记录训练起点 Elo。未通过晋级门禁的轮次带 `accepted=false` 和 `gateScoreRate`，不更新 Elo 或自对弈模型。同一任务内训练网络与优化器继续累积更新。`replay` 记录本轮混入的回放样本数。明显不符合随机基准的极端分数按保守阈值校正，并写入 `ratingAdjustmentReason`。旧记录仅有的相对 elo 不参与排名。
+- `POST /api/training` 的 `start` 接受 `builtin`、`runId`（可带 `round`）或 `custom` 选择起始权重。密码型远程连接会先上传该权重再启动远端训练；SSH 别名连接不能上传文件，只允许从零训练。远端回报的 `seedName` 和 `seedRating` 随任务状态保存。
 - `uploadTrainingWeight` 不接受参数，原生文件框选择本机 .pt，返回 `uploadedRun`（取消为 null）或 `uploadError`。记录以 `kind=upload`、`label`、`sourceRound` 标识，单份权重按第 1 个槽位读取，无训练损失或训练局数。
 - `GET /api/training-reports` 中的本机可用权重列表为 `weights[]`，包含 `round`、`filename` 、可选的统一评分 `rating` 和手动对战摘要 `benchmark`。旧任务只列实际存在的文件。计分与文件命名见[强化学习可视化](rl-visualization.md)。
 

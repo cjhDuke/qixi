@@ -14,6 +14,10 @@ DIGEST = re.compile(r"[a-f0-9]{64}\Z")
 CHECKPOINT = re.compile(r"\A[a-f0-9]{12}-latest\.pt\Z")
 MAX_SNAPSHOT = 65536
 MAX_FRAME = 4_000_000
+# Keep in sync with training.GAMES / VISITS and the batch size used by the worker.
+MAX_TRAINING_GAMES = 128
+MAX_TRAINING_VISITS = 128
+MAX_TRAINING_BATCHES = 256
 MODES = frozenset({
     "analysis", "analysis-custom", "analysis-preinstalled", "analysis-preinstalled-custom",
     "gomoku", "training", "contribution", "check", "metrics",
@@ -90,10 +94,12 @@ class RemoteCompute:
             raise
         return process
 
-    def training(self, rounds):
+    def training(self, rounds, seed=None, seed_name=None, seed_rating=None, *, draft=False):
+        if seed is not None:
+            raise ValueError("SSH 别名不支持上传权重")
         if type(rounds) is not int or not 1 <= rounds <= 20:
             raise ValueError("训练轮数须为 1–20 的整数")
-        return self._job("training", {"rounds": rounds})
+        return self._job("training", {"rounds": rounds, **({"draft": True} if draft else {})})
 
     def contribution(self, config):
         if not isinstance(config, bytes) or not 1 <= len(config) <= 8192:
@@ -138,7 +144,11 @@ def _clean_learning(data, rounds, board, last):
         cleaned = {"stage": stage, "round": index}
         if stage == "prepare":
             return cleaned
-        fields = {"games": 4, "gameTotal": 4, "positions": 324, "batch": 6, "batches": 6}
+        game_total = data["gameTotal"]
+        if not integer(game_total, 1, MAX_TRAINING_GAMES):
+            return None
+        fields = {"games": game_total, "gameTotal": game_total, "positions": game_total * 81,
+                  "batch": MAX_TRAINING_BATCHES, "batches": MAX_TRAINING_BATCHES}
         for key, hi in fields.items():
             if not integer(data[key], 0, hi):
                 return None
@@ -146,10 +156,15 @@ def _clean_learning(data, rounds, board, last):
         if not (0 <= cleaned["games"] <= cleaned["gameTotal"] and
                 0 <= cleaned["batch"] <= cleaned["batches"]):
             return None
+        replay = data.get("replay")
+        if replay is not None:
+            if not integer(replay, 0, cleaned["positions"]):
+                return None
+            cleaned["replay"] = replay
         targets = data.get("targets")
         if targets is not None:
             if (not isinstance(targets, list) or len(targets) != 3
-                    or not all(integer(x, 0, 324) for x in targets)
+                    or not all(integer(x, 0, cleaned["positions"]) for x in targets)
                     or sum(targets) != cleaned["positions"]):
                 return None
             cleaned["targets"] = targets
@@ -162,7 +177,8 @@ def _clean_learning(data, rounds, board, last):
                 or ply != sum(point != 0 for point in board)
                 or not integer(turn, -1, 1) or not turn or board[selected] != turn
                 or not real(value, -1, 1) or (target is not None and not integer(target, -1, 1))
-                or not integer(visits, 1, 8) or not isinstance(candidates, list) or not 1 <= len(candidates) <= 5):
+                or not integer(visits, 1, MAX_TRAINING_VISITS)
+                or not isinstance(candidates, list) or not 1 <= len(candidates) <= 5):
             return None
         seen, entries = set(), []
         for candidate in candidates:
@@ -182,8 +198,11 @@ def _clean_learning(data, rounds, board, last):
         return None
 
 
-def _clean_learner(data, rounds, saved_rounds, samples):
+def _clean_learner(data, rounds, metrics, samples):
     """Old workers can omit optional learner telemetry without failing the run."""
+    saved_rounds = len(metrics)
+    expected_round = max((row["round"] for row in metrics if row.get("accepted") is not False), default=0)
+
     def integer(value, lo, hi):
         return type(value) is int and lo <= value <= hi
 
@@ -199,16 +218,18 @@ def _clean_learner(data, rounds, saved_rounds, samples):
         generated, seconds, rate = data["generatedPositions"], data["selfPlaySeconds"], data["positionsPerSecond"]
         latest = data["latestBatch"]
         if (not integer(width, 1, 512) or not integer(blocks, 0, 32) or device not in ("cpu", "cuda", "mps")
-                or not real(lr, 0, 1) or not integer(checkpoint_round, saved_rounds, saved_rounds)
-                or not integer(updates, saved_rounds, rounds * 6)
-                or not integer(generated, samples, rounds * 4 * 81) or not real(seconds, 0, 7 * 86400)
+                or not real(lr, 0, 1) or not integer(checkpoint_round, expected_round, expected_round)
+                or not integer(updates, saved_rounds, rounds * MAX_TRAINING_BATCHES)
+                or not integer(generated, samples, rounds * MAX_TRAINING_GAMES * 81)
+                or not real(seconds, 0, 7 * 86400)
                 or (rate is not None and not (generated and seconds and real(rate, 0, 1e9)))):
             return None
         batch = None
         if latest is not None:
             index, step, policy, value = (latest[k] for k in ("round", "batch", "policy", "value"))
             if (not updates or not integer(index, max(1, saved_rounds), min(rounds, saved_rounds + 1))
-                    or not integer(step, 1, 6) or not all(real(n, 0, 1e9) for n in (policy, value))):
+                    or not integer(step, 1, MAX_TRAINING_BATCHES)
+                    or not all(real(n, 0, 1e9) for n in (policy, value))):
                 return None
             batch = {"round": index, "batch": step, "policy": policy, "value": value}
         return {"architecture": {"width": width, "blocks": blocks}, "device": device, "learningRate": lr,
@@ -234,7 +255,8 @@ def clean_training_snapshot(raw, rounds):
         checkpoint = state.get("checkpoint", "")
         if (phase not in ("running", "stopping", "finished", "cancelled", "failed")
                 or not integer(state["rounds"], 20) or state["rounds"] != rounds
-                or not integer(games, rounds * 4) or not integer(samples, rounds * 4 * 81)
+                or not integer(games, rounds * MAX_TRAINING_GAMES)
+                or not integer(samples, rounds * MAX_TRAINING_GAMES * 81)
                 or not integer(elapsed, 7 * 86400)
                 or not isinstance(board, list) or len(board) != 81
                 or any(type(point) is not int or point not in (-1, 0, 1) for point in board)
@@ -258,7 +280,7 @@ def clean_training_snapshot(raw, rounds):
         return {"phase": phase, "rounds": rounds, "games": games, "samples": samples, "elapsed": elapsed,
                 "board": board, "last": last, "metrics": cleaned,
                 "learning": _clean_learning(state.get("learning"), rounds, board, last),
-                "learner": _clean_learner(state.get("learner"), rounds, len(cleaned), samples), "checkpoint":
+                "learner": _clean_learner(state.get("learner"), rounds, cleaned, samples), "checkpoint":
                 ("远程：app/runs/local-training/" + name) if name else ""}
     except (ValueError, TypeError, KeyError, RecursionError, OverflowError):
         raise ValueError("远程训练返回了无效的进度数据") from None
@@ -363,7 +385,11 @@ class RemoteGomoku:
         result = response.get("roots")
         if not isinstance(result, list) or len(result) != len(positions):
             raise ValueError("远程搜索返回无效结果")
-        return [decode(row, len(position.board)) for row, position in zip(result, positions)]
+        roots = [decode(row, len(position.board)) for row, position in zip(result, positions)]
+        for root, position in zip(roots, positions):
+            if position.size == 15 and set(root.children) != set(position.legal_moves):
+                raise RuntimeError("远程程序未返回全部合法候选点，请更新远端棋习代码")
+        return roots
 
     def parameters(self):
         # The proxy receives CPU arrays; the worker dispatches them to its actual device.

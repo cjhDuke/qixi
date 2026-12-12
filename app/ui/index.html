@@ -236,6 +236,7 @@
       <input id="training-rounds" type="number" min="1" max="20" step="1" value="3" required>
       <button class="glass-control" id="training-start" type="button" data-variant="filled" disabled>开始训练</button>
       <button class="glass-control" id="training-stop" type="button" disabled>停止</button>
+      <button class="glass-control" id="review-draft" type="button" data-variant="filled" hidden>查看并提交</button>
       <span class="training-launch-compute" id="training-compute">下次训练：本机 CPU</span>
     </div>
   </div>
@@ -296,7 +297,7 @@
         <h2 id="training-control-title" class="report-panel-title" tabindex="-1">训练进度</h2>
         <p id="training-status" role="status">正在连接训练服务…</p>
         <progress id="training-progress" max="1" value="0" aria-label="完成轮数"></progress>
-        <p id="training-details">每轮进行 4 局自对弈；不会覆盖或切换现有对局权重。</p>
+        <p id="training-details">每轮进行 100 局自对弈，每手搜索 32 次（CUDA 64 次），回放最近 8 轮局面。对上一版先下 12 局，比分接近时加赛至 36 局。</p>
         <p id="training-checkpoint" hidden></p>
       </section>
       </div>
@@ -329,13 +330,19 @@
       <div><h1 class="report-title">训练报告</h1><p>本次训练、保存位置与模型评测</p></div>
       <button class="glass-control dashboard-jump" id="report-open-training" type="button">返回训练现场</button>
     </header>
+    <section class="report-panel draft-review" id="draft-review" hidden>
+      <div><strong id="draft-summary"></strong><p id="draft-notice" role="status"></p></div>
+      <button type="button" class="glass-control" id="draft-preview">预览结果</button>
+      <button type="button" class="glass-control" id="draft-discard">放弃</button>
+      <button type="button" class="glass-control" id="draft-submit" data-variant="filled">提交训练</button>
+    </section>
     <nav class="dashboard-subnav" id="report-subnav" aria-label="报告二级导航">
       <button type="button" data-panel="report-runs" aria-pressed="true">训练结果</button>
       <button type="button" data-panel="report-models" aria-pressed="false">模型与 Elo</button>
       <button type="button" data-panel="report-archive" aria-pressed="false">历史实验</button>
     </nav>
+    <p id="report-management" role="status" hidden></p>
     <div id="report-runs" class="dashboard-stack">
-      <section class="report-panel" id="model-leaders" aria-label="模型排名" hidden></section>
       <section class="report-panel" aria-labelledby="run-report-title">
         <div class="report-panel-head run-report-head">
           <div><h2 id="run-report-title" class="report-panel-title">本次训练</h2><p id="run-report-state" role="status">正在读取训练结果…</p></div>
@@ -357,7 +364,15 @@
       </section>
       <div id="report-eval-mount"></div>
     </div>
-    <div id="report-models" hidden>
+    <div id="report-models" class="dashboard-stack" hidden>
+    <section class="report-panel" id="model-leaders" aria-label="模型排名" hidden></section>
+    <section class="report-panel">
+      <div class="report-panel-head"><h2 class="report-panel-title">模型榜单</h2>
+        <select id="ranking-filter" aria-label="筛选模型来源"><option value="">全部模型</option><option value="training">自训模型</option><option value="builtin">内置模型</option><option value="import">导入模型</option></select>
+      </div>
+      <div id="ranking-list" class="report-table-wrap"></div>
+    </section>
+    <details><summary>查看内置权重的原始对局</summary>
     <section class="report-panel v2-report" aria-labelledby="v2-title">
       <div class="report-panel-head"><div><h2 id="v2-title" class="report-panel-title">新版权重对局</h2></div></div>
       <div class="report-size-block"><div class="report-size-head"><h3>9 路棋盘</h3><a class="v2-data-link" href="/training-report/head-to-head-50-125-200.json" aria-label="9 路棋盘原始对局">原始对局</a></div><div class="report-table-wrap"><table class="report-table"><thead><tr><th>轮次</th><th>对手轮次</th><th>战绩</th><th>执黑得分率</th><th>执白得分率</th><th>总得分率</th></tr></thead><tbody>
@@ -371,8 +386,16 @@
         <tr><td>200</td><td>125</td><td>50 胜 · 0 和 · 30 负</td><td>65%</td><td>60%</td><td><strong>62.50%</strong></td></tr>
       </tbody></table></div></div>
     </section>
+    </details>
     </div>
-    <div id="report-archive" hidden>
+    <div id="report-archive" class="dashboard-stack" hidden>
+    <section class="report-panel">
+      <div class="report-panel-head"><h2 class="report-panel-title">已提交的训练</h2>
+        <select id="experiment-filter" aria-label="筛选实验"><option value="">全部训练</option><option value="local">本机计算</option><option value="remote">远程计算</option><option value="rollback">含未晋级轮次</option></select>
+      </div>
+      <div id="experiment-list" class="report-table-wrap"></div>
+    </section>
+    <details><summary>查看旧版训练档案与原始资料</summary>
     <h2 class="legacy-report-title" id="legacy-report">旧版训练档案</h2>
     <div class="report-meta" aria-label="训练概要">
       <div class="report-glass-host" id="glass-report-meta-surface" aria-hidden="true"></div>
@@ -411,6 +434,7 @@
       </article>
     </div>
     <nav class="report-links" aria-label="报告原始资料"><a class="glass-control" target="_blank" rel="noopener" href="/report-data/metrics.csv">逐轮训练日志 CSV</a><a class="glass-control" target="_blank" rel="noopener" href="/report-data/evaluation-1.html">换色对局与战术题详情</a><a class="glass-control" target="_blank" rel="noopener" href="/report-data/evaluation-1.json">原始评测 JSON</a><a class="glass-control" target="_blank" rel="noopener" href="/report-data/gpu-samples.csv">GPU 采样 CSV</a></nav>
+    </details>
     </div>
   </div>
 </section>

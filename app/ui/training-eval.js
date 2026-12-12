@@ -25,7 +25,7 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
   const labels = { win: "胜", draw: "和", loss: "负" };
   const selectedRun = () => saved.find(run => run.id === selected);
   const selectedWeight = run => run?.weights?.find(w => w.round === round);
-  const archive = () => round === selectedRun()?.completedRounds ? undefined : round;
+  const archive = () => round === (selectedRun()?.checkpointRound ?? selectedRun()?.completedRounds) ? undefined : round;
   const canUse = run => Boolean(selectedWeight(run) && run?.checkpoint && run.location === "local" && run.completedRounds > 0
     && ["finished", "cancelled"].includes(run.status));
 

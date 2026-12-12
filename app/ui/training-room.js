@@ -59,7 +59,7 @@
     const learn = snap.learning, info = snap.learner, metrics = snap.metrics || [];
     const running = snap.phase === "running";
     const active = running || snap.phase === "stopping";
-    const savedRound = info?.checkpointRound || metrics.at(-1)?.round || 0;
+    const savedRound = info?.checkpointRound ?? metrics.findLast(row => row.accepted !== false)?.round ?? 0;
     const last = info?.latestBatch || metrics.at(-1);
     const labels = ["selfplay", "samples", "update", "save", "evaluate", "complete"];
     const step = labels.indexOf(learn?.stage);
@@ -68,7 +68,8 @@
       step > i ? "done" : step === i && running ? "active" : "idle");
     const architecture = info?.architecture;
     const origin = snap.seedName || (architecture ? "新网络 · " + architecture.width + " 通道" : null);
-    const rating = metrics.at(-1)?.rating ?? metrics.at(-1)?.elo;
+    const currentMetric = metrics[savedRound - 1];
+    const rating = currentMetric?.rating ?? currentMetric?.elo;
     const current = savedRound ? "第 " + savedRound + " 轮" + (rating == null ? "权重" : " · " + rating + " Elo") : origin;
     return {
       session: { id: snap.runId, phase:snap.phase, active, played:snap.games ?? null, compute:snap.compute },
@@ -84,7 +85,7 @@
         phaseStep(0, "自我对弈", "搜索与落子中", "等待开始"),
         phaseStep(1, "数据采集", "整理策略与价值目标", "待生成"),
         phaseStep(2, "网络训练", "按批次反向传播", "待训练"),
-        phaseStep(3, "保存权重", "写入检查点", "待保存"),
+        phaseStep(3, "暂存权重", "写入临时检查点", "待暂存"),
         phaseStep(4, "模型评估", "换色对弈与 Elo 评估", "待评估"),
       ],
       compute:[["本次执行位置", snap.compute || "未启动"], ["下次计算位置", configured ? "SSH · " + configured : "本机 CPU"],

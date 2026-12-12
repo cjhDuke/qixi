@@ -8,6 +8,7 @@ import time
 from uuid import uuid4
 
 from az import load_net
+from recycle_bin import recycle_file
 from training import (
     RATING_ANCHOR, RATING_OPENINGS as OPENINGS, RATING_REFERENCE, RATING_VERSION,
     RATING_VISITS as VISITS, REFERENCE, builtin_models, calibrated_rating, paired_games,
@@ -109,7 +110,7 @@ def trained_checkpoint(training, run_id, index=None):
     if index is not None:
         if type(index) is not int or not 1 <= index <= report["completedRounds"]:
             raise ValueError("无效的权重轮次。")
-        if index != report["completedRounds"]:
+        if index != report.get("checkpointRound", report["completedRounds"]):
             filename = f"{run_id}-r{index}.pt"
     try:
         root = _output_root(training)
@@ -219,7 +220,7 @@ class TrainingEvaluation:
         report = next((r for r in self.training.reports() if r["id"] == run_id), None)
         if not report or index > report["completedRounds"]:
             raise ValueError("找不到对应的权重轮次。")
-        return None if index == report["completedRounds"] else index
+        return None if index == report.get("checkpointRound", report["completedRounds"]) else index
 
     def snapshot(self, run_id=None, index=None):
         if run_id is not None:
@@ -230,7 +231,7 @@ class TrainingEvaluation:
                 return dict(self.state)
         return self._load(run_id, index) or _state(run_id)
 
-    def reports(self):
+    def reports(self, *, best_only=False):
         reports = self.training.reports()
         if not reports:
             return reports
@@ -242,10 +243,10 @@ class TrainingEvaluation:
         for report in reports:
             if report["location"] != "local" or not report["checkpoint"]:
                 continue
-            count = report["completedRounds"]
+            count = report.get("checkpointRound", report["completedRounds"])
             run_id = report["id"]
             weights = []
-            for number in range(1, count + 1):
+            for number in ([count] if report.get("bestOnly") else range(1, count + 1)):
                 index = None if number == count else number
                 filename = f"{run_id}-latest.pt" if index is None else f"{run_id}-r{index}.pt"
                 try:
@@ -281,12 +282,62 @@ class TrainingEvaluation:
                         "randomLosses": saved["randomLosses"], "randomScoreRate": saved["randomScoreRate"],
                     }
                 weights.append(weight)
+            if best_only and weights:
+                report["weightCount"] = len(weights)
+                weights = [max(weights, key=lambda item: (item.get("rating", -1), item["round"]))]
             report["weights"] = weights
         return reports
 
+    def recycle(self, run_id, index=None):
+        run_id = _valid_id(run_id)
+        if index is not None and (type(index) is not int or not 1 <= index <= 20):
+            raise ValueError("无效的模型轮次。")
+        with self.lock:
+            if self.closed or self.state["status"] in ("running", "stopping"):
+                raise ValueError("请先结束模型评估。")
+            if self.training.snapshot()["phase"] in ("running", "stopping"):
+                raise ValueError("请先结束当前训练。")
+            report = next((item for item in self.reports() if item["id"] == run_id), None)
+            if report is None:
+                raise ValueError("找不到对应的训练记录，请刷新后重试。")
+            weights = report.get("weights", [])
+            if index is not None:
+                weights = [weight for weight in weights if weight["round"] == index]
+                if not weights:
+                    raise ValueError("该模型已不存在或不在本机。")
+            root = _output_root(self.training)
+            paths = []
+            for weight in weights:
+                path = root / weight["filename"]
+                if not _regular(path, root, MAX_WEIGHTS):
+                    raise ValueError("模型文件已变化，请刷新后重试。")
+                prefix = path.stem.removesuffix("-latest")
+                for suffix in ("rating-v2", "rating", "evaluation"):
+                    result = root / f"{prefix}-{suffix}.json"
+                    if result.exists():
+                        if not _regular(result, root, MAX_RESULT):
+                            raise ValueError("评估文件无效，已取消删除。")
+                        paths.append(result)
+                paths.append(path)
+            whole_run = index is None or report.get("kind") == "upload"
+            if whole_run:
+                manifest = root / Path(report["manifest"]).name
+                if not _regular(manifest, root, MAX_RESULT):
+                    raise ValueError("训练记录已变化，请刷新后重试。")
+                paths.append(manifest)
+            for completed, path in enumerate(paths):
+                try:
+                    recycle_file(path)
+                except OSError:
+                    raise ValueError(f"已回收 {completed}/{len(paths)} 个文件。请检查 Windows 回收站和文件占用情况。") from None
+            if self.state["runId"] == run_id:
+                self.state = _state()
+                self.index = None
+            self.training.forget_saved(run_id, whole_run)
+
     def models(self):
         """Return one validated catalog of every locally selectable Gomoku model."""
-        reports = self.reports()
+        reports = self.reports(best_only=True)
         models = [{
             "id": "anchor:random", "key": "", "seedKey": "", "kind": "anchor",
             "category": "基准", "name": "随机落子基准", "rating": RATING_ANCHOR,
@@ -340,7 +391,7 @@ class TrainingEvaluation:
             if self.training.snapshot()["phase"] in ("running", "stopping"):
                 raise ValueError("请先结束当前训练，再执行本机模型评估。")
             report, candidate = trained_checkpoint(self.training, run_id, index)
-            if index == report["completedRounds"]:
+            if index == report.get("checkpointRound", report["completedRounds"]):
                 index = None
             _, result_path = self._paths(run_id, index)
             try:
@@ -350,7 +401,7 @@ class TrainingEvaluation:
                 raise ValueError("找不到可读取的内置基准权重。") from None
             self.cancelled.clear()
             self.index = index
-            rounds = index or report.get("sourceRound", report["completedRounds"])
+            rounds = index or report.get("sourceRound") or report.get("checkpointRound", report["completedRounds"])
             self.state = _state(run_id, "running", rounds=rounds)
             worker = threading.Thread(target=self._run, args=(candidate, result_path, run_id, rounds), daemon=True)
             try:

@@ -8,16 +8,21 @@ import time
 import unittest
 from unittest.mock import patch
 
+import numpy as np
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
-from az import load_net
+from az import load_net, searches
+from rules import Position, from_stones
 from remote_compute import clean_training_snapshot
 from training import (
-    BUILTINS, BUILTIN_RANDOM_RESULTS, BUILTIN_RESULTS, RATING_ANCHOR, Training,
-    benchmark_games, builtin_models, performance, random_benchmark_games,
-    random_sanity_adjustment, rated_metrics,
+    BUILTINS, BUILTIN_RANDOM_RESULTS, BUILTIN_RESULTS, FINE_TUNE_LR, RATING_ANCHOR, Training,
+    benchmark_games, builtin_models, freeze_batch_norm, performance, random_benchmark_games,
+    random_sanity_adjustment, rated_metrics, gate_match, replay_sample, elo_update,
+    augment_batch,
 )
+from az import Network
+import torch.nn as nn
 from training_evaluation import BASELINE, TrainingEvaluation, custom_checkpoint, trained_checkpoint
 
 
@@ -40,6 +45,114 @@ class GrowthTests(unittest.TestCase):
             time.sleep(.02)
         self.fail("Worker did not finish")
 
+    def test_submit_exposes_only_promoted_weights(self):
+        service = Training(self.root, manual_submit=True)
+        self.addCleanup(service.close)
+        with patch("training.GAMES", 1), patch("training.VISITS", 1), \
+                patch("training.gate_match", side_effect=["W" * 36, "L" * 12]), \
+                patch("training.benchmark_games", return_value="D" * 12), \
+                patch("training.random_benchmark_games", return_value="W" * 12):
+            run = service.start(2)["runId"]
+            state = self.finish(service)
+        self.assertTrue(state["pending"])
+        self.assertFalse(service.reports())
+        self.assertFalse(list(self.root.glob("*.pt")))
+        with self.assertRaises(ValueError):
+            service.start(1)
+        with self.assertRaises(ValueError):
+            service.resolve_draft("wrong", True)
+        service.resolve_draft(run, True)
+        with self.assertRaises(ValueError):
+            service.resolve_draft(run, True)
+        report, = self.evaluation.reports()
+        self.assertEqual(report["completedRounds"], 2)
+        self.assertEqual([item["round"] for item in report["weights"]], [1])
+        self.assertEqual(load_net(trained_checkpoint(service, run, 1)[1])[1], 1)
+        with self.assertRaises(ValueError):
+            trained_checkpoint(service, run, 2)
+
+    def test_only_strongest_checkpoint_survives_submit_and_restart(self):
+        service = Training(self.root, manual_submit=True)
+        self.addCleanup(service.close)
+        with patch("training.GAMES", 1), patch("training.VISITS", 1), \
+                patch("training.gate_match", return_value="D" * 12), \
+                patch("training.benchmark_games", side_effect=["D" * 12, "W" * 12, "L" * 12]), \
+                patch("training.random_benchmark_games", return_value="W" * 12):
+            run = service.start(2, seed_rating=1500)["runId"]
+            state = self.finish(service)
+        self.assertGreater(state["metrics"][0]["elo"], state["metrics"][1]["elo"])
+        self.assertEqual(state["checkpointRound"], 1)
+        service.resolve_draft(run, True)
+        self.assertEqual(len(list(self.root.glob("*.pt"))), 1)
+        report, = self.evaluation.reports()
+        self.assertEqual(len(report["metrics"]), 2)
+        self.assertEqual([weight["round"] for weight in report["weights"]], [1])
+        self.assertEqual(load_net(trained_checkpoint(self.training, run)[1])[1], 1)
+        with self.assertRaises(ValueError):
+            trained_checkpoint(self.training, run, 2)
+
+    def test_discard_keeps_history_empty(self):
+        service = Training(self.root, manual_submit=True)
+        self.addCleanup(service.close)
+        with patch("training.GAMES", 1), patch("training.VISITS", 1), \
+                patch("training.gate_match", return_value="L" * 12):
+            run = service.start(1)["runId"]
+            self.assertTrue(self.finish(service)["pending"])
+        self.assertEqual(service.resolve_draft(run, False)["phase"], "idle")
+        self.assertFalse(list(self.root.iterdir()))
+
+    def test_recycle_legacy_model_preserves_other_round_and_history(self):
+        service = Training(self.root)
+        self.addCleanup(service.close)
+        evaluation = TrainingEvaluation(service)
+        self.addCleanup(evaluation.close)
+        with patch("training.GAMES", 1), patch("training.VISITS", 1), \
+                patch("training.gate_match", return_value="W" * 12), \
+                patch("training.benchmark_games", return_value="D" * 12), \
+                patch("training.random_benchmark_games", return_value="W" * 12):
+            run = service.start(2)["runId"]
+            self.assertEqual(self.finish(service)["phase"], "finished")
+        recycle = self.root / "recycled"
+        self.assertEqual(len(evaluation.reports(best_only=True)[0]["weights"]), 1)
+        recycle.mkdir()
+        for suffix in ("-r1", ""):
+            (self.root / f"{run}{suffix}-rating-v2.json").write_text("{}")
+        with patch("training_evaluation.recycle_file", side_effect=lambda path: path.rename(recycle / path.name)):
+            for invalid in (True, -1, 3, "1"):
+                with self.assertRaises(ValueError):
+                    evaluation.recycle(run, invalid)
+            with self.assertRaises(ValueError):
+                evaluation.recycle("../" + run)
+            self.assertFalse(list(recycle.iterdir()))
+            evaluation.recycle(run, 2)
+            self.assertTrue((recycle / f"{run}-rating-v2.json").is_file())
+            self.assertTrue((recycle / f"{run}-latest.pt").is_file())
+            report, = evaluation.reports()
+            self.assertEqual(len(report["metrics"]), 2)
+            self.assertEqual([weight["round"] for weight in report["weights"]], [1])
+            self.assertTrue(trained_checkpoint(service, run, 1)[1].is_file())
+            with self.assertRaises(ValueError):
+                evaluation.recycle(run, 2)
+            evaluation.recycle(run)
+            self.assertFalse(evaluation.reports())
+            self.assertEqual(len(list(recycle.iterdir())), 5)
+
+    def test_recycle_import_does_not_touch_source_or_builtins(self):
+        run = self.training.upload(BASELINE)["id"]
+        with patch("training_evaluation.recycle_file") as recycle:
+            self.evaluation.state["status"] = "running"
+            with self.assertRaises(ValueError):
+                self.evaluation.recycle(run, 1)
+            self.evaluation.state["status"] = "idle"
+            with self.assertRaises(ValueError):
+                self.evaluation.recycle("builtin:200", 1)
+            recycle.assert_not_called()
+            self.evaluation.recycle(run, 1)
+            self.assertEqual(recycle.call_count, 2)
+            for call in recycle.call_args_list:
+                self.assertEqual(call.args[0].parent, self.root.resolve())
+                self.assertIn(run, call.args[0].name)
+
     def test_builtin_calibration_and_performance(self):
         reference = load_net(BASELINE)[0]
         for index, results in BUILTIN_RESULTS.items():
@@ -59,9 +172,12 @@ class GrowthTests(unittest.TestCase):
             performance("LLLL")
 
     def test_builtin_start_name_and_rating_survive_restart(self):
-        with patch("training.GAMES", 1), patch("training.VISITS", 2):
+        with patch("training.GAMES", 1), patch("training.VISITS", 2), \
+                patch("training.GATE_MIN_RATE", 0):
             self.training.start(1, BASELINE, "内置第 200 轮")
-            self.assertEqual(self.finish(self.training)["phase"], "finished")
+            state = self.finish(self.training)
+            self.assertEqual(state["phase"], "finished")
+            self.assertEqual(state["learner"]["learningRate"], FINE_TUNE_LR)
         report, = TrainingEvaluation(Training(self.root)).reports()
         self.assertEqual(report["seedName"], "内置第 200 轮")
         self.assertEqual(report["seedRating"], 1500)
@@ -74,7 +190,8 @@ class GrowthTests(unittest.TestCase):
         self.assertEqual(metric["vsSeed"], metric["match"])
 
     def test_round_archive_evaluation_restart_and_seed(self):
-        with patch("training.GAMES", 1), patch("training.VISITS", 2):
+        with patch("training.GAMES", 1), patch("training.VISITS", 2), \
+                patch("training.GATE_MIN_RATE", 0):
             run = self.training.start(3)["runId"]
             state = self.finish(self.training)
             self.assertEqual(state["phase"], "finished")
@@ -85,8 +202,8 @@ class GrowthTests(unittest.TestCase):
                 _, path = trained_checkpoint(self.training, run, i)
                 self.assertEqual(load_net(path)[1], i)
                 row = report["metrics"][i - 1]
-                self.assertEqual(len(row["match"]), 4)
-                self.assertEqual(len(row["vsSeed"]), 4)
+                self.assertEqual(len(row["match"]), 12)
+                self.assertEqual(len(row["vsSeed"]), 12)
                 self.assertEqual(row["ratingVersion"], 2)
                 self.assertEqual(len(row["random"]), 12)
                 self.assertEqual(row["randomScoreRate"],
@@ -109,8 +226,10 @@ class GrowthTests(unittest.TestCase):
             self.assertTrue((self.root / f"{run}-r1-rating-v2.json").is_file())
             seed = trained_checkpoint(self.training, run, 1)[1]
             original = seed.read_bytes()
-            self.training.start(1, seed)
-            child = self.finish(self.training)
+            with patch("training.GAMES", 1), patch("training.VISITS", 2), \
+                    patch("training.GATE_MIN_RATE", 0):
+                self.training.start(1, seed)
+                child = self.finish(self.training)
             self.assertEqual(child["phase"], "finished")
             self.assertEqual(child["seed"], seed.name)
             self.assertEqual(original, seed.read_bytes())
@@ -168,12 +287,145 @@ class GrowthTests(unittest.TestCase):
         def stop(*args):
             self.training.stop()
             return []
-        with patch("training.paired_games", stop), patch("training.VISITS", 1):
+        with patch("training.paired_games", stop), patch("training.GAMES", 1), \
+                patch("training.VISITS", 1):
             run = self.training.start(1)["runId"]
             self.assertEqual(self.finish(self.training)["phase"], "cancelled")
         report, path = trained_checkpoint(self.training, run)
         self.assertNotIn("elo", report["metrics"][0])
         self.assertEqual(load_net(path)[1], 1)
+
+    def test_gate_rejects_degraded_candidate_and_rolls_back(self):
+        def losses(*args):
+            return [{"result": "loss"} for _ in range(12)]
+
+        with patch("training.GAMES", 1), patch("training.VISITS", 1), \
+                patch("training.paired_games", losses):
+            run = self.training.start(1)["runId"]
+            state = self.finish(self.training)
+        self.assertEqual(state["phase"], "finished")
+        metric, = state["metrics"]
+        self.assertFalse(metric["accepted"])
+        self.assertEqual(metric["elo"], RATING_ANCHOR)
+        self.assertEqual(metric["delta"], 0)
+        self.assertEqual(state["learner"]["checkpointRound"], 0)
+        self.assertEqual(state["checkpoint"], "")
+        self.assertFalse(list(self.root.glob("*.pt")))
+        report, = self.training.reports()
+        self.assertEqual((report["id"], report["checkpoint"], report["metrics"][0]["accepted"]),
+                         (run, "", False))
+
+    def test_close_gate_uses_new_openings_without_tripling_elo(self):
+        def games(wins, losses):
+            return [{"result": result} for result in ["win"] * wins + ["loss"] * losses]
+
+        with patch("training.paired_games", side_effect=[games(5, 7), games(13, 11)]) as play:
+            result = gate_match(None, None, threading.Event())
+        self.assertEqual((len(result), result.count("W")), (36, 18))
+        openings = [opening for call in play.call_args_list for opening in call.args[2]]
+        self.assertEqual(len(set(openings)), 18)
+        self.assertEqual(elo_update(1500, "W" * 21 + "L" * 15, 1500), 24)
+        with patch("training.paired_games", return_value=games(3, 9)) as play:
+            self.assertEqual(len(gate_match(None, None, threading.Event())), 12)
+            play.assert_called_once()
+
+    def test_replay_samples_whole_window(self):
+        history = [[index] * 4200 for index in range(8)]
+        samples, count = replay_sample([-1] * 4500, history, np.random.default_rng(42))
+        self.assertEqual(count, 4096)
+        self.assertEqual(set(samples[4500:]), set(range(8)))
+
+    def test_self_play_search_has_no_forced_moves(self):
+        net = Network(width=4, blocks=1).eval()
+        rng = np.random.default_rng(42)
+        states = [Position(), Position().play(40),
+                  from_stones("gomoku", 9, [37, 38, 39, 40], [36, 1, 2, 3]),
+                  from_stones("gomoku", 9, [36, 1, 2, 3], [37, 38, 39, 40])]
+        with patch("az.tactical_move", side_effect=AssertionError), patch("az.wins", side_effect=AssertionError):
+            for state, root in zip(states, searches(net, states, 3, rng)):
+                self.assertEqual(set(root.children), set(state.legal_moves))
+                self.assertEqual(sum(child.count for child in root.children.values()), 3)
+
+    def test_batch_symmetries_keep_policy_aligned(self):
+        board = np.zeros((3, 9, 9), np.float32)
+        board[0, 1, 2] = 1
+        planes, policies = augment_batch([board] * 64, [board[0].flatten()] * 64,
+                                         np.random.default_rng(42))
+        np.testing.assert_array_equal(planes[:, 0].reshape(64, 81), policies)
+        self.assertEqual(len(set(policies.argmax(axis=1))), 8)
+
+    def test_exploration_stops_after_opening(self):
+        from training import SAMPLE_PLIES
+
+        self.training._update(learner={"generatedPositions": 0, "selfPlaySeconds": 0},
+                              learning={})
+        rng = np.random.default_rng(7)
+        with patch("training.GAMES", 2), patch("training.VISITS", 2), \
+                patch("training.searches", wraps=searches) as search:
+            samples = self.training._round_data(Network(width=4, blocks=1), rng, time.monotonic())
+        self.assertGreater(len(search.call_args_list), SAMPLE_PLIES)
+        for ply, call in enumerate(search.call_args_list):
+            self.assertIs(call.args[3], rng if ply < SAMPLE_PLIES else None)
+        for board, policy, result in samples:
+            self.assertAlmostEqual(float(policy.sum()), 1)
+            self.assertFalse(np.any(policy * board[:2].sum(axis=0).flatten()))
+            self.assertIn(result, (-1, 0, 1))
+
+    def test_rejection_preserves_learner_and_optimizer_but_not_candidate_for_play(self):
+        learners, incumbents, optimizers = [], [], []
+        adam = torch.optim.AdamW
+
+        def create_optimizer(*args, **kwargs):
+            optimizer = adam(*args, **kwargs)
+            optimizers.append(optimizer)
+            return optimizer
+
+        def compare(candidate, incumbent, cancel):
+            learners.append(next(candidate.parameters()).detach().clone())
+            incumbents.append(next(incumbent.parameters()).detach().clone())
+            return "L" * 12
+
+        with patch("training.GAMES", 1), patch("training.VISITS", 1), \
+                patch("training.gate_match", side_effect=compare), \
+                patch("training.torch.optim.AdamW", side_effect=create_optimizer):
+            self.training.start(2)
+            state = self.finish(self.training)
+        self.assertEqual(state["phase"], "finished")
+        self.assertEqual(len(optimizers), 1)
+        self.assertEqual(int(next(iter(optimizers[0].state.values()))["step"]), state["learner"]["updates"])
+        self.assertTrue(torch.equal(*incumbents))
+        self.assertFalse(torch.equal(*learners))
+        self.assertEqual(state["checkpoint"], "")
+
+    def test_replay_keeps_incumbent_data_after_rollback(self):
+        with patch("training.GAMES", 1), patch("training.VISITS", 2), \
+                patch("training.paired_games", return_value=[{"result": "loss"}] * 12):
+            self.training.start(2)
+            state = self.finish(self.training)
+        self.assertEqual(state["phase"], "finished")
+        self.assertFalse(state["metrics"][0]["accepted"])
+        self.assertGreater(state["metrics"][1]["replay"], 0)
+        self.assertEqual(state["checkpoint"], "")
+
+    def test_replay_mixes_accepted_rounds(self):
+        with patch("training.GAMES", 1), patch("training.VISITS", 2), \
+                patch("training.GATE_MIN_RATE", 0), \
+                patch("training.random_benchmark_games", return_value="D" * 12), \
+                patch("training.benchmark_games", return_value="D" * 12):
+            self.training.start(2)
+            state = self.finish(self.training)
+        self.assertEqual(state["phase"], "finished")
+        rows = state["metrics"]
+        self.assertEqual(rows[0]["replay"], 0)
+        self.assertGreater(rows[1]["replay"], 0)
+
+    def test_freeze_batch_norm_keeps_running_statistics(self):
+        net = Network(width=4, blocks=1)
+        net.train()
+        freeze_batch_norm(net)
+        norms = [module for module in net.modules() if isinstance(module, nn.BatchNorm2d)]
+        self.assertTrue(norms)
+        self.assertTrue(all(not module.training for module in norms))
 
     def test_custom_catalog_and_v2_evaluation_does_not_overwrite_legacy_file(self):
         custom = self.root / "custom"

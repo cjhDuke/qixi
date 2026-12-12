@@ -1,6 +1,7 @@
 """15 路棋规和 CPU 策略搜索回归。"""
 import sys
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 import torch
@@ -77,12 +78,24 @@ class Gomoku15Tests(unittest.TestCase):
             self.assertEqual(root.count, 3)
         self.assertEqual(net.policy[-1].weight.shape, (81, 162))
 
-    def test_search_restricts_15_candidates_to_immediate_win_or_block(self):
+    def test_search_keeps_all_legal_moves_even_with_immediate_win_or_block(self):
+        from az import FCNNetwork, choose_move
+
         own = [7 * 15 + x for x in (4, 5, 6, 7)]
-        state = place_stones(15, {1: own, -1: [20, 22, 24]}, -1)
         torch.set_num_threads(1)
-        root = searches(Network(width=8, blocks=1).eval(), [state], 1)[0]
-        self.assertIn(best(root), {7 * 15 + 3, 7 * 15 + 8})
+        net = FCNNetwork(width=8, blocks=1).eval()
+        states = [replay("gomoku", [], 15)[-1], replay("gomoku", [112], 15)[-1]]
+        states.extend(place_stones(15, {1: own, -1: [20, 22, 24]}, turn) for turn in (-1, 1))
+        # 故意让网络偏好远角，验证空盘、胜点和防点都不被手工规则覆盖。
+        logits = torch.zeros(1, 225)
+        logits[0, 0] = 10
+        with patch.object(net, "forward", return_value=(logits, torch.zeros(1))), \
+                patch("az.tactical_move", side_effect=AssertionError), \
+                patch("az.wins", side_effect=AssertionError):
+            for state in states:
+                root, = searches(net, [state], 1)
+                self.assertEqual(set(root.children), set(state.legal_moves))
+                self.assertEqual(choose_move(net, state, visits=1), 0)
 
     def test_search_accepts_mixed_9_and_15_positions_in_one_cpu_batch(self):
         torch.set_num_threads(1)

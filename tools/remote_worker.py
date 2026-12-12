@@ -712,15 +712,49 @@ def compute_device():
     return "cuda" if torch.cuda.is_available() else "cpu"
 
 
+def _training_seed(payload):
+    from training import RATING_MAX, RATING_MIN
+
+    seed = payload.get("seed")
+    if seed is None:
+        if "seedName" in payload or "seedRating" in payload:
+            raise ValueError("起始模型参数不完整")
+        return None, None, None
+    if (not isinstance(seed, str) or not seed or len(seed) > 300
+            or "\x00" in seed or "\\" in seed or Path(seed).is_absolute()):
+        raise ValueError("起始模型路径无效")
+    candidate = ROOT / seed
+    folder = (ROOT / "app" / "models" / "gomoku-custom").resolve()
+    try:
+        path = candidate.resolve(strict=True)
+    except OSError:
+        raise ValueError("找不到起始模型") from None
+    if (candidate.is_symlink() or path.parent != folder
+            or path.suffix.lower() != ".pt" or not path.is_file()):
+        raise ValueError("起始模型路径无效")
+    name = payload.get("seedName")
+    if name is None:
+        name = path.name
+    if (not isinstance(name, str) or not name or not name.isprintable()
+            or len(name) > 300 or "/" in name or "\\" in name):
+        raise ValueError("起始模型名称无效")
+    rating = payload.get("seedRating")
+    if rating is not None and (type(rating) is not int or not RATING_MIN <= rating <= RATING_MAX):
+        raise ValueError("起始模型评分无效")
+    return path, name, rating
+
+
 def training():
     from training import Training
 
-    payload = read_frame(1024) or {}
+    payload = read_frame(4096) or {}
     rounds = payload.get("rounds")
     if type(rounds) is not int or not 1 <= rounds <= 20:
         raise ValueError("训练轮数无效")
-    job = Training(output=APP / "runs" / "local-training", device=compute_device())
-    job.start(rounds)
+    seed, seed_name, seed_rating = _training_seed(payload)
+    draft = payload.get("draft") is True
+    job = Training(output=APP / "runs" / "local-training", device=compute_device(), manual_submit=draft)
+    job.start(rounds, seed, seed_name, seed_rating)
     reader = threading.Thread(target=_control, args=(lambda _: job.stop(), job.stop), daemon=True)
     reader.start()
     previous = None
@@ -731,11 +765,24 @@ def training():
                 emit(state)
             except BrokenPipeError:
                 job.stop()
+                job.close()
                 # The disconnected client cannot read telemetry; cancel the job.
                 os._exit(1)
             previous = state
         if state["phase"] in ("finished", "failed", "cancelled"):
-            job.close()
+            try:
+                if draft and state["phase"] != "failed":
+                    if state.get("reportError"):
+                        raise ValueError("无法准备远程训练结果")
+                    index = state.get("checkpointRound")
+                    if index:
+                        path = job.pending_weight
+                        with path.open("rb") as source:
+                            print(f"weight {index} {path.stat().st_size}", flush=True)
+                            shutil.copyfileobj(source, sys.stdout.buffer)
+                    print("done", flush=True)
+            finally:
+                job.close()
             sys.stdout.flush()
             os._exit(1 if state["phase"] == "failed" else 0)
         time.sleep(0.15)

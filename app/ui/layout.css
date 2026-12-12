@@ -358,6 +358,15 @@ h1,h2,p { margin:0; }
 .dashboard-jump:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 .dashboard-jump { padding:8px 12px; font:600 0.875rem/1.4 system-ui,sans-serif; }
 .dashboard-stack { display:grid; gap:14px; }
+.draft-review:not([hidden]) { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin:14px 0; }
+.draft-review > div { flex:1 1 270px; }
+.draft-review p { margin:5px 0 0; color:var(--report-muted); font-size:.86rem; }
+.report-view .report-panel-head select { max-width:100%; color:inherit; background:var(--surface,#fff); border:1px solid var(--report-line); border-radius:8px; padding:6px 10px; font:inherit; }
+.report-view .report-table .dashboard-jump { margin-inline-start:8px; }
+.report-view .report-table .report-delete { color:#9a3924; }
+#report-management { margin:10px 0; color:var(--report-accent); font-size:.9rem; }
+.report-view .report-table tr.is-selected { background:#f7eee0; }
+.report-view .dashboard-stack > details > summary { cursor:pointer; color:var(--report-muted); padding:10px 0; }
 .dashboard-stack[hidden],.training-grid[hidden] { display:none; }
 #training-search { margin-top:0; align-items:start; }
 .dashboard-note { color:var(--muted); font-size:.87rem; line-height:1.6; }

@@ -626,6 +626,35 @@ raise SystemExit(ssh._bridge())
         self.assertEqual(target._sync_model(local.name, digest, "gomoku"), name)
         self.assertEqual(server.fs.writes, writes)
 
+    def test_training_seed_is_uploaded_with_name_and_rating(self):
+        server = LiveSSHFixture()
+        self.addCleanup(server.close)
+        root = "/home/test/.qixi/workers/" + "1" * 20
+        server.fs.dirs.update({"/home/test/.qixi", "/home/test/.qixi/workers", root})
+        local = ROOT / "app" / "models" / "gomoku-checkpoints" / "round-00020.pt"
+        import hashlib
+        digest = hashlib.sha256(local.read_bytes()).hexdigest()
+        target = ssh.PasswordRemoteCompute(ssh.SSHAddress("127.0.0.1", server.port, "tester"),
+                                           "test-only-password", ssh._fingerprint(server.key), root)
+        process = target.training(1, local, "内置第 20 轮", 1500)
+        try:
+            line = process.stdout.readline()
+            payload = json.loads(line[len(b"received:"):])
+            self.assertEqual(payload["seed"], "app/models/gomoku-custom/" + digest + ".pt")
+            self.assertEqual(payload["seedName"], "内置第 20 轮")
+            self.assertEqual(payload["seedRating"], 1500)
+            uploaded = root + "/app/models/gomoku-custom/" + digest + ".pt"
+            self.assertEqual(bytes(server.fs.files[uploaded]), local.read_bytes())
+            self.assertEqual(process.wait(timeout=10), 0)
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                process.wait(timeout=5)
+            process.stdin.close()
+            process.stdout.close()
+        with self.assertRaisesRegex(ValueError, "起始模型"):
+            target.training(1, ROOT / "README.md")
+
     def test_worker_bridge_uploads_weight_and_preserves_next_frame(self):
         server = LiveSSHFixture()
         self.addCleanup(server.close)

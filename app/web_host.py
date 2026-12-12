@@ -126,7 +126,7 @@ def launch(root) -> bool:
     process = None
     shutdown_lock = threading.Lock()
     closing = threading.Event()
-    training = Training()
+    training = Training(manual_submit=True)
     evaluation = TrainingEvaluation(training)
     training_job_lock = threading.Lock()
     from ssh_password import ConnectionTracker, PreparedSessions
@@ -199,7 +199,7 @@ def launch(root) -> bool:
                     snapshot = {**training.snapshot(), "builtins": builtin_models(),
                                 "models": evaluation.models(), "ratingAnchor": RATING_ANCHOR}
                 elif path == "/api/training-reports":
-                    snapshot = {"runs": evaluation.reports()}
+                    snapshot = {"runs": evaluation.reports(best_only=True)}
                 else:
                     try:
                         params = parse_qs(urlsplit(self.path).query, strict_parsing=True, max_num_fields=2)
@@ -394,7 +394,7 @@ def launch(root) -> bool:
                                               RATING_ANCHOR)
                             elif "runId" in body:
                                 report, seed = trained_checkpoint(training, body["runId"], body.get("round"))
-                                number = body.get("round") or report["completedRounds"]
+                                number = body.get("round") or report.get("checkpointRound", report["completedRounds"])
                                 name = report.get("label") or f"自训 {report['id'][:6]} · 第 {number} 轮"
                                 rating = next((model["rating"] for model in evaluation.models()
                                                if model.get("runId") == report["id"]
@@ -411,8 +411,19 @@ def launch(root) -> bool:
                                                       seed_name if "custom" in body else name, rating)
                     elif body == {"action": "stop"}:
                         snapshot = training.stop()
+                    elif ((body.get("action") == "deleteRun" and set(body) == {"action", "runId"})
+                          or (body.get("action") == "deleteModel" and set(body) == {"action", "runId", "round"}
+                              and type(body["round"]) is int)):
+                        with training_job_lock:
+                            evaluation.recycle(body["runId"], body.get("round"))
+                            snapshot = training.snapshot()
+                    elif set(body) == {"action", "runId"} and body["action"] in ("submit", "discard"):
+                        with training_job_lock:
+                            snapshot = training.resolve_draft(body["runId"], body["action"] == "submit")
                     else:
                         raise ValueError("训练操作无效。")
+                except OSError:
+                    return self.send(400, _safe_json({"error": "操作失败，请检查训练目录权限和磁盘空间。"}))
                 except ValueError as error:
                     return self.send(400, _safe_json({"error": str(error)}))
                 return self.send(200, _safe_json(snapshot))

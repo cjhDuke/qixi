@@ -1,4 +1,5 @@
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import subprocess
@@ -15,9 +16,16 @@ from az import best, searches
 from coach import eval_gomoku_winrate
 from remote_compute import RemoteCompute, RemoteGomoku, clean_training_snapshot
 from rules import Position
+from training import GAMES
 
 
 class TransportTests(unittest.TestCase):
+    def test_rejects_legacy_search_that_forces_center(self):
+        net = RemoteGomoku(RemoteCompute("test-worker"), "a" * 64, "round-00200.pt")
+        old = {"protocol": 2, "roots": [[2, 1.0, 0, {"112": [1, 1.0, 0, {}]}]]}
+        with patch.object(net, "_request", return_value=old), self.assertRaisesRegex(RuntimeError, "全部合法候选"):
+            searches(net, [Position(board=(0,) * 225)], 1)
+
     def test_only_known_modes_and_aliases(self):
         for bad in ("", "-oProxyCommand=x", "host; ls", "user@host", "host name"):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
@@ -53,6 +61,70 @@ class TransportTests(unittest.TestCase):
 
 
 class RemoteWorkerTests(unittest.TestCase):
+    def test_draft_worker_returns_weights_and_waits_for_local_submit(self):
+        from training import Training
+        script = ("import sys; from pathlib import Path; sys.path.insert(0, 'tools'); "
+                  "import remote_worker, training, torch; torch.set_num_threads(1); "
+                  "training.GAMES = training.VISITS = 1; training.GATE_MIN_RATE = 0; "
+                  "training.random_benchmark_games = lambda *args: 'W'*12; "
+                  "gates = iter(['W'*12, 'D'*12]); training.gate_match = lambda *args: next(gates); "
+                  "outcomes = iter(['D'*12, 'W'*12, 'L'*12]); "
+                  "training.benchmark_games = lambda *args: next(outcomes); "
+                  "remote_worker.APP = Path(sys.argv[1]); remote_worker.training()")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            service = Training(root / "local", manual_submit=True)
+            self.addCleanup(service.close)
+            def launch(mode, **kwargs):
+                return subprocess.Popen([sys.executable, "-B", "-u", "-c", script, str(root / "worker")],
+                                        cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            with patch.object(RemoteCompute, "popen", side_effect=launch):
+                service.set_remote(RemoteCompute("test-worker"))
+                run = service.start(2)["runId"]
+                service.worker.join(timeout=60)
+            state = service.snapshot()
+            self.assertEqual(state["phase"], "finished", state.get("error"))
+            self.assertTrue(state["pending"])
+            self.assertFalse(service.reports())
+            self.assertFalse(list((root / "worker").rglob("*.pt")))
+            service.resolve_draft(run, True)
+            report, = service.reports()
+            self.assertTrue(report["retrieved"])
+            self.assertEqual(report["completedRounds"], 2)
+            self.assertEqual(report["checkpointRound"], 1)
+            self.assertEqual(len(list(service.output.glob("*.pt"))), 1)
+            from az import load_net
+            self.assertEqual(load_net(service.output / Path(report["checkpoint"]).name)[1], 1)
+
+    def test_training_seed_is_confined_to_uploaded_weights(self):
+        spec = importlib.util.spec_from_file_location("remote_worker_under_test",
+                                                      ROOT / "tools" / "remote_worker.py")
+        worker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(worker)
+        with tempfile.TemporaryDirectory() as folder:
+            app = Path(folder)
+            custom = app / "app" / "models" / "gomoku-custom"
+            custom.mkdir(parents=True)
+            weight = custom / ("a" * 64 + ".pt")
+            weight.write_bytes(b"weight")
+            worker.ROOT, worker.APP = app, app / "app"
+            path, name, rating = worker._training_seed({
+                "seed": "app/models/gomoku-custom/" + weight.name,
+                "seedName": "内置第 20 轮", "seedRating": 1500,
+            })
+            self.assertEqual(path, weight.resolve())
+            self.assertEqual((name, rating), ("内置第 20 轮", 1500))
+            for payload in (
+                {"seedName": "缺少路径"},
+                {"seed": str(weight.resolve())},
+                {"seed": "app/models/gomoku-custom/../" + weight.name},
+                {"seed": "app/models/gomoku-custom/missing.pt"},
+                {"seed": "app/models/gomoku-custom/" + weight.name, "seedName": "../x"},
+                {"seed": "app/models/gomoku-custom/" + weight.name, "seedRating": 99},
+            ):
+                with self.subTest(payload=payload), self.assertRaises(ValueError):
+                    worker._training_seed(payload)
+
     def test_stop_does_not_wait_for_request_lock(self):
         net = RemoteGomoku(RemoteCompute("localhost-test"), "f" * 64, "round-00020.pt")
         with patch("remote_compute.subprocess.Popen") as launch:
@@ -65,7 +137,8 @@ class RemoteWorkerTests(unittest.TestCase):
 
     def test_real_worker_training_round_without_ssh(self):
         script = ("import sys; from pathlib import Path; sys.path.insert(0, 'tools'); "
-                  "import remote_worker, torch; torch.set_num_threads(1); "
+                  "import remote_worker, training, torch; torch.set_num_threads(1); "
+                  "training.GATE_MIN_RATE = 0; "
                   "remote_worker.APP = Path(sys.argv[1]); remote_worker.training()")
         with (tempfile.TemporaryDirectory() as folder,
               tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr,
@@ -92,10 +165,50 @@ class RemoteWorkerTests(unittest.TestCase):
             self.assertEqual(learning["stage"], "complete")
             self.assertEqual(sum(learning["targets"]), final["samples"])
             self.assertEqual(learning["example"]["move"], final["last"])
-            self.assertEqual((final["phase"], final["games"], len(final["metrics"])), ("finished", 4, 1))
+            self.assertEqual((final["phase"], final["games"], len(final["metrics"])), ("finished", GAMES, 1))
             self.assertTrue(final["samples"] > 0)
             checkpoint = final["checkpoint"].rsplit("/", 1)[-1]
             self.assertTrue((Path(folder) / "runs" / "local-training" / checkpoint).is_file())
+
+    def test_real_worker_training_loads_the_uploaded_seed(self):
+        source = APP / "models" / "gomoku-checkpoints" / "round-00020.pt"
+        if not source.is_file():
+            self.skipTest("requires bundled checkpoint")
+        script = ("import sys; from pathlib import Path; sys.path.insert(0, 'tools'); "
+                  "import remote_worker, training, torch; torch.set_num_threads(1); "
+                  "training.GAMES = training.VISITS = training.RATING_VISITS = 1; "
+                  "training.GATE_MIN_RATE = 0; "
+                  "remote_worker.ROOT = Path(sys.argv[1]); "
+                  "remote_worker.APP = Path(sys.argv[1]) / 'app'; remote_worker.training()")
+        with (tempfile.TemporaryDirectory() as folder,
+              tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr,
+              subprocess.Popen([sys.executable, "-B", "-u", "-c", script, folder],
+                               cwd=ROOT, stdin=subprocess.PIPE, stdout=stdout, stderr=stderr) as process):
+            custom = Path(folder) / "app" / "models" / "gomoku-custom"
+            custom.mkdir(parents=True)
+            (custom / "seed.pt").write_bytes(source.read_bytes())
+            try:
+                process.stdin.write(json.dumps({
+                    "rounds": 1, "seed": "app/models/gomoku-custom/seed.pt",
+                    "seedName": "内置第 20 轮", "seedRating": 1500,
+                }).encode() + b"\n")
+                process.stdin.flush()
+                process.wait(timeout=60)
+                stdout.seek(0)
+                output = stdout.read()
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+                self.fail("seeded training worker timed out")
+            stderr.seek(0)
+            self.assertEqual(process.returncode, 0, stderr.read().decode("utf-8", "replace"))
+            final = json.loads(output.splitlines()[-1])
+            self.assertEqual(final["phase"], "finished")
+            self.assertEqual(final["seed"], "seed.pt")
+            self.assertEqual(final["seedName"], "内置第 20 轮")
+            self.assertEqual(final["seedRating"], 1500)
+            checkpoint = final["checkpoint"].rsplit("/", 1)[-1]
+            self.assertTrue((Path(folder) / "app" / "runs" / "local-training" / checkpoint).is_file())
 
     def test_real_worker_gomoku_round_trip_without_ssh(self):
         path = APP / "models" / "gomoku-checkpoints" / "round-00020.pt"
@@ -149,7 +262,7 @@ class RemoteWorkerTests(unittest.TestCase):
             try:
                 root = searches(net, [pos], 16)[0]
                 self.assertNotIn(forbidden_point, root.children)
-                self.assertTrue(set(root.children) <= set(pos.legal_moves))
+                self.assertEqual(set(root.children), set(pos.legal_moves))
             finally:
                 process = net.process
                 net.close()

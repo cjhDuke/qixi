@@ -770,7 +770,7 @@ class PasswordRemoteCompute:
             raise
         return process
 
-    def _sync_model(self, filename, digest, kind):
+    def _sync_model(self, filename, digest, kind, source=None):
         import paramiko
         default_go = kind == "go-default"
         if default_go and (filename != Path(DEFAULT_GO_MODEL).name or digest != DEFAULT_GO_SHA):
@@ -786,15 +786,22 @@ class PasswordRemoteCompute:
                 dest = destdir + "/" + remote_name
                 if not _exists(sftp, dest):
                     folders = ("gomoku-checkpoints", "gomoku", "gomoku-custom") if kind == "gomoku" else ("katago/custom",)
-                    candidates = ([PROJECT / DEFAULT_GO_MODEL] if default_go else
-                                  [APP / "models" / item / filename for item in folders])
                     local = None
-                    for candidate in candidates:
+                    if source is not None:
+                        candidate = Path(source)
                         if candidate.is_file() and not candidate.is_symlink():
                             with candidate.open("rb") as stream:
                                 if hashlib.file_digest(stream, "sha256").hexdigest() == digest:
                                     local = candidate
-                                    break
+                    else:
+                        candidates = ([PROJECT / DEFAULT_GO_MODEL] if default_go else
+                                      [APP / "models" / item / filename for item in folders])
+                        for candidate in candidates:
+                            if candidate.is_file() and not candidate.is_symlink():
+                                with candidate.open("rb") as stream:
+                                    if hashlib.file_digest(stream, "sha256").hexdigest() == digest:
+                                        local = candidate
+                                        break
                     if local is None:
                         raise RuntimeError("本机找不到哈希匹配的模型；请在远程算力中准备或重新选择模型。")
                     temporary = dest + ".part-" + uuid.uuid4().hex[:8]
@@ -874,8 +881,27 @@ class PasswordRemoteCompute:
         finally:
             client.close()
 
-    def training(self, rounds):
-        return RemoteCompute.training(self, rounds)
+    def training(self, rounds, seed=None, seed_name=None, seed_rating=None, *, draft=False):
+        if seed is None:
+            return RemoteCompute.training(self, rounds, draft=draft)
+        seed = Path(seed)
+        if (not seed.is_file() or seed.is_symlink() or seed.suffix.lower() != ".pt"
+                or seed.stat().st_size > 32 * 1024 * 1024):
+            raise ValueError("起始模型文件无效")
+        with seed.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        remote_name = _remote_model_name(seed.name, digest, "gomoku")
+        process = self.popen("training", sync_model={
+            "file": seed.name, "sha256": digest, "kind": "gomoku", "path": str(seed)})
+        try:
+            _send(process, {"rounds": rounds, "seed": "app/models/gomoku-custom/" + remote_name,
+                            "seedName": seed_name or seed.name, "seedRating": seed_rating, "draft": draft})
+        except BaseException:
+            stop_process(process)
+            process.stdin.close()
+            process.stdout.close()
+            raise
+        return process
 
     def contribution(self, config):
         return RemoteCompute.contribution(self, config)
@@ -994,7 +1020,7 @@ def _bridge():
     if data.get("syncModel"):
         model = data["syncModel"]
         target = PasswordRemoteCompute(address, data["password"], data["fingerprint"], data["root"])
-        target._sync_model(model["file"], model["sha256"], model["kind"])
+        target._sync_model(model["file"], model["sha256"], model["kind"], model.get("path"))
     client = _connect(address, data["password"], data["fingerprint"])
     try:
         command = _remote_command(data["root"], data["mode"], data.get("python", "python3"))
@@ -1025,7 +1051,8 @@ def _bridge():
                 return channel.recv_exit_status()
             if channel.closed and not channel.recv_ready() and not channel.recv_stderr_ready():
                 return 1
-            time.sleep(0.02)
+            if not channel.recv_ready():
+                time.sleep(0.02)
     finally:
         client.close()
 

@@ -187,7 +187,7 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
       body.append(row);
     });
     table.append(captionRow, head, body);
-    card.append(table, make("p", "棋盘棕色圆点是未落子候选的访问热度；数字是访问次数。搜索先验含探索噪声（网络策略 75%、噪声 25%）。策略目标取访问比例，自对弈按这个比例抽样落子。", "rl-caption"));
+    card.append(table, make("p", "棋盘棕色圆点是未落子候选的访问热度；数字是访问次数。前 6 手平滑网络先验，加入 25% 探索噪声并按访问比例抽样，之后关闭噪声并选择访问最多的点。", "rl-caption"));
     search.append(card);
   }
 
@@ -205,6 +205,124 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
   }
 
   const reportPanel = subnav("report-subnav");
+  const rankingFilter = byId("ranking-filter");
+  const experimentFilter = byId("experiment-filter");
+  let tablesKey;
+
+  function openResult(id, round = 0) {
+    reportPanel("report-runs");
+    runChoice = id;
+    renderReport();
+    reportRound.value = String(round);
+    renderReport();
+    reportSelect.focus();
+  }
+
+  function reportTable(host, headers, rows, emptyText) {
+    if (!rows.length) {
+      host.textContent = emptyText;
+      return;
+    }
+    const table = make("table", "", "report-table");
+    const head = make("tr");
+    for (const title of headers) head.append(make("th", title));
+    table.append(head);
+    for (const { values, controls, selected } of rows) {
+      const row = make("tr");
+      if (selected) row.className = "is-selected";
+      for (const value of values) row.append(make("td", String(value)));
+      const cell = make("td");
+      for (const [title, handler, disabled] of controls) {
+        const button = make("button", title, "glass-control dashboard-jump");
+        if (title.startsWith("删除")) button.className += " report-delete";
+        button.type = "button";
+        button.disabled = Boolean(disabled);
+        button.onclick = () => handler(button);
+        cell.append(button);
+      }
+      row.append(cell);
+      table.append(row);
+    }
+    host.replaceChildren(table);
+  }
+
+  async function recycleResult(run, model) {
+    if (actionPending) return;
+    const count = run.weightCount ?? run.weights?.length ?? 0;
+    const message = model
+      ? model.kind === "upload"
+        ? "将「" + model.name + "」的训练室副本、导入记录和评估结果移入回收站？原始文件不受影响。"
+        : "将「" + model.name + "」的权重和独立评估结果移入回收站？保留训练记录、曲线和其他轮次。"
+      : "将 " + formatTime(run.finishedAt) + " 的实验 " + run.id.slice(0, 6) + " 移入回收站？"
+        + (count ? "同时删除本机的 " + count + " 个关联权重及其独立评估结果。" : "仅删除本机记录。");
+    if (!window.confirm(message)) return;
+    const notice = byId("report-management");
+    notice.hidden = false;
+    notice.textContent = "正在移入回收站…";
+    await act(model ? { action: "deleteModel", runId: run.id, round: model.round }
+      : { action: "deleteRun", runId: run.id });
+    notice.textContent = actionError || (model ? "模型已移入回收站。" : "实验已移入回收站。");
+  }
+
+  function renderTables(selectedRound) {
+    const busy = actionPending || ["running", "stopping"].includes(data?.phase);
+    const key = JSON.stringify([savedRuns, models(), rankingFilter.value, experimentFilter.value,
+      runChoice, selectedRound, seed.disabled, data?.pending, historyLoaded, historyFailed, busy]);
+    if (key === tablesKey) return;
+    tablesKey = key;
+    const continueWith = (model, trigger) => {
+      actions.continueTraining(trigger);
+      setCatalogSeed(model);
+    };
+    const source = rankingFilter.value;
+    const ranked = models().filter(model => model.kind !== "anchor" && (!source ||
+      (source === "import" ? ["upload", "custom"].includes(model.kind) : source === model.kind)))
+      .sort((left, right) => (right.rating ?? -1) - (left.rating ?? -1));
+    const rows = ranked.map(model => {
+      const run = savedRuns.find(item => item.id === model.runId);
+      const controls = [];
+      if (run) controls.push(["查看第 " + model.round + " 轮", () => openResult(run.id, model.round)]);
+      if (model.seedable) controls.push(["设为起始", trigger => continueWith(model, trigger), seed.disabled || data?.pending]);
+      if (run) controls.push(["删除模型", () => recycleResult(run, model), busy]);
+      const base = run?.seedRating ?? run?.metrics?.[0]?.startRating;
+      return { selected: run?.id === runChoice && model.round === selectedRound,
+        values: [model.name, model.category, scoreText(model.rating),
+          base != null && model.rating != null ? signed(model.rating - base) : "—", catalogBasis(model)], controls };
+    });
+    reportTable(byId("ranking-list"), ["模型", "来源", "Elo", "较起点", "评估依据", "操作"], rows, "暂无此类模型");
+    const experiments = [];
+    for (const run of savedRuns) {
+      if (run.kind === "upload") continue;
+      const remoteRun = run.retrieved || run.location === "remote";
+      const rejected = run.metrics.filter(row => row.accepted === false).length;
+      const filter = experimentFilter.value;
+      if ((filter === "rollback" && !rejected) || (filter === "remote" && !remoteRun)
+          || (filter === "local" && remoteRun)) continue;
+      const controls = [["查看结果", () => openResult(run.id)]];
+      const best = (run.weights || []).filter(weight => weight.rating != null)
+        .sort((left, right) => right.rating - left.rating)[0];
+      if (best) controls.push(["最佳 · 第 " + best.round + " 轮", () => openResult(run.id, best.round)]);
+      const latest = run.weights?.at(-1);
+      if (latest) controls.push(["继续训练", trigger => continueWith({
+        seedKey: run.id + ":" + latest.round, seedable: true }, trigger), seed.disabled || data?.pending]);
+      controls.push(["删除实验", () => recycleResult(run), busy]);
+      experiments.push({ selected: run.id === runChoice, controls,
+        values: [formatTime(run.finishedAt), seedLabel(run), remoteRun ? "远程" : "本机",
+          run.completedRounds + " / " + run.rounds, rejected, scoreText(latest?.rating ?? ratingOf(run, run.completedRounds))] });
+    }
+    reportTable(byId("experiment-list"), ["结束时间", "起始模型", "计算", "完成轮次", "未晋级", "最佳 Elo", "操作"],
+      experiments, historyFailed ? "历史记录读取失败" : historyLoaded ? "暂无符合条件的训练记录" : "正在读取…");
+  }
+
+  rankingFilter.addEventListener("change", renderReport);
+  experimentFilter.addEventListener("change", renderReport);
+  byId("draft-preview").addEventListener("click", () => openResult("live"));
+  byId("draft-submit").addEventListener("click", () => act({ action: "submit", runId: data.runId }));
+  byId("draft-discard").addEventListener("click", () => {
+    if (window.confirm("放弃本次训练？未提交的权重和结果将无法恢复。")) {
+      act({ action: "discard", runId: data.runId });
+    }
+  });
 
   function setText(node, text) {
     if (node.textContent !== text) node.textContent = text;
@@ -230,7 +348,7 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
   const recordText = games => ["W", "D", "L"].map(r => games.split(r).length - 1).join(" / ");
   const signed = value => (value > 0 ? "+" : "") + value;
   const seed = byId("training-seed");
-  let builtins = [], catalog = [], remote = false, seedKey, leaderKey, catalogKey;
+  let builtins = [], catalog = [], remote = false, remoteSeedable = false, seedKey, leaderKey, catalogKey;
   const scoreText = rating => rating == null ? "待评估" : rating + " Elo";
   const ratingOf = (run, i) => run.weights?.find(w => w.round === i)?.rating
     ?? run.metrics[i - 1]?.rating ?? run.metrics[i - 1]?.elo;
@@ -263,8 +381,10 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
   }
 
   function renderSeeds() {
-    const choices = remote ? [] : models().filter(item => item.seedable !== false && item.kind !== "anchor");
-    const key = JSON.stringify([remote, choices]);
+    const choices = remote && !remoteSeedable
+      ? []
+      : models().filter(item => item.seedable !== false && item.kind !== "anchor");
+    const key = JSON.stringify([remote, remoteSeedable, choices]);
     if (key === seedKey) return;
     seedKey = key;
     const old = seed.value;
@@ -333,7 +453,7 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
   }
 
   function setCatalogSeed(model) {
-    if (remote || !model.seedable) return;
+    if ((remote && !remoteSeedable) || (model.kind !== "anchor" && !model.seedable)) return;
     seed.value = model.seedKey ?? "";
     seed.focus();
   }
@@ -377,7 +497,7 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
     const running = data?.phase === "running" || data?.phase === "stopping";
     const current = all.filter(item => item.kind !== "anchor" && item.rating != null)
       .sort((a, b) => b.rating - a.rating)[0];
-    const key = JSON.stringify([all, current?.id, remote, running, actionPending]);
+    const key = JSON.stringify([all, current?.id, seed.disabled, running, actionPending]);
     if (key === catalogKey) return;
     catalogKey = key;
     const rated = all.filter(item => item.rating != null).length;
@@ -405,13 +525,13 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
       if (model.kind === "anchor") {
         const zero = make("button", "从零训练", "dashboard-jump");
         zero.type = "button";
-        zero.disabled = remote || running || actionPending;
+        zero.disabled = seed.disabled;
         zero.onclick = () => setCatalogSeed(model);
         operations.append(zero);
       } else {
         const choose = make("button", "设为起始", "dashboard-jump");
         choose.type = "button";
-        choose.disabled = remote || running || actionPending || !model.seedable;
+        choose.disabled = seed.disabled || !model.seedable;
         choose.onclick = () => setCatalogSeed(model);
         operations.append(choose);
         if (model.playable) {
@@ -497,6 +617,10 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
       tr.classList.toggle("is-selected", selected === i);
       const button = make("button", "第 " + i + " 轮", "dashboard-jump");
       button.type = "button";
+      if (row.accepted === false) {
+        button.append(" · 未晋级");
+        button.title = "该轮得分率低于 50%，自对弈继续使用上一版模型。";
+      }
       button.onclick = () => { reportRound.value = String(i); renderReport(); };
       tr.insertCell().append(button);
       const record = result ? recordText(result)
@@ -507,18 +631,27 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
       for (const value of [rating ?? "—", rating != null && base != null ? signed(rating - base) : "—",
         row.random ? recordText(row.random) : weight?.random ? recordText(weight.random) : "—",
         ref ? recordText(ref) : weight?.reference ? recordText(weight.reference) : "—",
-        row.vsSeed ? recordText(row.vsSeed) : i === 1 ? record : "—",
-        result ? recordText(result) : report.phase === "running" && i === metrics.length ? "评估中" : "—"]) {
+        row.vsSeed ? recordText(row.vsSeed) : i === 1 && result ? recordText(result.slice(0, 12)) : "—",
+        result ? recordText(result) + (result.length === 36 ? " · 含加赛" : "") : report.phase === "running" && i === metrics.length ? "评估中" : "—"]) {
         tr.insertCell().textContent = value;
       }
     }
     wrap.append(table);
     host.append(wrap);
-    host.append(make("p", "随机落子基准固定 1000 Elo。明显不符的分数会按小样本上限校正，模型间直接交手负责区分强弱。", "dashboard-note"));
+    host.append(make("p", "随机落子基准固定 1000 Elo。对上一版先下 12 局，得 4～8 分时换开局再下 24 局。胜计 1 分，和计半分，最终得分率低于 50% 时不晋级。明显不符的分数会按小样本上限校正，模型间直接交手负责区分强弱。", "dashboard-note"));
   }
 
   function renderReport() {
     drawLeaders();
+    byId("draft-review").hidden = !data?.pending;
+    if (data?.pending) {
+      const selected = data.checkpointRound;
+      setText(byId("draft-summary"), "待提交 " + data.runId.slice(0, 6) + " · " + seedLabel(data) + " · " + data.metrics.length +
+        " 轮" + (selected ? " · 保留第 " + selected + " 轮 · " + scoreText(ratingOf(data, selected)) : ""));
+      setText(byId("draft-notice"), actionError || (selected ? "只保存最强权重和完整训练记录。" : "没有已评分的晋级权重，提交仅记录实验。") + "退出程序会放弃未提交结果。");
+      byId("draft-submit").disabled = byId("draft-discard").disabled = actionPending;
+      byId("draft-preview").hidden = runChoice === "live" && !byId("report-runs").hidden;
+    }
     const hasLive = Boolean(data?.rounds);
     const active = ["running", "stopping"].includes(data?.phase);
     const liveRecord = data?.runId && savedRuns.find(run => run.id === data.runId);
@@ -562,26 +695,28 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
       ["计算位置", report.compute || "本机"],
       ["开始时间", formatTime(report.startedAt)],
       ["结束时间", formatTime(report.finishedAt)],
-      ["权重（最新）", report.checkpoint],
+      ["权重（保留）", report.weights ? report.weights.at(-1)?.filename : report.checkpoint && (report.pending || ["running", "stopping"].includes(report.phase)
+        ? "临时权重" : report.checkpoint)],
       ["结果记录（本机）", report.manifest],
     ].filter(([, value]) => value);
-    if (report?.checkpoint) {
+    if (fields.some(([label]) => label.startsWith("权重")) && !report.pending && !["running", "stopping"].includes(report.phase)) {
       const remote = report.location === "remote" || report.checkpoint.startsWith("远程：");
       fields.splice(fields.findIndex(([label]) => label.startsWith("权重")), 0,
         ["权重保存位置", remote ? "远程主机 · " + report.compute : "当前棋习目录"]);
     }
     const initial = metrics[0]?.startRating;
     const current = report && ratingOf(report, uploaded ? 1 : metrics.length);
-    const best = report && metrics.filter(row => ratingOf(report, row.round) != null)
+    const best = report && metrics.filter(row => row.accepted !== false && ratingOf(report, row.round) != null)
       .sort((a, b) => ratingOf(report, b.round) - ratingOf(report, a.round))[0];
-    const tiedBest = best && metrics.filter(m => ratingOf(report, m.round) === ratingOf(report, best.round));
+    const tiedBest = best && metrics.filter(m => m.accepted !== false && ratingOf(report, m.round) === ratingOf(report, best.round));
+    const latest = metrics.findLast(row => row.accepted !== false);
     const first = metrics.length ? ratingOf(report, 1) : null;
     const base = initial ?? first;
     const change = base != null && current != null ? current - base : null;
     const legacy = report && base == null && metrics.length && metrics.every(row => row.match && !row.reference);
     const totals = uploaded ? [["导入模型", report.label], ["文件轮次", report.sourceRound], ["评估结果", scoreText(current)]] : report ? [
       ["起始模型", seedLabel(report)], ["起始 Elo", initial ?? (first != null ? "未记录" : "—")],
-      [metrics.length ? "最新模型 · 第 " + metrics.length + " 轮" : "最新模型", scoreText(current)],
+      [latest ? "最新模型 · 第 " + latest.round + " 轮" : "起始模型评分", scoreText(current ?? report.seedRating)],
       [legacy ? "旧版相对变化" : initial == null && first != null ? "较第 1 轮" : "较起点", change == null ? legacy ? signed(metrics.at(-1).elo - 1500) + " 分" : "—"
         : change === 0 ? "持平" : signed(change) + " Elo"],
       ["本次最佳", best ? (tiedBest.length > 1 ? tiedBest.length + " 轮并列" : "第 " + best.round + " 轮") + " · " + ratingOf(report, best.round) : "—"],
@@ -599,10 +734,11 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
     let round = choice === lastChoice ? Number(reportRound.value) : 0;
     lastChoice = choice;
     const rounds = metrics.map(entry => entry.round);
-    const roundKey = JSON.stringify(rounds);
+    const keptRound = report?.weights?.[0]?.round || (report?.bestOnly && report.checkpointRound);
+    const roundKey = JSON.stringify([rounds, keptRound]);
     if (roundsKey !== roundKey) {
       roundsKey = roundKey;
-      reportRound.replaceChildren(...[[0, "跟随最新"], ...rounds.map(i => [i, `第 ${i} 轮`])].map(([i, label]) => {
+      reportRound.replaceChildren(...[[0, keptRound ? "保留权重 · 第 " + keptRound + " 轮" : "跟随最新"], ...rounds.map(i => [i, `第 ${i} 轮`])].map(([i, label]) => {
         const option = make("option", label);
         option.value = String(i);
         return option;
@@ -610,7 +746,8 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
     }
     if (!rounds.includes(round)) round = 0;
     reportRound.value = String(round);
-    const selected = round || metrics.at(-1)?.round;
+    const selected = round || keptRound || metrics.at(-1)?.round;
+    renderTables(selected);
     drawGrowth(report, selected);
     drawMetrics(metrics, byId("run-report-losses"), selected);
     onReports?.(savedRuns, runChoice, selected);
@@ -633,11 +770,11 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
       button.type = "button";
       button.dataset.roomRun = run.id;
       const last = run.metrics.at(-1);
-      const score = run.weights?.find(w => w.round === run.completedRounds)?.benchmark;
+      const score = run.weights?.at(-1)?.benchmark;
       let detail = run.kind === "upload" ? `导入 · ${run.label} · 第 ${run.sourceRound} 轮`
         : `${phases[run.status]} · ${run.completedRounds}/${run.rounds} 轮 · ${run.samples} 个局面`;
       if (!run.label) detail += " · " + seedLabel(run);
-      const rating = ratingOf(run, run.completedRounds);
+      const rating = run.weights?.at(-1)?.rating ?? ratingOf(run, run.completedRounds);
       if (rating != null) detail += " · " + scoreText(rating);
       if (last?.match) detail += " · 对上一版胜率 " + percent(last.winRate);
       if (score) detail += " · 对内置得分率 " + percent(score.scoreRate);
@@ -654,27 +791,33 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
     renderLearning(data);
     const phaseLabels = { idle: "待启动", running: "训练中", stopping: "正在停止",
       cancelled: "已停止", finished: "已完成", failed: "未完成" };
-    setText(byId("room-gomoku-state"), phaseLabels[data?.phase] || "等待数据");
+    setText(byId("room-gomoku-state"), data?.pending ? "待提交" : phaseLabels[data?.phase] || "等待数据");
     onSnapshot?.(data);
-    if (screen === "report") renderReport();
     if (screen === "history") renderHistory();
     if (screen === "evaluation") onReports?.(savedRuns, null);
     const running = data?.phase === "running" || data?.phase === "stopping";
-    start.disabled = !data || running || actionPending;
+    start.disabled = !data || running || actionPending || Boolean(data?.pending);
+    byId("review-draft").hidden = !data?.pending;
     stop.disabled = data?.phase !== "running" || actionPending;
-    rounds.disabled = running || actionPending;
-    seed.disabled = !data || running || actionPending || remote;
+    rounds.disabled = running || actionPending || Boolean(data?.pending);
+    seed.disabled = start.disabled || (remote && !remoteSeedable);
+    seed.title = remote && !remoteSeedable
+      ? "SSH 别名连接无法上传起始模型，请改用密码连接或从零训练。"
+      : "";
     renderSeeds();
     renderCatalog();
+    if (screen === "report") renderReport();
     const comparing = data?.phase === "running" && data.learning?.stage === "evaluate";
-    const message = actionError || data?.error || (comparing ? "正在评估上一版战绩与 Elo" : phases[data?.phase]) || "正在连接训练服务…";
+    const message = actionError || data?.error || data?.reportError || (data?.pending ? "训练结果待提交" :
+      data?.learning?.stage === "transfer" ? "正在接收远程权重" :
+      comparing ? "正在评估上一版战绩与 Elo" : phases[data?.phase]) || "正在连接训练服务…";
     if (status.textContent !== message) status.textContent = message;
     if (!data) return;
     const completed = data.metrics.length;
     progress.max = data.rounds || 1;
     progress.value = completed;
     if (data.rounds) details.textContent = `${completed} / ${data.rounds} 轮 · ${data.games} 局已计入 · ${data.samples} 个训练局面 · ${data.elapsed} 秒 · ${data.compute || "本机"}`;
-    checkpoint.hidden = !data.checkpoint;
+    checkpoint.hidden = !data.checkpoint || data.pending || running;
     checkpoint.textContent = data.checkpoint ? `最新权重（未启用）：${data.checkpoint}` : "";
     drawBoard(data.board, data.last, data.learning?.example);
     drawMetrics(data.metrics);
@@ -730,9 +873,15 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
     try {
       data = await api("/api/training", payload);
       if (payload.action === "start") runChoice = "live";
+      if (["submit", "discard"].includes(payload.action)) {
+        historyAt = 0;
+        runChoice = payload.action === "submit" ? payload.runId : "";
+        reportPanel("report-runs");
+      }
     } catch (error) {
       actionError = error.message || "操作未完成";
     } finally {
+      if (["deleteModel", "deleteRun"].includes(payload.action)) historyAt = 0;
       actionPending = false;
       render();
       schedule(0);
@@ -765,15 +914,22 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
       renderReport();
     },
     showEvaluation() { reportPanel("report-models"); },
-    setRemote(value) {
-      if (remote === value) return;
+    setRemote(value, kind) {
+      const seedable = Boolean(value && kind === "password");
+      if (remote === value && remoteSeedable === seedable) return;
       remote = value;
+      remoteSeedable = seedable;
       renderSeeds();
-      seed.disabled = remote || !data || actionPending || ["running", "stopping"].includes(data.phase);
+      seed.disabled = !data || Boolean(data?.pending) || actionPending || (remote && !remoteSeedable)
+        || ["running", "stopping"].includes(data?.phase);
+      seed.title = remote && !remoteSeedable
+        ? "SSH 别名连接无法上传起始模型，请改用密码连接或从零训练。"
+        : "";
+      renderCatalog();
     },
     setSeed(id, round) {
       renderSeeds();
-      if (remote) return;
+      if (remote && !remoteSeedable) return;
       seed.value = id + ":" + round;
       seed.focus();
       seed.scrollIntoView({ block: "center" });
@@ -783,7 +939,7 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
       savedRuns = [run, ...savedRuns.filter(item => item.id !== run.id)];
       runChoice = run.id;
       render();
-      if (!remote && !seed.disabled) seed.value = run.id + ":1";
+      if ((!remote || remoteSeedable) && !seed.disabled) seed.value = run.id + ":1";
       schedule(0);
     },
     selectSavedRun(id, round) {

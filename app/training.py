@@ -1,14 +1,17 @@
 """Bounded local self-play training, independent of the active game and its models."""
+from collections import deque
 from copy import deepcopy
 from datetime import datetime, timezone
 from heapq import nlargest
 import io
 import json
 import math
+import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from uuid import uuid4
@@ -23,13 +26,19 @@ from rules import CELLS, Position, RULES
 
 
 MAX_ROUNDS = 20
-GAMES = 4
-VISITS = 8
+GAMES = 100
+VISITS = 32
+REPLAY_ROUNDS = 8
+REPLAY_SAMPLES = 4096
+SAMPLE_PLIES = 6
+SCRATCH_LR = 2e-3
+FINE_TUNE_LR = 1e-4
+GATE_MIN_RATE = 0.5
 OUTPUT = Path(__file__).resolve().parent / "runs" / "local-training"
 OUTPUT_RELATIVE = "app/runs/local-training/"
 REPORT_NAME = re.compile(r"(\d{14})-([a-f0-9]{12})-result\.json")
 CHECKPOINT_NAME = re.compile(r"[a-f0-9]{12}-latest\.pt")
-ALIAS = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+ALIAS = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}|[\w.-]{1,64}@(?:[\w.-]{1,253}|\[[a-fA-F0-9:]+\]):[0-9]{1,5}", re.ASCII)
 REPORT_LIMIT = 30
 REPORT_BYTES = 16384
 
@@ -39,6 +48,11 @@ OPENINGS = ((40, 41, 31, 49), (40, 30, 42, 38))
 
 RATING_OPENINGS = OPENINGS + ((40, 31, 39, 41), (40, 32, 49, 30),
                               (40, 41, 30, 50), (40, 50, 39, 32))
+EXTRA_OPENINGS = (
+    (40, 31, 39, 50), (40, 30, 41, 48), (40, 41, 32, 48), (40, 31, 50, 39),
+    (40, 30, 49, 32), (40, 41, 48, 31), (40, 30, 32, 49), (40, 31, 48, 50),
+    (40, 32, 39, 49), (40, 31, 42, 30), (40, 30, 38, 31), (40, 41, 22, 50),
+)
 RATING_VISITS = 16
 RATING_ANCHOR = 1000
 RATING_REFERENCE = 1500
@@ -75,6 +89,21 @@ def paired_games(candidate, baseline, openings, visits, cancelled):
         yield {"opening": i // 2 + 1, "side": "black" if i % 2 == 0 else "white",
                "result": "win" if result > 0 else "loss" if result < 0 else "draw",
                "plies": sum(stone != 0 for stone in position.board)}
+
+
+def gate_match(candidate, previous, cancel):
+    outcomes = {"win": "W", "draw": "D", "loss": "L"}
+    results = ""
+    for openings in (RATING_OPENINGS, EXTRA_OPENINGS):
+        games = paired_games(candidate, previous, openings, VISITS, cancel)
+        block = "".join(outcomes[game["result"]] for game in games)
+        if cancel.is_set() or len(block) != 2 * len(openings):
+            return None
+        results += block
+        points = results.count("W") + results.count("D") / 2
+        if GATE_MIN_RATE == 0 or abs(points - len(results) * GATE_MIN_RATE) > 2:
+            break
+    return results
 
 
 def performance(results, anchor=RATING_REFERENCE):
@@ -133,10 +162,38 @@ def random_benchmark_games(net, cancel, openings=RATING_OPENINGS, visits=RATING_
     return "".join(game["result"][0].upper() for game in games)
 
 
+def replay_sample(data, replay, rng):
+    """Sample across the entire window of self-play by incumbent models."""
+    recent = [sample for older in replay for sample in older]
+    if not recent:
+        return data, 0
+    count = min(REPLAY_SAMPLES, len(data), len(recent))
+    indices = rng.choice(len(recent), size=count, replace=False)
+    return [*data, *(recent[index] for index in indices)], count
+
+
+def augment_batch(boards, policies, rng):
+    """同一局面与策略标签同步旋转、镜像，价值标签保持不变。"""
+    planes = np.stack(boards)
+    moves = np.stack(policies).reshape(len(boards), *planes.shape[-2:])
+    for i, symmetry in enumerate(rng.integers(8, size=len(boards))):
+        for array in (planes, moves):
+            view = np.rot90(array[i], int(symmetry % 4), axes=(-2, -1))
+            array[i] = (view[..., ::-1] if symmetry >= 4 else view).copy()
+    return planes, moves.reshape(len(boards), CELLS)
+
+
+def freeze_batch_norm(net):
+    """Keep pretrained BatchNorm statistics stable on small fine-tuning batches."""
+    for module in net.modules():
+        if isinstance(module, torch.nn.BatchNorm2d):
+            module.eval()
+
+
 def _rating_record(results):
     if results is None:
         return None
-    if (not isinstance(results, str) or len(results) not in (4, 12)
+    if (not isinstance(results, str) or len(results) not in (4, 12, 36)
             or not re.fullmatch("[WDL]+", results)):
         raise ValueError("Invalid rating games")
     points = results.count("W") + results.count("D") / 2
@@ -154,7 +211,7 @@ def elo_update(rating, results, opponent_rating, *, k=24, max_delta=160):
     if record is None:
         return 0
     expected = 1 / (1 + 10 ** ((opponent_rating - rating) / 400))
-    delta = round(k * len(results) * (record["scoreRate"] - expected))
+    delta = round(k * min(12, len(results)) * (record["scoreRate"] - expected))
     return max(-max_delta, min(max_delta, delta))
 
 
@@ -231,18 +288,23 @@ def rated_metrics_v2(metrics, initial_rating, reference_rating):
         if not isinstance(metric, dict) or metric.get("round") != index:
             raise ValueError("Invalid metric round")
         row = {key: metric[key] for key in ("round", "policy", "value")}
+        accepted = metric.get("accepted")
+        if accepted is not None and type(accepted) is not bool:
+            raise ValueError("Invalid gate result")
         match = metric.get("match")
         if match is not None:
-            if not isinstance(match, str) or not re.fullmatch("[WDL]{4}", match):
+            record = _rating_record(match)
+            if record is None:
                 raise ValueError("Invalid paired games")
-            row.update(match=match, winRate=match.count("W") / len(match),
-                       scoreRate=(match.count("W") + match.count("D") / 2) / len(match))
+            row.update(match=match, winRate=record["wins"] / len(match), scoreRate=record["scoreRate"])
         rating = previous
         adjustments = []
-        if match is not None:
+        if match is not None and accepted is not False:
             delta = elo_update(rating, match, previous)
             rating = _bounded_rating(rating + delta)
             adjustments.append({"source": "previous", "delta": delta})
+        elif accepted is False:
+            adjustments.append({"source": "gate", "delta": 0})
         reference = metric.get("reference")
         if reference is not None:
             _rating_record(reference)
@@ -262,6 +324,12 @@ def rated_metrics_v2(metrics, initial_rating, reference_rating):
         row.update(elo=rating, delta=rating - previous, ratingVersion=RATING_VERSION,
                    ratingAnchor=RATING_ANCHOR, ratingAdjustments=adjustments,
                    referenceRating=reference_rating)
+        if accepted is not None:
+            row["accepted"] = accepted
+        if "gateScoreRate" in metric:
+            row["gateScoreRate"] = metric["gateScoreRate"]
+        if "replay" in metric:
+            row["replay"] = metric["replay"]
         for name in ("initial", "vsSeed", "startRating"):
             if name in metric:
                 row[name] = metric[name]
@@ -289,12 +357,13 @@ def rated_metrics(metrics):
         row = {key: metric[key] for key in ("round", "policy", "value")}
         results = metric.get("match")
         if results is not None:
-            if not isinstance(results, str) or not re.fullmatch("[WDL]{4}", results):
+            record = _rating_record(results)
+            if record is None:
                 raise ValueError("Invalid paired games")
-            points = results.count("W") + results.count("D") / 2
+            points = record["wins"] + record["draws"] / 2
             delta = int(32 * (points - len(results) / 2))
             row.update(match=results, winRate=results.count("W") / len(results),
-                       scoreRate=points / len(results), delta=delta)
+                       scoreRate=record["scoreRate"], delta=delta)
             if rating is not None:
                 rating += delta
                 row["elo"] = rating
@@ -307,7 +376,7 @@ def rated_metrics(metrics):
             row["initial"] = metric["initial"]
             row["startRating"] = performance(row["initial"])
         if "vsSeed" in metric:
-            if not isinstance(metric["vsSeed"], str) or not re.fullmatch("[WDL]{4}", metric["vsSeed"]):
+            if _rating_record(metric["vsSeed"]) is None:
                 raise ValueError("Invalid seed games")
             row["vsSeed"] = metric["vsSeed"]
         if "rating" in row:
@@ -320,6 +389,12 @@ def rated_metrics(metrics):
 
 def _is_link(path):
     return path.is_symlink() or getattr(path, "is_junction", lambda: False)()
+
+
+def best_round(metrics):
+    eligible = (row for row in metrics if row.get("accepted") is True and type(row.get("elo")) is int)
+    winner = max(eligible, key=lambda row: (row["elo"], row["round"]), default=None)
+    return winner["round"] if winner else 0
 
 
 def _clean_report(data, name):
@@ -369,7 +444,8 @@ def _clean_report(data, name):
 
     location, compute, checkpoint = (data[key] for key in ("location", "compute", "checkpoint"))
     if (location not in ("local", "remote") or
-            (location == "local" and compute != "本机") or
+            (location == "local" and compute != "本机" and not (
+                data.get("retrieved") is True and isinstance(compute, str) and ALIAS.fullmatch(compute))) or
             (location == "remote" and (not isinstance(compute, str) or not ALIAS.fullmatch(compute)))):
         raise ValueError("Invalid compute location")
     if checkpoint:
@@ -393,19 +469,30 @@ def _clean_report(data, name):
     if seed_rating is not None and (type(seed_rating) is not int
                                     or not RATING_MIN <= seed_rating <= RATING_MAX):
         raise ValueError("Invalid seed rating")
-    return {**({"seed": seed} if seed else {}), **({"seedName": label} if label else {}),
+    metrics = rated_metrics(cleaned)
+    best_only = data.get("bestOnly") is True
+    selected = best_round(metrics) if best_only else max(
+        (row["round"] for row in cleaned if row.get("accepted") is not False), default=0)
+    return {**({"retrieved": True} if location == "local" and compute != "本机" else {}),
+            **({"bestOnly": True} if best_only else {}),
+            **({"seed": seed} if seed else {}), **({"seedName": label} if label else {}),
             **({"seedRating": seed_rating} if seed_rating is not None else {}),
             "id": run_id, "startedAt": data["startedAt"],
             "finishedAt": data["finishedAt"], "status": status,
-            "rounds": rounds, "completedRounds": count, "games": bounded(data["games"], 0, count * GAMES),
-            "samples": bounded(data["samples"], 0, count * GAMES * CELLS), "metrics": rated_metrics(cleaned),
+            "rounds": rounds, "completedRounds": count,
+            "checkpointRound": selected if checkpoint else 0,
+            "games": bounded(data["games"], 0, count * GAMES),
+            "samples": bounded(data["samples"], 0, count * GAMES * CELLS), "metrics": metrics,
             "elapsed": elapsed, "compute": compute, "location": location, "checkpoint": checkpoint,
             "manifest": f"{OUTPUT_RELATIVE}{name}"}
 
 
 class Training:
-    def __init__(self, output=OUTPUT, device="cpu"):
+    def __init__(self, output=OUTPUT, device="cpu", *, manual_submit=False):
         self.output = Path(output)
+        self.manual_submit = manual_submit
+        self.draft = None
+        self.work_dir = self.output
         self.device = torch.device(device)
         self.remote = None
         self.host_metrics = None
@@ -414,8 +501,7 @@ class Training:
         self.lock = threading.Lock()
         self.cancel = threading.Event()
         self.closed = False
-        self.state = {"phase": "idle", "rounds": 0, "games": 0, "samples": 0, "metrics": [],
-                      "board": [], "last": None, "checkpoint": "", "elapsed": 0, "learning": None, "learner": None}
+        self._reset_state()
 
     def snapshot(self):
         with self.lock:
@@ -444,8 +530,16 @@ class Training:
         with self.lock:
             if self.closed or self.state["phase"] in ("running", "stopping"):
                 raise ValueError("当前已有训练任务，或正在关闭。")
-            if seed and self.remote is not None:
-                raise ValueError("从本机权重继续训练前，请先将训练算力切换至本机。")
+            if self.state.get("pending"):
+                raise ValueError("请先提交或放弃上一次训练结果。")
+            if seed and self.remote is not None and getattr(self.remote, "kind", "alias") != "password":
+                raise ValueError("当前远程连接方式无法上传起始模型，请改用密码连接或从零训练。")
+            if self.manual_submit:
+                if _is_link(self.output):
+                    raise ValueError("训练输出目录无效。")
+                self.output.mkdir(parents=True, exist_ok=True)
+                self.draft = tempfile.TemporaryDirectory(dir=self.output, prefix=".draft-")
+                self.work_dir = Path(self.draft.name)
             self.cancel.clear()
             self.state = {"phase": "running", "rounds": rounds, "games": 0, "samples": 0,
                           "metrics": [], "board": [0] * CELLS, "last": None,
@@ -463,7 +557,8 @@ class Training:
             self.started_at = datetime.now(timezone.utc)
             self.remote_run = remote is not None
             self.state["compute"] = remote.alias if remote else "本机"
-            target, args = (self._run_remote, (rounds, remote)) if remote else (self._run, (rounds, seed))
+            target, args = ((self._run_remote, (rounds, remote, seed, seed_name, seed_rating))
+                            if remote else (self._run, (rounds, seed)))
             worker = threading.Thread(target=target, args=args, daemon=True)
             try:
                 worker.start()
@@ -471,6 +566,40 @@ class Training:
             except RuntimeError:
                 self._finish_locked("failed")
         return self.snapshot()
+
+    def _reset_state(self):
+        self.state = {"phase": "idle", "rounds": 0, "games": 0, "samples": 0,
+                      "metrics": [], "board": [], "last": None, "checkpoint": "",
+                      "elapsed": 0, "learning": None, "learner": None}
+
+    def forget_saved(self, run_id, whole_run):
+        with self.lock:
+            if self.state.get("runId") == run_id and self.state.get("submitted"):
+                if whole_run:
+                    self._reset_state()
+                elif not (self.output / f"{run_id}-latest.pt").is_file():
+                    self.state["checkpoint"] = ""
+                    self.state["learner"] = None
+
+    def resolve_draft(self, run_id, submit):
+        with self.lock:
+            if not self.state.get("pending") or run_id != self.run_id:
+                raise ValueError("待提交任务已变化，请刷新后重试。")
+            if submit:
+                if _is_link(self.output) or _is_link(self.work_dir):
+                    raise ValueError("训练输出目录无效。")
+                for source, filename in self.pending_files:
+                    if not source.is_file() or _is_link(source):
+                        raise ValueError("训练临时文件缺失，请检查训练目录。")
+                    dest = self.output / filename
+                    if not dest.exists() or not source.samefile(dest):
+                        os.link(source, dest)
+                self.state.update(pending=False, submitted=True)
+            else:
+                self._reset_state()
+            self.draft.cleanup()
+            self.draft = None
+            return dict(self.state)
 
     def upload(self, source):
         """Validate the exact bytes that will be saved, without activating a model."""
@@ -533,10 +662,19 @@ class Training:
         self.state.update(phase=status, **changes)
         finish = max(datetime.now(timezone.utc), self.started_at)
         name = f"{finish:%Y%m%d%H%M%S}-{self.run_id}-result.json"
-        path = self.output / name
+        if self.manual_submit and (status == "failed" or not self.state["metrics"]):
+            self.draft.cleanup()
+            self.draft = None
+            return
+        path = self.work_dir / name
         temporary = path.with_suffix(".tmp")
         checkpoint = self.state["checkpoint"].removeprefix("远程：")
         report = {key: self.state[key] for key in ("rounds", "games", "samples", "metrics", "elapsed", "compute")}
+        if self.manual_submit:
+            report["bestOnly"] = True
+            if not best_round(report["metrics"]):
+                checkpoint = ""
+                self.state["checkpoint"] = ""
         if "seed" in self.state:
             report["seed"] = self.state["seed"]
         if "seedName" in self.state:
@@ -545,7 +683,8 @@ class Training:
             report["seedRating"] = self.state["seedRating"]
         report.update(id=self.run_id, startedAt=self.started_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
                       finishedAt=finish.strftime("%Y-%m-%dT%H:%M:%SZ"), status=status,
-                      location="remote" if self.remote_run else "local", checkpoint=checkpoint)
+                      location="remote" if self.remote_run and not self.manual_submit else "local",
+                      retrieved=self.remote_run and self.manual_submit, checkpoint=checkpoint)
         created = False
         try:
             report = _clean_report(report, name)
@@ -556,6 +695,18 @@ class Training:
                 created = True
                 json.dump(report, file, ensure_ascii=False, allow_nan=False)
             temporary.replace(path)
+            if self.manual_submit:
+                selected = report["checkpointRound"]
+                self.pending_files = []
+                if selected:
+                    last = max(row["round"] for row in report["metrics"] if row.get("accepted") is True)
+                    suffix = "latest" if self.remote_run or selected == last else f"r{selected}"
+                    self.pending_weight = self.work_dir / f"{self.run_id}-{suffix}.pt"
+                    self.pending_files.append((self.pending_weight, f"{self.run_id}-latest.pt"))
+                self.pending_files.append((path, name))
+                self.state.update(pending=True, bestOnly=True, checkpointRound=selected)
+                if self.state.get("learner"):
+                    self.state["learner"] = {**self.state["learner"], "checkpointRound": selected}
         except (OSError, ValueError, KeyError, TypeError):
             self.state["reportError"] = "训练结果记录未能保存。请检查训练输出目录。"
         finally:
@@ -608,8 +759,11 @@ class Training:
         # Let an interrupted local comparison persist already saved rounds on exit.
         if worker is not None and worker is not threading.current_thread():
             worker.join(timeout=2)
+        if self.draft and (worker is None or not worker.is_alive()):
+            self.draft.cleanup()
+            self.draft = None
 
-    def _run_remote(self, rounds, remote):
+    def _run_remote(self, rounds, remote, seed=None, seed_name=None, seed_rating=None):
         from remote_compute import clean_training_snapshot
 
         process = None
@@ -617,7 +771,11 @@ class Training:
         outcome = "failed"
         error = "远程训练未完成。请检查 SSH 别名、远程环境和工作进程。"
         try:
-            process = remote.training(rounds)
+            if self.manual_submit:
+                process = remote.training(rounds, seed, seed_name, seed_rating, draft=True)
+            else:
+                process = (remote.training(rounds, seed, seed_name, seed_rating)
+                           if seed is not None else remote.training(rounds))
             with self.lock:
                 self.process = process
                 cancelled = self.cancel.is_set()
@@ -625,6 +783,11 @@ class Training:
                 self._signal_remote_stop(process)
             while line := process.stdout.readline(65537):
                 snapshot = clean_training_snapshot(line, rounds)
+                if self.manual_submit:
+                    snapshot["checkpoint"] = ""
+                    if snapshot["phase"] in ("finished", "cancelled"):
+                        self._learning(stage="transfer")
+                        snapshot["checkpoint"] = self._receive_weights(process.stdout, snapshot["metrics"])
                 with self.lock:
                     if not self.cancel.is_set() or snapshot["phase"] not in ("running", "stopping"):
                         self.state.update(**{key: value for key, value in snapshot.items() if key != "phase"})
@@ -643,10 +806,33 @@ class Training:
                 process.stdin.close()
             with self.lock:
                 self.process = None
-                if self.cancel.is_set() and outcome == "failed":
+                if self.cancel.is_set() and outcome == "failed" and not (self.manual_submit and self.state["metrics"]):
                     outcome = "cancelled"
                 self._finish_locked(outcome, error=error if outcome == "failed" else "",
                                     elapsed=max(self.state["elapsed"], int(time.monotonic() - started)))
+
+    def _receive_weights(self, stream, metrics):
+        index = best_round(metrics)
+        latest = ""
+        if index:
+            header = stream.readline(80).split()
+            if len(header) != 3 or header[:2] != [b"weight", str(index).encode()]:
+                raise ValueError("远端权重序号无效")
+            size = int(header[2])
+            if not 0 < size <= 32 * 1024 * 1024:
+                raise ValueError("远端权重大小无效")
+            path = self.work_dir / f"{self.run_id}-latest.pt"
+            with path.open("xb") as dest:
+                while size:
+                    chunk = stream.read(min(size, 65536))
+                    if not chunk:
+                        raise ValueError("远端权重传输中断")
+                    dest.write(chunk)
+                    size -= len(chunk)
+            latest = OUTPUT_RELATIVE + path.name
+        if stream.readline(80).strip() != b"done":
+            raise ValueError("远端训练结果不完整")
+        return latest
 
     def _round_data(self, net, rng, started):
         positions = [Position() for _ in range(GAMES)]
@@ -660,14 +846,17 @@ class Training:
             if self.cancel.is_set():
                 return None
             active = [i for i, position in enumerate(positions) if not position.ended]
-            roots = searches(net, [positions[i] for i in active], VISITS, rng)
+            visits = VISITS * 2 if self.device.type == "cuda" else VISITS
+            # 同步对局中所有未结束的棋盘手数相同，过了开局同时关闭噪声和抽样。
+            explore = len(histories[active[0]]) < SAMPLE_PLIES
+            roots = searches(net, [positions[i] for i in active], visits, rng if explore else None)
             for i, root in zip(active, roots):
                 position = positions[i]
                 policy = np.zeros(CELLS, dtype=np.float32)
                 for move, child in root.children.items():
                     policy[move] = child.count
                 policy /= policy.sum()
-                move = int(rng.choice(CELLS, p=policy))
+                move = int(rng.choice(CELLS, p=policy)) if explore else best(root)
                 histories[i].append((encode(position), policy, position.turn))
                 positions[i] = position.play(move)
                 if i == 0:
@@ -712,7 +901,10 @@ class Training:
                                     RATING_REFERENCE)
             with self.lock:
                 seed_rating = self.state["seedRating"]
-            optimizer = torch.optim.AdamW(net.parameters(), lr=0.002)
+            learning_rate = FINE_TUNE_LR if seed else SCRATCH_LR
+            optimizer = torch.optim.AdamW(net.parameters(), lr=learning_rate)
+            # 仅晋级模型负责生产数据。训练器在整个任务内保留权重和优化器状态。
+            initial_net = previous = deepcopy(net).eval()
             self._update(learner={
                 "architecture": dict(net.config), "device": next(net.parameters()).device.type,
                 "learningRate": optimizer.param_groups[0]["lr"], "checkpointRound": 0,
@@ -720,30 +912,34 @@ class Training:
                 "positionsPerSecond": None, "latestBatch": None,
             })
             metrics = []
-            sample_count = updates = 0
+            sample_count = updates = accepted_round = 0
+            replay = deque(maxlen=REPLAY_ROUNDS)
             for index in range(1, rounds + 1):
                 self._update(board=[0] * CELLS, last=None, learning={
                     "stage": "selfplay", "round": index, "games": 0, "gameTotal": GAMES,
                     "positions": 0, "batches": 0, "batch": 0, "example": None,
                 })
-                data = self._round_data(net, rng, started)
+                data = self._round_data(previous, rng, started)
                 if data is None or self.cancel.is_set():
                     break
-                previous = deepcopy(net).eval()
-                if index == 1:
-                    initial_net = previous
                 net.train()
+                if seed:
+                    freeze_batch_norm(net)
+                training_data, replay_count = replay_sample(data, replay, rng)
+                replay.append(data)
                 policy_total, value_total = 0.0, 0.0
-                groups = np.array_split(rng.permutation(len(data)), (len(data) + 63) // 64)
+                groups = np.array_split(rng.permutation(len(training_data)),
+                                        (len(training_data) + 63) // 64)
                 endings = [result for _, _, result in data]
                 targets = [endings.count(result) for result in (-1, 0, 1)]
-                self._learning(stage="update", batches=len(groups), targets=targets)
+                self._learning(stage="update", batches=len(groups), targets=targets, replay=replay_count)
                 for batch, group in enumerate(groups, 1):
                     if self.cancel.is_set():
                         break
-                    boards, policies, results = zip(*(data[i] for i in group))
-                    logits, values = net(torch.from_numpy(np.stack(boards)).to(self.device))
-                    policy_loss = -(torch.from_numpy(np.stack(policies)).to(self.device) * logits.log_softmax(1)).sum(1).mean()
+                    boards, policies, results = zip(*(training_data[i] for i in group))
+                    planes, targets_policy = augment_batch(boards, policies, rng)
+                    logits, values = net(torch.from_numpy(planes).to(self.device))
+                    policy_loss = -(torch.from_numpy(targets_policy).to(self.device) * logits.log_softmax(1)).sum(1).mean()
                     value_loss = F.mse_loss(values, torch.tensor(results, dtype=torch.float32, device=self.device))
                     loss = policy_loss + value_loss
                     if not torch.isfinite(loss).item():
@@ -763,53 +959,87 @@ class Training:
                                                      "policy": policy_batch, "value": value_batch}})
                 if self.cancel.is_set():
                     break
+                outcomes = {"win": "W", "draw": "D", "loss": "L"}
+                self._learning(stage="evaluate")
+                gate = gate_match(net.eval(), previous, self.cancel)
+                gate_rate = None
+                accepted = True
+                if gate is not None and not self.cancel.is_set():
+                    gate_rate = (gate.count("W") + gate.count("D") / 2) / len(gate)
+                    accepted = gate_rate >= GATE_MIN_RATE
+                cancelled = self.cancel.is_set() or gate is None
+                if cancelled and self.manual_submit:
+                    break
+                save_candidate = accepted or cancelled
+                if accepted and not cancelled:
+                    previous = deepcopy(net).eval()
                 self._learning(stage="save")
-                self.output.mkdir(parents=True, exist_ok=True)
-                if _is_link(self.output):
-                    raise OSError("Invalid training output")
-                checkpoint = self.output / f"{self.run_id}-latest.pt"
-                temporary = checkpoint.with_suffix(".tmp")
-                try:
-                    torch.save({"rules": RULES["gomoku"], "config": net.config,
-                                "weights": {name: tensor.cpu() for name, tensor in net.state_dict().items()},
-                                "round": index}, temporary)
-                    if index > 1:
-                        archive = self.output / f"{self.run_id}-r{index - 1}.pt"
-                        with checkpoint.open("rb") as source, archive.open("xb") as dest:
-                            shutil.copyfileobj(source, dest)
-                    temporary.replace(checkpoint)
-                finally:
-                    temporary.unlink(missing_ok=True)
-                metrics = [*metrics, {"round": index, "policy": policy_total / len(data),
-                                      "value": value_total / len(data)}]
+                checkpoint = self.work_dir / f"{self.run_id}-latest.pt"
+                checkpoint_value = self.state["checkpoint"]
+                if save_candidate:
+                    self.output.mkdir(parents=True, exist_ok=True)
+                    if _is_link(self.output):
+                        raise OSError("Invalid training output")
+                    temporary = checkpoint.with_suffix(".tmp")
+                    try:
+                        torch.save({"rules": RULES["gomoku"], "config": net.config,
+                                    "weights": {name: tensor.cpu() for name, tensor in net.state_dict().items()},
+                                    "round": index}, temporary)
+                        if accepted_round:
+                            archive = self.work_dir / f"{self.run_id}-r{accepted_round}.pt"
+                            with checkpoint.open("rb") as source, archive.open("xb") as dest:
+                                shutil.copyfileobj(source, dest)
+                        temporary.replace(checkpoint)
+                    finally:
+                        temporary.unlink(missing_ok=True)
+                    accepted_round = index
+                    checkpoint_value = f"{OUTPUT_RELATIVE}{checkpoint.name}"
+                row = {"round": index, "policy": policy_total / len(training_data),
+                       "value": value_total / len(training_data), "replay": replay_count}
+                if gate is not None:
+                    row.update(match=gate, accepted=accepted, gateScoreRate=gate_rate)
+                metrics = [*metrics, row]
                 sample_count += len(data)
                 with self.lock:
                     self.state.update(metrics=metrics, games=index * GAMES, samples=sample_count,
-                                      checkpoint=f"{OUTPUT_RELATIVE}{checkpoint.name}",
+                                      checkpoint=checkpoint_value,
                                       elapsed=int(time.monotonic() - started),
-                                      learning={**self.state["learning"], "stage": "evaluate"},
-                                      learner={**self.state["learner"], "checkpointRound": index})
-                outcomes = {"win": "W", "draw": "D", "loss": "L"}
+                                      learning={**self.state["learning"],
+                                                "stage": "complete" if cancelled or not accepted else "evaluate"},
+                                      learner={**self.state["learner"], "checkpointRound": accepted_round,
+                                               "replaySamples": replay_count})
+                if cancelled:
+                    break
+                if not accepted:
+                    metrics = rated_metrics_v2(metrics, seed_rating, reference_rating)
+                    self._update(metrics=metrics, elapsed=int(time.monotonic() - started))
+                    self._learning(stage="complete")
+                    continue
+                evaluation = {"match": gate, "vsSeed": gate[:2 * len(RATING_OPENINGS)]}
                 try:
-                    games = paired_games(net.eval(), previous, OPENINGS, VISITS, self.cancel)
-                    match = "".join(outcomes[game["result"]] for game in games)
-                    evaluation = {"match": match, "vsSeed": match}
                     if index > 1 and not self.cancel.is_set():
-                        initial_games = paired_games(net, initial_net, OPENINGS, VISITS, self.cancel)
-                        evaluation["vsSeed"] = "".join(outcomes[game["result"]] for game in initial_games)
+                        initial_games = paired_games(net, initial_net, RATING_OPENINGS, VISITS, self.cancel)
+                        if initial_games is not None:
+                            evaluation["vsSeed"] = "".join(outcomes[game["result"]] for game in initial_games)
                     if not self.cancel.is_set():
-                        evaluation["random"] = random_benchmark_games(deepcopy(net).cpu(), self.cancel)
+                        random_results = random_benchmark_games(deepcopy(net).cpu(), self.cancel)
+                        if random_results:
+                            evaluation["random"] = random_results
                     if reference is not None and not self.cancel.is_set():
                         if index == 1:
                             builtin = next((n for n in BUILTIN_RESULTS if seed == BUILTINS / f"round-{n:05}.pt"), None)
-                            evaluation["initial"] = (BUILTIN_RESULTS[builtin] if builtin else
-                                                     benchmark_games(deepcopy(previous).cpu(), reference, self.cancel))
+                            initial_results = (BUILTIN_RESULTS[builtin] if builtin else
+                                               benchmark_games(deepcopy(initial_net).cpu(), reference, self.cancel))
+                            if initial_results:
+                                evaluation["initial"] = initial_results
                         if not self.cancel.is_set():
                             # Rate the saved file, not a potentially different in-memory network.
                             candidate, saved_round = load_net(checkpoint)
                             if saved_round != index:
                                 raise ValueError("Unexpected checkpoint round")
-                            evaluation["reference"] = benchmark_games(candidate, reference, self.cancel)
+                            reference_results = benchmark_games(candidate, reference, self.cancel)
+                            if reference_results:
+                                evaluation["reference"] = reference_results
                 except RuntimeError:
                     if not self.cancel.is_set():
                         raise

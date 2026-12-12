@@ -1,4 +1,4 @@
-"""自由五子棋的策略价值网络（9 路兼容版 + 原生多尺寸 FCN）、局部裁剪、VCF 战术算杀与 PUCT。"""
+"""自由五子棋的策略价值网络（9 路兼容版 + 原生多尺寸 FCN）、全合法点 PUCT 搜索与独立战术分析。"""
 import math
 import time
 from dataclasses import dataclass, field
@@ -247,10 +247,7 @@ def tactical_move(state, max_depth=8, time_limit=0.08):
 
 
 def choose_move(net, state, visits=64):
-    """高层选点入口：优先即时战术与 VCF 算杀，否则执行 MCTS 搜索。"""
-    move = tactical_move(state)
-    if move is not None:
-        return move
+    """对局仅根据网络和搜索访问次数选点。"""
     return best(searches(net, [state], visits)[0])
 
 
@@ -295,15 +292,10 @@ def _search_same_size(net, positions, visits, rng=None, *, max_time=0, explorati
             logits, values = predict_15(net, planes) if size == 15 else net(planes)
             for (state, node, path), scores, value in zip(pending, logits.cpu().numpy(), values.cpu().tolist()):
                 valid = state.legal_moves
-                if size == 15:
-                    if len(valid) == cells:
-                        valid = [cells // 2]
-                    else:
-                        valid_set = set(valid)
-                        w_self = [p for p in wins(state, state.turn) if p in valid_set]
-                        w_opp = [p for p in wins(state, -state.turn) if p in valid_set]
-                        valid = w_self or w_opp or local_candidates(state, radius=2)
                 scores = scores[valid]
+                # 自对弈开局软化过度集中的先验，让搜索有机会探索低概率合法点。
+                if step == 0 and rng is not None:
+                    scores = scores / 2.0
                 probs = np.exp(scores - scores.max())
                 probs /= probs.sum()
                 if step == 0 and rng is not None:
