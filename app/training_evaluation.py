@@ -285,7 +285,7 @@ class TrainingEvaluation:
                           trainingSizes=[board_size],
                           visitsPerMove=visits, elapsed=elapsed,
                           results=cleaned, saved=True,
-                          **_summary(cleaned, random_results))
+                          **_summary(cleaned, random_results, version=version))
         except (OSError, TypeError, KeyError, ValueError, RecursionError):
             return None
 

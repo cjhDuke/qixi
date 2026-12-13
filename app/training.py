@@ -70,7 +70,7 @@ RATING_REFERENCE = 1500
 RATING_RANDOM_SEED = 0x51495849
 RATING_MIN = 100
 RATING_MAX = 3000
-RATING_VERSION = 2
+RATING_VERSION = 3
 BUILTINS = Path(__file__).resolve().parent / "models" / "gomoku-checkpoints"
 REFERENCE = BUILTINS / "round-00200.pt"
 BUILTIN_OPPONENTS = {20: "初级 · 第20轮", 80: "中级 · 第80轮", 200: "高级 · 第200轮"}
@@ -770,9 +770,12 @@ class Training:
         with self.lock:
             self.remote = remote
 
-    def start(self, rounds, seed=None, seed_name=None, seed_rating=None, board_size=None):
+    def start(self, rounds, seed=None, seed_name=None, seed_rating=None, board_size=None, *,
+              profile_id=None):
         if type(rounds) is not int or not 1 <= rounds <= MAX_ROUNDS:
             raise ValueError("训练轮数须为 1–20 的整数。")
+        if profile_id is not None and profile_id != PROFILE_ID:
+            raise ValueError("训练方案无效，请更新棋习后重试。")
         loaded = load_net(seed)[0] if seed else None
         if loaded is not None and not isinstance(loaded, FCNNetwork):
             raise ValueError("混训只接受全卷积（FCN）起始权重，请改选新版自训模型或从零训练。")
@@ -806,7 +809,7 @@ class Training:
                           "round": 1, "completedInRound": 0,
                           "games": 0, "samples": 0, "metrics": [],
                           "board": [0] * (board_size * board_size),
-                          "boardSize": board_size, "gameId": "", "ply": 0, "last": None,
+                          "boardSize": board_size, "gameId": None, "ply": 0, "last": None,
                           "gamesBySize": {size: 0 for size in TRAINING_SIZES},
                           "checkpoint": "", "elapsed": 0,
                           "ratingAnchor": RATING_ANCHOR, "seedRating": seed_rating,
@@ -822,7 +825,8 @@ class Training:
             self.started_at = datetime.now(timezone.utc)
             self.remote_run = remote is not None
             self.state["compute"] = remote.alias if remote else "本机"
-            target, args = ((self._run_remote, (rounds, remote, seed, seed_name, seed_rating, board_size))
+            target, args = ((self._run_remote, (rounds, remote, seed, seed_name, seed_rating, board_size,
+                                                profile_id))
                             if remote else (self._run, (rounds, seed, board_size)))
             worker = threading.Thread(target=target, args=args, daemon=True)
             try:
@@ -837,7 +841,7 @@ class Training:
                       "trainingSizes": [], "playableSizes": list(PLAYABLE_SIZES),
                       "rounds": 0, "round": 0, "completedInRound": 0,
                       "games": 0, "samples": 0, "metrics": [], "board": [],
-                      "boardSize": 0, "gameId": "", "ply": 0, "last": None,
+                      "boardSize": 0, "gameId": None, "ply": 0, "last": None,
                       "gamesBySize": {}, "checkpoint": "", "elapsed": 0,
                       "learning": None, "learner": None}
 
@@ -1045,29 +1049,34 @@ class Training:
             self.draft = None
 
     def _run_remote(self, rounds, remote, seed=None, seed_name=None, seed_rating=None,
-                    board_size=DEFAULT_BOARD_SIZE):
+                    board_size=DEFAULT_BOARD_SIZE, profile_id=None):
         from remote_compute import clean_training_snapshot
 
         process = None
         started = time.monotonic()
         outcome = "failed"
         error = "远程训练未完成。请检查 SSH 别名、远程环境和工作进程。"
+        options = {"board_size": board_size}
+        if profile_id is not None:
+            options.update(profile_id=profile_id, training_sizes=list(TRAINING_SIZES))
+        snapshot_sizes = options.get("training_sizes")
         try:
             if self.manual_submit:
                 process = remote.training(rounds, seed, seed_name, seed_rating, draft=True,
-                                          board_size=board_size)
+                                          **options)
             else:
                 process = (remote.training(rounds, seed, seed_name, seed_rating,
-                                           board_size=board_size)
+                                           **options)
                            if seed is not None else
-                           remote.training(rounds, board_size=board_size))
+                           remote.training(rounds, **options))
             with self.lock:
                 self.process = process
                 cancelled = self.cancel.is_set()
             if cancelled:
                 self._signal_remote_stop(process)
             while line := process.stdout.readline(65537):
-                snapshot = clean_training_snapshot(line, rounds, board_size)
+                snapshot = clean_training_snapshot(line, rounds, board_size,
+                                                   training_sizes=snapshot_sizes)
                 if self.manual_submit:
                     snapshot["checkpoint"] = ""
                     if snapshot["phase"] in ("finished", "cancelled"):
@@ -1144,7 +1153,7 @@ class Training:
                 self.state.update(
                     board=list(partial.get("board") or self.state.get("board") or []),
                     boardSize=partial.get("boardSize", self.state.get("boardSize", 0)),
-                    gameId=str(partial.get("gameId", "")),
+                    gameId=str(partial["gameId"]) if partial.get("gameId") else None,
                     ply=int(partial.get("ply", 0) or 0),
                     last=partial.get("last"),
                     gamesBySize=cumulative,
@@ -1213,7 +1222,7 @@ class Training:
             random_baseline = None
             with _visit_budget():
                 for index in range(1, rounds + 1):
-                    self._update(round=index, completedInRound=0, gameId="", ply=0,
+                    self._update(round=index, completedInRound=0, gameId=None, ply=0,
                                  gamesBySize=dict(games_by_size), learning={
                                      "stage": "selfplay", "round": index, "games": 0,
                                      "gameTotal": GAMES, "positions": 0, "batches": 0,

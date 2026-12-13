@@ -187,7 +187,7 @@ class GrowthTests(unittest.TestCase):
         self.assertEqual(metric["startRating"], 1500)
         self.assertEqual(metric["elo"], report["weights"][0]["rating"])
         self.assertEqual(metric["delta"], metric["elo"] - 1500)
-        self.assertEqual(metric["ratingVersion"], 2)
+        self.assertEqual(metric["ratingVersion"], 3)
         self.assertEqual(len(metric["random"]), 12)
         self.assertIn(len(metric["match"]), (12, 36))
         self.assertEqual(metric["vsSeed"], metric["match"][:12])
@@ -208,7 +208,7 @@ class GrowthTests(unittest.TestCase):
                 row = report["metrics"][i - 1]
                 self.assertIn(len(row["match"]), (12, 36))
                 self.assertEqual(len(row["vsSeed"]), 12)
-                self.assertEqual(row["ratingVersion"], 2)
+                self.assertEqual(row["ratingVersion"], 3)
                 self.assertEqual(len(row["random"]), 12)
                 self.assertEqual(row["randomScoreRate"],
                                  (row["random"].count("W") + row["random"].count("D") / 2)
@@ -234,7 +234,7 @@ class GrowthTests(unittest.TestCase):
             self.assertIn("benchmark", weights[0])
             self.assertIn("randomWins", weights[0]["benchmark"])
             self.assertNotIn("benchmark", weights[-1])
-            self.assertTrue((self.root / f"{run}-r1-rating-v2.json").is_file())
+            self.assertTrue((self.root / f"{run}-r1-rating-v3.json").is_file())
             seed = trained_checkpoint(self.training, run, 1)[1]
             original = seed.read_bytes()
             with patch("training.GAMES", 1), patch("training.VISITS", 2), \
@@ -259,7 +259,7 @@ class GrowthTests(unittest.TestCase):
         restarted = TrainingEvaluation(Training(self.root))
         self.assertEqual(restarted.snapshot(run)["rounds"], 200)
         self.assertEqual(restarted.reports()[0]["weights"][0]["benchmark"]["scoreRate"], .5)
-        self.assertEqual(restarted.snapshot(run)["ratingVersion"], 2)
+        self.assertEqual(restarted.snapshot(run)["ratingVersion"], 3)
         self.assertEqual(len(restarted.snapshot(run)["randomResults"]), 12)
         self.assertIsNotNone(restarted.snapshot(run)["rating"])
         with patch("training_evaluation.VISITS", 1):
@@ -468,7 +468,15 @@ class GrowthTests(unittest.TestCase):
                 self.assertTrue(self.finish(self.evaluation)["saved"])
             self.assertEqual(legacy.read_bytes(), before)
             catalog = self.evaluation.models()
-            custom_item, = [model for model in catalog if model["kind"] == "custom"]
-            self.assertEqual((custom_item["file"], custom_item["rating"]), (name, None))
+            merged, = [model for model in catalog
+                       if any(source.get("kind") == "custom"
+                              for source in model.get("sources", []))]
+            custom_source, = [source for source in merged["sources"]
+                              if source.get("kind") == "custom"]
+            self.assertEqual(custom_source["file"], name)
+            self.assertEqual({source["kind"] for source in merged["sources"]},
+                             {"builtin", "upload", "custom"})
+            self.assertEqual(merged["rating"],
+                             self.evaluation.snapshot(uploaded["id"])["rating"])
             with self.assertRaises(ValueError):
                 custom_checkpoint("../outside.pt")
