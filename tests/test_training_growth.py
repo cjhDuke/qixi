@@ -451,7 +451,7 @@ class GrowthTests(unittest.TestCase):
         name = "manual-checkpoint.pt"
         (custom / name).write_bytes(BASELINE.read_bytes())
         with patch("training_evaluation.CUSTOM_ROOT", custom):
-            self.assertEqual(custom_checkpoint(name), custom / name)
+            self.assertEqual(custom_checkpoint(name), (custom / name).resolve(strict=True))
             uploaded = self.training.upload(BASELINE)
             legacy = self.root / f"{uploaded['id']}-rating.json"
             legacy.write_text('{"version":1}', encoding="utf-8")
