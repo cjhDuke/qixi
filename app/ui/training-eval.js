@@ -12,7 +12,7 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
   const play = byId("checkpoint-eval-play");
   const report = byId("checkpoint-eval-report");
   const path = "/api/training-evaluation";
-  let location, saved = [], selected = "", statusData, busy = false, playing = false;
+  let location, saved = [], selected = "", statusData, busy = false, busyAction = "", playing = false;
   let seq = 0, timer, error = "", optionsKey, resultKey;
   const phases = {
     idle: "",
@@ -28,6 +28,19 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
   const archive = () => round === (selectedRun()?.checkpointRound ?? selectedRun()?.completedRounds) ? undefined : round;
   const canUse = run => Boolean(selectedWeight(run) && run?.checkpoint && run.location === "local" && run.completedRounds > 0
     && ["finished", "cancelled"].includes(run.status));
+  const runSizes = run => Array.isArray(run?.trainingSizes) && run.trainingSizes.length
+    ? run.trainingSizes.map(Number).filter(size => size >= 9 && size <= 15)
+    : [Number(run?.boardSize) || 9];
+  function sizesLabel(sizes) {
+    const list = [...new Set((Array.isArray(sizes) ? sizes : []).map(Number)
+      .filter(size => size >= 9 && size <= 15))].sort((left, right) => left - right);
+    const use = list.length ? list : [9];
+    if (use.length === 1) return use[0] + " 路";
+    const contiguous = use.every((size, index) => !index || size === use[index - 1] + 1);
+    if (contiguous && use[0] === 9 && use.at(-1) === 15) return "9～15 路";
+    if (contiguous) return use[0] + "～" + use.at(-1) + " 路";
+    return use.map(size => size + " 路").join("、");
+  }
 
   function el(tag, text) {
     const n = document.createElement(tag);
@@ -52,8 +65,10 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
     if (!state || state.status === "idle") return;
     const score = state.scoreRate == null ? "—" : (state.scoreRate * 100).toFixed(1) + "%";
     const randomScore = state.randomScoreRate == null ? "—" : (state.randomScoreRate * 100).toFixed(1) + "%";
+    const ranges = Array.isArray(state.trainingSizes) && state.trainingSizes.length
+      ? state.trainingSizes : runSizes(selectedRun());
     for (const [label,value] of [
-      ["棋盘", (state.boardSize ?? selectedRun()?.boardSize ?? 9) + " 路"],
+      ["训练范围", sizesLabel(ranges)],
       ["比较基准", state.baseline], ["完成对局", state.games + " / " + state.totalGames],
       ["对内置200", state.wins + " 胜 · " + state.draws + " 和 · " + state.losses + " 负"],
       ["内置200得分率", score],
@@ -71,7 +86,7 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
       const table = el("table");
       table.className = "report-table";
       const header = el("tr");
-      for (const column of ["开局", "新权重执色", "结果", "对局手数"]) {
+      for (const column of ["开局", "棋盘", "新权重执色", "结果", "对局手数"]) {
         const th = el("th", column);
         th.scope = "col";
         header.append(th);
@@ -81,7 +96,8 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
       const body = el("tbody");
       for (const row of games) {
         const tr = el("tr");
-        for (const text of [row.opening, row.side === "black" ? "黑" : "白", labels[row.result], row.plies]) {
+        for (const text of [row.opening, row.size ? row.size + " 路" : "—",
+          row.side === "black" ? "黑" : "白", labels[row.result], row.plies]) {
           tr.append(el("td", String(text)));
         }
         body.append(tr);
@@ -91,7 +107,6 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
     };
     drawGames("对内置第 200 轮", state.results);
     drawGames("对随机落子基准", state.randomResults);
-    if (state.ratingAdjustmentReason) setText("checkpoint-eval-status", state.ratingAdjustmentReason);
   }
 
   function render() {
@@ -131,17 +146,25 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
     const delta = rating != null && initial != null ? rating - initial : null;
     const summary = allowed ? [
       location === "report" ? window.qixiWeightName(run, round) : "",
-      (run?.boardSize ?? 9) + " 路",
+      sizesLabel(runSizes(run)),
       rating == null ? "待评估" : rating + " Elo",
       delta == null ? "" : "较起点 " + (delta > 0 ? "+" : "") + delta,
       metric?.match ? "对上一版胜率 " + (metric.winRate * 100).toFixed(0) + "%" : "",
     ].filter(Boolean).join("　·　") : run?.location === "remote" ? "请取回 SSH 权重后导入。"
       : run ? "所选轮次没有可用的本机权重。" : "完成训练或导入 .pt 后即可评估。";
     setText("checkpoint-eval-source", summary);
-    start.textContent = rating == null ? "评估 Elo" : "重新评估 Elo";
-    const message = allowed && state ? phases[state.status] : "";
-    setText("checkpoint-eval-status", error || (allowed && state?.error) || message || "");
+    const submitting = busyAction === "start";
+    start.textContent = submitting ? "正在提交评估…" : rating == null ? "评估 Elo" : "重新评估 Elo";
+    start.setAttribute("aria-busy", String(submitting));
+    stop.textContent = busyAction === "stop" ? "正在停止…" : "停止评估";
+    const busyMessage = busyAction === "start" ? "正在提交模型评估，等待评估服务响应…"
+      : busyAction === "stop" ? "正在停止评估…"
+      : busyAction === "upload" ? "正在导入权重…"
+      : "";
     drawResult(allowed ? state : null);
+    const message = busyMessage || (allowed && state?.error) || (allowed && state?.ratingAdjustmentReason)
+      || (allowed && state ? phases[state.status] : "");
+    setText("checkpoint-eval-status", error || message || "");
   }
 
   function schedule(delay = 750) {
@@ -181,6 +204,7 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
     if (busy || playing || !canUse(selectedRun())) return;
     ++seq;
     busy = true;
+    busyAction = action;
     error = "";
     const runId = selected, index = round;
     render();
@@ -191,6 +215,7 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
       if (selected === runId && round === index) error = err.message;
     } finally {
       busy = false;
+      busyAction = "";
       render();
       schedule(0);
     }
@@ -199,6 +224,7 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
   upload.addEventListener("click", async () => {
     if (busy || playing) return;
     busy = true;
+    busyAction = "upload";
     ++seq;
     error = "";
     render();
@@ -214,6 +240,7 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
       error = err.message;
     } finally {
       busy = false;
+      busyAction = "";
       render();
       schedule(0);
     }

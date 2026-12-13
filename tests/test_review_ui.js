@@ -292,8 +292,8 @@ test("悬停进入、切换、离开恢复原局，且悬停不发送动作", ()
   ui.apply(state);
   assert.equal(ui.last().board, state.board);
   assert.equal(ui.last().reviewCandidates.length, 3); // 停着没有棋盘坐标
-  assert.equal(ui.last().reviewCandidates[0].winrate, 0.4); // 棋盘数字使用黑方胜率
-  assert.equal(ui.last().reviewCandidates[1].winrate, 1);
+  assert.equal(ui.last().reviewCandidates[0].winrate, 0.6); // 棋盘数字使用当前行棋方胜率
+  assert.equal(ui.last().reviewCandidates[1].winrate, 0);
   ui.hover(0);
   assert.equal(ui.last().board, state.variationReview.options[0].preview.board);
   assert.equal(ui.last().reviewCandidates.length, 0);

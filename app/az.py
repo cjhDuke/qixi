@@ -72,18 +72,30 @@ def encode(state):
 
 def load_net(path, device="cpu"):
     data = torch.load(path, map_location="cpu", weights_only=True)
-    if data["rules"] not in (RULES["gomoku"], "freestyle-15"):
-        raise ValueError("权重棋规与当前棋局不匹配")
-    board_size = data.get("boardSize", 9)
-    if board_size not in (9, 15):
-        raise ValueError("权重棋盘尺寸无效")
+    version = data.get("formatVersion", 1)
+    if type(version) is not int or version not in (1, 2):
+        raise ValueError("权重格式版本无效")
     cfg = dict(data["config"])
-    if cfg.get("arch") == "fcn":
+    if version == 2:
+        if data.get("rules") != "freestyle":
+            raise ValueError("权重棋规与当前棋局不匹配")
+        if cfg.get("arch") != "fcn":
+            raise ValueError("混训权重必须使用 FCN 网络")
         net = FCNNetwork(width=cfg["width"], blocks=cfg["blocks"])
+        net.load_state_dict(data["weights"])
+        net.board_size = None
     else:
-        net = Network(**cfg)
-    net.load_state_dict(data["weights"])
-    net.board_size = board_size
+        if data["rules"] not in (RULES["gomoku"], "freestyle-15"):
+            raise ValueError("权重棋规与当前棋局不匹配")
+        board_size = data.get("boardSize", 9)
+        if board_size not in (9, 15):
+            raise ValueError("权重棋盘尺寸无效")
+        if cfg.get("arch") == "fcn":
+            net = FCNNetwork(width=cfg["width"], blocks=cfg["blocks"])
+        else:
+            net = Network(**cfg)
+        net.load_state_dict(data["weights"])
+        net.board_size = board_size
     return net.to(device).eval(), data["round"]
 
 

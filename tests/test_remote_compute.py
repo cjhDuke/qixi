@@ -16,7 +16,6 @@ from az import best, searches
 from coach import eval_gomoku_winrate
 from remote_compute import RemoteCompute, RemoteGomoku, clean_training_snapshot
 from rules import Position
-from training import GAMES
 
 
 class TransportTests(unittest.TestCase):
@@ -125,6 +124,13 @@ class RemoteWorkerTests(unittest.TestCase):
                 with self.subTest(payload=payload), self.assertRaises(ValueError):
                     worker._training_seed(payload)
 
+    def test_worker_capability_marker_follows_the_shipped_profile(self):
+        spec = importlib.util.spec_from_file_location("remote_worker_under_test",
+                                                      ROOT / "tools" / "remote_worker.py")
+        worker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(worker)
+        self.assertIs(worker._mixed_training(), (APP / "training_profile.py").is_file())
+
     def test_stop_does_not_wait_for_request_lock(self):
         net = RemoteGomoku(RemoteCompute("localhost-test"), "f" * 64, "round-00020.pt")
         with patch("remote_compute.subprocess.Popen") as launch:
@@ -138,7 +144,7 @@ class RemoteWorkerTests(unittest.TestCase):
     def test_real_worker_training_round_without_ssh(self):
         script = ("import sys; from pathlib import Path; sys.path.insert(0, 'tools'); "
                   "import remote_worker, training, torch; torch.set_num_threads(1); "
-                  "training.GATE_MIN_RATE = 0; "
+                  "training.GAMES = training.VISITS = 1; training.GATE_MIN_RATE = 0; "
                   "remote_worker.APP = Path(sys.argv[1]); remote_worker.training()")
         with (tempfile.TemporaryDirectory() as folder,
               tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr,
@@ -164,8 +170,8 @@ class RemoteWorkerTests(unittest.TestCase):
             learning = final["learning"]
             self.assertEqual(learning["stage"], "complete")
             self.assertEqual(sum(learning["targets"]), final["samples"])
-            self.assertEqual(learning["example"]["move"], final["last"])
-            self.assertEqual((final["phase"], final["games"], len(final["metrics"])), ("finished", GAMES, 1))
+            self.assertIsNotNone(final["last"])
+            self.assertEqual((final["phase"], final["games"], len(final["metrics"])), ("finished", 1, 1))
             self.assertTrue(final["samples"] > 0)
             checkpoint = final["checkpoint"].rsplit("/", 1)[-1]
             self.assertTrue((Path(folder) / "runs" / "local-training" / checkpoint).is_file())
@@ -178,6 +184,9 @@ class RemoteWorkerTests(unittest.TestCase):
                   "import remote_worker, training, torch; torch.set_num_threads(1); "
                   "training.GAMES = training.VISITS = training.RATING_VISITS = 1; "
                   "training.GATE_MIN_RATE = 0; "
+                  "training.random_benchmark_games = lambda *args: 'W'*12; "
+                  "training.gate_match = lambda *args: 'W'*12; "
+                  "training.benchmark_games = lambda *args: 'D'*12; "
                   "remote_worker.ROOT = Path(sys.argv[1]); "
                   "remote_worker.APP = Path(sys.argv[1]) / 'app'; remote_worker.training()")
         with (tempfile.TemporaryDirectory() as folder,

@@ -230,8 +230,6 @@
   <div class="training-room-launch" role="region" aria-label="训练操作">
     <div id="room-go-controls" hidden><div id="glass-contribution-controls"></div></div>
     <div id="room-gomoku-controls" class="training-actions">
-      <label for="training-board-size">棋盘</label>
-      <select id="training-board-size"><option value="9">9 路</option><option value="15">15 路</option></select>
       <label for="training-seed">起始模型</label>
       <select id="training-seed" disabled><option value="">从零训练 · 随机初始化</option></select>
       <label for="training-rounds">轮数</label>
@@ -331,7 +329,6 @@
     <header class="report-heading">
       <div><h1 class="report-title">训练报告</h1><p>本次训练、保存位置与模型评测</p></div>
       <div class="report-heading-actions">
-        <label>棋盘 <select id="report-board-size" aria-label="训练棋盘尺寸"><option value="9">9 路</option><option value="15">15 路</option></select></label>
         <button class="glass-control dashboard-jump" id="report-open-training" type="button">返回训练现场</button>
       </div>
     </header>

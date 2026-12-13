@@ -1,5 +1,6 @@
 """Opt-in, CPU-only head-to-head checks of app-owned Gomoku checkpoints."""
 from copy import deepcopy
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -12,7 +13,7 @@ from recycle_bin import recycle_file
 from training import (
     BOARD_SIZES, DEFAULT_BOARD_SIZE, RATING_ANCHOR, RATING_OPENINGS as OPENINGS,
     RATING_REFERENCE, RATING_VERSION, RATING_VISITS as VISITS, REFERENCE, builtin_models,
-    calibrated_rating, openings_for, paired_games, performance, random_games,
+    calibrated_rating, performance,
 )
 
 
@@ -21,9 +22,15 @@ BASELINE_NAME = "内置第 200 轮"
 BASELINE_ROUND = 200
 MAX_WEIGHTS = 32 * 1024 * 1024
 MAX_RESULT = 32 * 1024
+RATING_VERSION_V3 = 3
+RATING_SIZES = (9, 15)
+RATING_GAMES = 12
+TOTAL_GAMES = RATING_GAMES * 2
 RUN_ID = re.compile(r"[a-f0-9]{12}")
 CUSTOM_WEIGHT = re.compile(r"[^/\\\x00-\x1f]{1,255}\.pt", re.IGNORECASE)
 CUSTOM_ROOT = Path(__file__).resolve().parent / "models" / "gomoku-custom"
+SIZE_SUFFIX = re.compile(r"\s*(?:[·•\-—|]\s*)?[（(]?\s*(?:9|15)\s*路\s*[)）]?\s*$")
+_DIGESTS = {}
 
 
 def _regular(path, root, limit):
@@ -32,13 +39,13 @@ def _regular(path, root, limit):
     return 0 < path.stat().st_size <= limit
 
 
-def _summary(results, random_results=None):
+def _summary(results, random_results=None, version=RATING_VERSION):
     wins = sum(result["result"] == "win" for result in results)
     draws = sum(result["result"] == "draw" for result in results)
     losses = len(results) - wins - draws
-    reference = "".join(r["result"][0].upper() for r in results) if len(results) == 12 else None
+    reference = "".join(r["result"][0].upper() for r in results) if len(results) == RATING_GAMES else None
     random = ("".join(r["result"][0].upper() for r in random_results)
-              if random_results is not None and len(random_results) == 12 else None)
+              if random_results is not None and len(random_results) == RATING_GAMES else None)
     rating = calibrated_rating(reference, random) if reference is not None else {
         "rating": None, "rawRating": None, "ratingAdjustment": 0, "ratingAdjustmentReason": ""}
     random_wins = sum(result["result"] == "win" for result in random_results or [])
@@ -47,7 +54,7 @@ def _summary(results, random_results=None):
         **_state_defaults(), "rating": rating["rating"], "rawRating": rating["rawRating"],
         "ratingAdjustment": rating["ratingAdjustment"],
         "ratingAdjustmentReason": rating["ratingAdjustmentReason"],
-        "ratingVersion": RATING_VERSION if random is not None else 1,
+        "ratingVersion": version if random is not None else 1,
         "ratingAnchor": RATING_ANCHOR, "referenceRating": _reference_rating(),
         "games": len(results), "wins": wins, "draws": draws, "losses": losses,
         "scoreRate": (wins + draws / 2) / len(results) if results else None,
@@ -74,12 +81,74 @@ def _reference_rating():
                 RATING_REFERENCE)
 
 
+def _display_name(name):
+    """Drop board-size suffixes from generated catalog names."""
+    if not isinstance(name, str):
+        return name
+    cleaned = SIZE_SUFFIX.sub("", name).strip()
+    return cleaned or name
+
+
+def _digest(path):
+    try:
+        if path is None or path.is_symlink() or not path.is_file():
+            return None
+        stat = path.stat()
+        key = (str(path), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+        if key in _DIGESTS:
+            return _DIGESTS[key]
+        with path.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if len(_DIGESTS) >= 256:
+            _DIGESTS.clear()
+        _DIGESTS[key] = digest
+        return digest
+    except OSError:
+        return None
+
+
+def _model_rank(model):
+    return (model.get("rating") is not None,
+            (model.get("ratingVersion") or 0) >= RATING_VERSION_V3,
+            bool(model.get("evaluable")), bool(model.get("playable")))
+
+
+def _model_source(model):
+    return {key: model[key] for key in ("id", "kind", "runId", "round", "file", "name")
+            if key in model}
+
+
+def _merge_models(catalog):
+    """Merge catalog rows that point at the same weight file (sha256)."""
+    merged, seen = [], {}
+    for model, path in catalog:
+        digest = _digest(path)
+        if digest is None:
+            merged.append(model)
+            continue
+        kept = seen.get(digest)
+        if kept is None:
+            entry = dict(model)
+            entry["sources"] = [_model_source(model)]
+            seen[digest] = entry
+            merged.append(entry)
+            continue
+        kept["sources"].append(_model_source(model))
+        if _model_rank(model) > _model_rank(kept):
+            sources = kept["sources"]
+            kept.clear()
+            kept.update(model)
+            kept["sources"] = sources
+    return merged
+
+
 def _state(run_id="", status="idle", **extra):
     return {"runId": run_id, "status": status, "rounds": 0,
             "boardSize": DEFAULT_BOARD_SIZE,
             "baseline": BASELINE_NAME + " + 随机落子基准",
             "visitsPerMove": VISITS, **_summary([]),
-            "totalGames": len(OPENINGS) * 4, "elapsed": 0, "results": [],
+            "trainingSizes": list(RATING_SIZES),
+            "totalGames": TOTAL_GAMES, "elapsed": 0, "results": [],
             "saved": False, "error": "", **extra}
 
 
@@ -148,9 +217,9 @@ class TrainingEvaluation:
         self.index = None
 
     @staticmethod
-    def _result_name(run_id, index, legacy=False):
+    def _result_name(run_id, index, legacy=False, version=RATING_VERSION_V3):
         suffix = "" if index is None else f"-r{index}"
-        kind = "evaluation" if legacy else "rating-v2"
+        kind = "evaluation" if legacy else f"rating-v{version}"
         return f"{run_id}{suffix}-{kind}.json"
 
     def _paths(self, run_id, index=None):
@@ -159,9 +228,9 @@ class TrainingEvaluation:
 
     def _load(self, run_id, index=None, board_size=DEFAULT_BOARD_SIZE):
         try:
-            if type(board_size) is not int or board_size not in BOARD_SIZES:
-                return None
             root, path = self._paths(run_id, index)
+            if not path.exists():
+                path = root / self._result_name(run_id, index, version=2)
             if not path.exists():
                 path = root / f"{run_id}{'' if index is None else f'-r{index}'}-rating.json"
             if not path.exists():
@@ -174,14 +243,30 @@ class TrainingEvaluation:
                 return None
             payload = json.loads(raw)
             version = payload["version"]
-            if payload["runId"] != run_id or version not in (1, 2):
-                return None
-            if payload.get("boardSize", board_size) != board_size:
+            if payload["runId"] != run_id or version not in (1, 2, RATING_VERSION_V3):
                 return None
             rounds, elapsed, visits = (payload[key] for key in ("rounds", "elapsed", "visitsPerMove"))
             if (type(rounds) is not int or not 0 <= rounds <= 10**9 or (index is not None and rounds != index)
                     or type(elapsed) not in (int, float)
                     or not 0 <= elapsed <= 86400 or type(visits) is not int or not 1 <= visits <= 128):
+                return None
+            if version == RATING_VERSION_V3:
+                sizes = payload.get("trainingSizes")
+                if (not isinstance(sizes, list) or not 1 <= len(sizes) <= len(RATING_SIZES)
+                        or any(type(size) is not int or size not in RATING_SIZES for size in sizes)
+                        or len(set(sizes)) != len(sizes)):
+                    return None
+                cleaned = self._clean_v3_results(payload["results"])
+                random_results = self._clean_v3_results(payload.get("randomResults"))
+                if cleaned is None or random_results is None:
+                    return None
+                return _state(run_id, "finished", rounds=rounds, boardSize=None,
+                              trainingSizes=sorted(sizes), visitsPerMove=visits, elapsed=elapsed,
+                              results=cleaned, saved=True,
+                              **_summary(cleaned, random_results, version=RATING_VERSION_V3))
+            if type(board_size) is not int or board_size not in BOARD_SIZES:
+                return None
+            if payload.get("boardSize", board_size) != board_size:
                 return None
             results = payload["results"]
             if not isinstance(results, list) or len(results) not in (4, len(OPENINGS) * 2):
@@ -197,9 +282,10 @@ class TrainingEvaluation:
                 if random_results is None or len(random_results) != len(OPENINGS) * 2:
                     return None
             return _state(run_id, "finished", rounds=rounds, boardSize=board_size,
+                          trainingSizes=[board_size],
                           visitsPerMove=visits, elapsed=elapsed,
                           results=cleaned, saved=True,
-                          **_summary(cleaned, random_results))
+                          **_summary(cleaned, random_results, version=version))
         except (OSError, TypeError, KeyError, ValueError, RecursionError):
             return None
 
@@ -219,6 +305,28 @@ class TrainingEvaluation:
                     type(plies) is not int or not len(OPENINGS[opening - 1]) <= plies <= cells):
                 return None
             cleaned.append({"opening": opening, "side": side, "result": result, "plies": plies})
+        return cleaned
+
+    @staticmethod
+    def _clean_v3_results(results):
+        if not isinstance(results, list) or len(results) != RATING_GAMES:
+            return None
+        cleaned = []
+        for i, row in enumerate(results):
+            if not isinstance(row, dict):
+                return None
+            opening, side, result, plies, size = (
+                row.get(key) for key in ("opening", "side", "result", "plies", "size"))
+            if (type(size) is not int or size not in RATING_SIZES or type(opening) is not int
+                    or opening != i // 2 + 1 or side != ("black" if i % 2 == 0 else "white")
+                    or result not in ("win", "loss", "draw") or type(plies) is not int
+                    or not 4 <= plies <= size * size):
+                return None
+            cleaned.append({"opening": opening, "side": side, "result": result,
+                            "plies": plies, "size": size})
+        if (any(cleaned[i]["size"] != cleaned[i + 1]["size"] for i in range(0, len(cleaned), 2))
+                or sum(row["size"] == 9 for row in cleaned) != 4):
+            return None
         return cleaned
 
     def _archive_index(self, run_id, index):
@@ -274,6 +382,7 @@ class TrainingEvaluation:
                             weight[key] = metric[key]
                 names_for_result = (
                     self._result_name(run_id, index),
+                    self._result_name(run_id, index, version=2),
                     f"{run_id}{'' if index is None else f'-r{index}'}-rating.json",
                     self._result_name(run_id, index, legacy=True),
                 )
@@ -322,7 +431,7 @@ class TrainingEvaluation:
                 if not _regular(path, root, MAX_WEIGHTS):
                     raise ValueError("模型文件已变化，请刷新后重试。")
                 prefix = path.stem.removesuffix("-latest")
-                for suffix in ("rating-v2", "rating", "evaluation"):
+                for suffix in ("rating-v3", "rating-v2", "rating", "evaluation"):
                     result = root / f"{prefix}-{suffix}.json"
                     if result.exists():
                         if not _regular(result, root, MAX_RESULT):
@@ -353,26 +462,31 @@ class TrainingEvaluation:
             return list(BOARD_SIZES) if (isinstance(architecture, dict)
                                          and architecture.get("arch") == "fcn") else [DEFAULT_BOARD_SIZE]
 
-        models = [{
+        catalog = []
+        catalog.append(({
             "id": "anchor:random", "key": "", "seedKey": "", "kind": "anchor",
             "category": "基准", "name": "随机落子基准", "rating": RATING_ANCHOR,
             "boardSize": None, "sizes": list(BOARD_SIZES),
             "ratingVersion": RATING_VERSION, "ratingSource": "anchor",
             "seedable": True, "playable": False, "evaluable": False,
-        }]
-        models.extend({
+        }, None))
+        catalog.extend(({
             **model, "seedable": True, "playable": True, "evaluable": False,
-        } for model in builtin_models())
+        }, REFERENCE.parent / model["file"]) for model in builtin_models())
+        try:
+            root = _output_root(self.training)
+        except OSError:
+            root = None
         for report in reports:
             for weight in report.get("weights", []):
-                models.append({
+                catalog.append(({
                     "id": f"{report['id']}:{weight['round']}",
                     "key": f"{report['id']}:{weight['round']}",
                     "seedKey": f"{report['id']}:{weight['round']}",
                     "kind": "upload" if report.get("kind") == "upload" else "training",
                     "category": "导入模型" if report.get("kind") == "upload" else "自训模型",
-                    "name": (report.get("label") if report.get("kind") == "upload"
-                             else f"自训 {report['id'][:6]} · 第 {weight['round']} 轮"),
+                    "name": _display_name(report.get("label")) if report.get("kind") == "upload"
+                            else f"自训 {report['id'][:6]} · 第 {weight['round']} 轮",
                     "rating": weight.get("rating"), "ratingVersion": weight.get("ratingVersion", 1),
                     "ratingSource": weight.get("ratingSource", "training"),
                     "ratingAdjustment": weight.get("ratingAdjustment", 0),
@@ -382,14 +496,14 @@ class TrainingEvaluation:
                     "boardSize": report.get("boardSize", DEFAULT_BOARD_SIZE),
                     "sizes": sizes(report.get("architecture")),
                     "seedable": True, "playable": True, "evaluable": True,
-                })
+                }, root / weight["filename"] if root is not None else None))
         try:
             if CUSTOM_ROOT.is_dir() and not CUSTOM_ROOT.is_symlink():
                 for path in sorted(CUSTOM_ROOT.iterdir(), key=lambda item: item.name.casefold()):
                     if (path.is_symlink() or not path.is_file() or not CUSTOM_WEIGHT.fullmatch(path.name)
                             or path.stat().st_size > MAX_WEIGHTS):
                         continue
-                    models.append({
+                    catalog.append(({
                         "id": f"custom:{path.name}", "key": f"custom:{path.name}",
                         "seedKey": f"custom:{path.name}", "kind": "custom",
                         "category": "已导入对局模型", "name": path.name, "file": path.name,
@@ -397,10 +511,10 @@ class TrainingEvaluation:
                         "boardSize": None, "sizes": list(BOARD_SIZES),
                         "ratingSource": "unrated", "seedable": True, "playable": True,
                         "evaluable": False,
-                    })
+                    }, path))
         except OSError:
             pass
-        return models
+        return _merge_models(catalog)
 
     def start(self, run_id, index=None):
         run_id = _valid_id(run_id)
@@ -421,9 +535,9 @@ class TrainingEvaluation:
             self.cancelled.clear()
             self.index = index
             rounds = index or report.get("sourceRound") or report.get("checkpointRound", report["completedRounds"])
-            board_size = report.get("boardSize", DEFAULT_BOARD_SIZE)
-            self.state = _state(run_id, "running", rounds=rounds, boardSize=board_size)
-            worker = threading.Thread(target=self._run, args=(candidate, result_path, run_id, rounds, board_size),
+            self.state = _state(run_id, "running", rounds=rounds, boardSize=None,
+                                trainingSizes=list(RATING_SIZES))
+            worker = threading.Thread(target=self._run, args=(candidate, result_path, run_id, rounds),
                                       daemon=True)
             try:
                 worker.start()
@@ -448,11 +562,17 @@ class TrainingEvaluation:
             self.closed = True
             self.cancelled.set()
 
-    def _matches(self, candidate, baseline, board_size=DEFAULT_BOARD_SIZE):
-        openings = OPENINGS if board_size == DEFAULT_BOARD_SIZE else openings_for(board_size)[0]
-        return paired_games(candidate, baseline, openings, VISITS, self.cancelled, board_size)
+    @staticmethod
+    def _rating_module():
+        import training_rating
+        return training_rating
 
-    def _run(self, candidate_path, result_path, run_id, rounds, board_size=DEFAULT_BOARD_SIZE):
+    def _matches(self, candidate, baseline):
+        rating = self._rating_module()
+        pairs, _ = rating.gate_openings()
+        return rating.mixed_games(candidate, baseline, pairs, lambda size: VISITS, self.cancelled)
+
+    def _run(self, candidate_path, result_path, run_id, rounds):
         started = time.monotonic()
         results = []
         random_results = []
@@ -464,19 +584,16 @@ class TrainingEvaluation:
             baseline, baseline_round = load_net(self.baseline)
             if loaded_round != rounds or baseline_round != BASELINE_ROUND:
                 raise ValueError("Unexpected checkpoint round")
-            for result in self._matches(candidate, baseline, board_size):
+            for result in self._matches(candidate, baseline):
                 results = [*results, result]
-                summary = _summary(results)
-                summary["totalGames"] = len(OPENINGS) * 4
+                summary = _summary(results, version=RATING_VERSION_V3)
                 with self.lock:
                     self.state.update(results=results, elapsed=round(time.monotonic() - started, 3),
                                       **summary)
             if not self.cancelled.is_set():
-                openings = OPENINGS if board_size == DEFAULT_BOARD_SIZE else openings_for(board_size)[0]
-                for result in random_games(deepcopy(candidate).cpu(), self.cancelled, openings, VISITS, board_size):
+                for result in self._rating_module().random_games(deepcopy(candidate).cpu(), self.cancelled):
                     random_results = [*random_results, result]
-                    summary = _summary(results, random_results)
-                    summary["totalGames"] = len(OPENINGS) * 4
+                    summary = _summary(results, random_results, version=RATING_VERSION_V3)
                     with self.lock:
                         self.state.update(elapsed=round(time.monotonic() - started, 3),
                                           **summary)
@@ -487,15 +604,15 @@ class TrainingEvaluation:
                 elapsed = round(time.monotonic() - started, 3)
                 if self.cancelled.is_set():
                     status, error = "cancelled", ""
-                if status == "finished" and len(results) == len(OPENINGS) * 2:
-                    if len(random_results) != len(OPENINGS) * 2:
+                if status == "finished" and len(results) == RATING_GAMES:
+                    if len(random_results) != RATING_GAMES:
                         status, error = "failed", "随机落子基准对局未生成完整结果。"
                     else:
                         temporary = result_path.with_name(f".{run_id}-{uuid4().hex}.tmp")
                         try:
                             with temporary.open("x", encoding="utf-8") as file:
-                                json.dump({"version": 2, "runId": run_id, "rounds": rounds,
-                                           "boardSize": board_size,
+                                json.dump({"version": RATING_VERSION_V3, "runId": run_id,
+                                           "rounds": rounds, "trainingSizes": list(RATING_SIZES),
                                            "elapsed": elapsed, "visitsPerMove": VISITS,
                                            "results": results, "randomResults": random_results},
                                           file, allow_nan=False)

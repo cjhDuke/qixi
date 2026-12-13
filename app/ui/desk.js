@@ -16,6 +16,26 @@ const gameRules = {
   gomoku15: "15 × 15 自由规则 · 五连及以上获胜",
 };
 
+window.qixiGomokuPlaySize = {
+  key: "qixi.gomokuPlaySize",
+  read() {
+    try {
+      return window.localStorage?.getItem("qixi.gomokuPlaySize") === "9" ? 9 : 15;
+    } catch {
+      return 15;
+    }
+  },
+  remember(size) {
+    if (size !== 9 && size !== 15) return;
+    try {
+      window.localStorage?.setItem("qixi.gomokuPlaySize", String(size));
+    } catch {}
+  },
+  type() {
+    return window.qixiGomokuPlaySize.read() === 9 ? "gomoku" : "gomoku15";
+  },
+};
+
 let state;
 let showMoveNumbers = false;
 let showHeatmap = false;
@@ -657,7 +677,7 @@ async function prepareTrainingPlay(runId, trigger, round) {
     applyState(snapshot);
     if (!trainingWeight) throw new Error(trainingWeightError || "未能导入该训练权重。");
     if (mainView === from && !trigger.closest("[hidden]")) {
-      draft = { type: "gomoku", side: snapshot.side === "执白" ? "执白" : "执黑",
+      draft = { type: window.qixiGomokuPlaySize.type(), side: snapshot.side === "执白" ? "执白" : "执黑",
         opponent: trainingWeight, trainingOpponent: trainingWeight };
       setupTrigger = trigger;
     }
@@ -673,10 +693,11 @@ async function prepareCatalogPlay(model, trigger) {
     return prepareTrainingPlay(model.runId, trigger, model.round);
   }
   if (!state || pending || !session) throw new Error("正在处理其他操作，请稍候。");
-  if (!model.opponent || !currentOpponents("gomoku").includes(model.opponent)) {
+  const type = window.qixiGomokuPlaySize.type();
+  if (!model.opponent || !currentOpponents(type).includes(model.opponent)) {
     throw new Error("该模型尚未加入对局列表，请稍后刷新。");
   }
-  draft = { type: "gomoku", side: state.side === "执白" ? "执白" : "执黑",
+  draft = { type, side: state.side === "执白" ? "执白" : "执黑",
     opponent: model.opponent, trainingOpponent: model.opponent };
   setupTrigger = trigger;
   render();
@@ -712,6 +733,9 @@ async function startGame() {
   const args = { game: type, side, opponent, forbidden, undoLimit: undoLimit ?? 3 };
   if (opponent === trainingOpponent && (type === "gomoku" || type === "gomoku15")) args.followChosen = true;
   if (await runAction("newGame", args)) {
+    if (type === "gomoku" || type === "gomoku15") {
+      window.qixiGomokuPlaySize.remember(type === "gomoku15" ? 15 : 9);
+    }
     draft = undefined;
     mainView = "play";
     render();
@@ -1224,6 +1248,7 @@ const actions = {
   },
   report(trigger) {
     clearVariationView();
+    if (trigger?.closest?.("#glass-nav")) trainingView.openCurrentReport();
     mainView = "report";
     render(trigger?.getBoundingClientRect());
   },
@@ -1433,6 +1458,13 @@ function variationBlackRate(data, item) {
   return data?.color === 1 ? item.winrate : 1 - item.winrate;
 }
 
+// 棋盘选点与候选列表统一按当前行棋方视角显示。
+function variationCurrentRate(data, item) {
+  if (typeof item.winrate === "number") return item.winrate;
+  const black = variationBlackRate(data, item);
+  return black == null ? null : (data?.color === -1 ? 1 - black : black);
+}
+
 function variationRateText(data, item) {
   const black = variationBlackRate(data, item);
   if (black == null) return "胜率暂无";
@@ -1494,7 +1526,7 @@ function renderVariationBoard(style) {
   const boardStyle = style || state.boardStyle;
   // 查看任一条变化时只看当前线路，避免其他胜率点混在编号棋谱上。
   const reviewCandidates = preview ? [] : options.filter(item => Number.isInteger(item.point) && item.point >= 0)
-    .map(item => ({ point: item.point, winrate: variationBlackRate(data, item),
+    .map(item => ({ point: item.point, winrate: variationCurrentRate(data, item),
       active: item === options[activeIndex] }));
   const trialMoves = state.reviewTrial?.active ? state.reviewTrial.movePoints : [];
   const steps = hasSteps ? preview.steps.slice(0, step) : [];

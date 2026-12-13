@@ -73,14 +73,17 @@
     const current = savedRound ? "第 " + savedRound + " 轮" + (rating == null ? "权重" : " · " + rating + " Elo") : origin;
     return {
       session: { id: snap.runId, phase:snap.phase, active, played:snap.games ?? null, compute:snap.compute },
-      games: snap.board?.length ? [{ board:snap.board, last:snap.last, ply:learn?.example?.ply }] : [],
+      games: snap.board?.length ? [{ board:snap.board, last:snap.last, ply:snap.ply,
+        boardSize:snap.boardSize, gameId:snap.gameId }] : [],
       search: learn?.example || null,
       model: current,
       samples: snap.samples ?? null, targets:learn?.targets, generated:info?.generatedPositions ?? null,
       capabilities: tabs.gomoku,
-      kpis: [["当前模型", (snap.boardSize || 9) + " 路 · " + (current || "未训练")],
+      kpis: [["当前模型", current || "未训练"],
         ["已计入对局", count(snap.games)], [info?.latestBatch ? "最近批次 Loss" : "最近轮次 Loss", last ? num(last.policy + last.value, 3) : "—"],
-        ["已计入训练局面", count(snap.samples)]],
+        ["已计入训练局面", count(snap.samples)],
+        ["当前棋局", snap.boardSize ? snap.boardSize + " 路 · 第 " + (snap.ply || 0) + " 手" : "—"],
+        ["本轮进度", learn?.gameTotal ? (snap.completedInRound || 0) + " / " + learn.gameTotal + " 局" : "—"]],
       stages:[
         phaseStep(0, "自我对弈", "搜索与落子中", "等待开始"),
         phaseStep(1, "数据采集", "整理策略与价值目标", "待生成"),

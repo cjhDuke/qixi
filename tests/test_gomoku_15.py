@@ -128,6 +128,92 @@ class Gomoku15Tests(unittest.TestCase):
             self.assertIsInstance(loaded, FCNNetwork)
             self.assertEqual(r, 10)
 
+    def test_load_net_v2_mixed_fcn_has_native_sizes(self):
+        import tempfile
+        from pathlib import Path
+        from az import FCNNetwork, load_net
+
+        torch.set_num_threads(1)
+        net = FCNNetwork(width=8, blocks=1).eval()
+        with tempfile.TemporaryDirectory() as tmp:
+            ckpt = Path(tmp) / "mixed-round-00001.pt"
+            torch.save(
+                {
+                    "formatVersion": 2,
+                    "rules": "freestyle",
+                    "config": net.config,
+                    "round": 1,
+                    "profileId": "gomoku-mixed-v1",
+                    "trainedSizes": [9, 13, 15],
+                    "gamesBySize": {"9": 4, "13": 2, "15": 6},
+                    "weights": net.state_dict(),
+                },
+                ckpt,
+            )
+            loaded, r = load_net(ckpt)
+            self.assertIsInstance(loaded, FCNNetwork)
+            self.assertEqual(r, 1)
+            self.assertIsNone(loaded.board_size)
+            with torch.inference_mode():
+                policy9, value9 = loaded(torch.zeros(1, 3, 9, 9))
+                policy15, value15 = loaded(torch.zeros(1, 3, 15, 15))
+            self.assertEqual(policy9.shape, (1, 81))
+            self.assertEqual(policy15.shape, (1, 225))
+            self.assertEqual(value9.shape, (1,))
+            self.assertEqual(value15.shape, (1,))
+
+    def test_load_net_rejects_unknown_version_and_non_fcn_v2(self):
+        import tempfile
+        from pathlib import Path
+        from az import Network, load_net
+
+        net = Network(width=8, blocks=1)
+        base = {"rules": "freestyle-9", "config": net.config, "round": 1, "weights": net.state_dict()}
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for name, payload in (
+                ("version-3.pt", {**base, "formatVersion": 3}),
+                ("version-text.pt", {**base, "formatVersion": "2"}),
+                ("v2-resnet.pt", {**base, "formatVersion": 2, "rules": "freestyle"}),
+            ):
+                with self.subTest(name=name):
+                    ckpt = folder / name
+                    torch.save(payload, ckpt)
+                    with self.assertRaises(ValueError):
+                        load_net(ckpt)
+
+    def test_load_net_keeps_legacy_board_size_formats(self):
+        import tempfile
+        from pathlib import Path
+        from az import FCNNetwork, Network, load_net
+
+        torch.set_num_threads(1)
+        resnet = Network(width=8, blocks=1).eval()
+        fcn = FCNNetwork(width=8, blocks=1).eval()
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            legacy9 = folder / "legacy-9.pt"
+            legacy15 = folder / "legacy-15.pt"
+            torch.save(
+                {"rules": "freestyle-9", "boardSize": 9, "config": resnet.config,
+                 "weights": resnet.state_dict(), "round": 9},
+                legacy9,
+            )
+            torch.save(
+                {"rules": "freestyle-15", "boardSize": 15, "config": fcn.config,
+                 "weights": fcn.state_dict(), "round": 15},
+                legacy15,
+            )
+            loaded9, round9 = load_net(legacy9)
+            loaded15, round15 = load_net(legacy15)
+            self.assertIsInstance(loaded9, Network)
+            self.assertIsInstance(loaded15, FCNNetwork)
+            self.assertEqual((loaded9.board_size, round9), (9, 9))
+            self.assertEqual((loaded15.board_size, round15), (15, 15))
+            with torch.inference_mode():
+                self.assertEqual(loaded9(torch.zeros(1, 3, 9, 9))[0].shape, (1, 81))
+                self.assertEqual(loaded15(torch.zeros(1, 3, 15, 15))[0].shape, (1, 225))
+
     def test_local_candidates_keeps_15_opening_near_center(self):
         from az import local_candidates
 

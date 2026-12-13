@@ -17,13 +17,14 @@ from rules import Position, from_stones
 from remote_compute import clean_training_snapshot
 from training import (
     BUILTINS, BUILTIN_RANDOM_RESULTS, BUILTIN_RESULTS, FINE_TUNE_LR, RATING_ANCHOR, Training,
-    benchmark_games, builtin_models, freeze_batch_norm, performance, random_benchmark_games,
+    benchmark_games, best_round, builtin_models, freeze_batch_norm, performance, random_benchmark_games,
     random_sanity_adjustment, rated_metrics, gate_match, replay_sample, elo_update,
     augment_batch,
 )
-from az import Network
+from az import FCNNetwork, Network
 import torch.nn as nn
 from training_evaluation import BASELINE, TrainingEvaluation, custom_checkpoint, trained_checkpoint
+import training_profile
 
 
 class GrowthTests(unittest.TestCase):
@@ -186,13 +187,15 @@ class GrowthTests(unittest.TestCase):
         self.assertEqual(metric["startRating"], 1500)
         self.assertEqual(metric["elo"], report["weights"][0]["rating"])
         self.assertEqual(metric["delta"], metric["elo"] - 1500)
-        self.assertEqual(metric["ratingVersion"], 2)
+        self.assertEqual(metric["ratingVersion"], 3)
         self.assertEqual(len(metric["random"]), 12)
-        self.assertEqual(metric["vsSeed"], metric["match"])
+        self.assertIn(len(metric["match"]), (12, 36))
+        self.assertEqual(metric["vsSeed"], metric["match"][:12])
 
     def test_round_archive_evaluation_restart_and_seed(self):
         with patch("training.GAMES", 1), patch("training.VISITS", 2), \
-                patch("training.GATE_MIN_RATE", 0):
+                patch("training.GATE_MIN_RATE", 0), \
+                patch.object(training_profile, "sample_sizes", return_value=[9]):
             run = self.training.start(3)["runId"]
             state = self.finish(self.training)
             self.assertEqual(state["phase"], "finished")
@@ -203,9 +206,9 @@ class GrowthTests(unittest.TestCase):
                 _, path = trained_checkpoint(self.training, run, i)
                 self.assertEqual(load_net(path)[1], i)
                 row = report["metrics"][i - 1]
-                self.assertEqual(len(row["match"]), 12)
+                self.assertIn(len(row["match"]), (12, 36))
                 self.assertEqual(len(row["vsSeed"]), 12)
-                self.assertEqual(row["ratingVersion"], 2)
+                self.assertEqual(row["ratingVersion"], 3)
                 self.assertEqual(len(row["random"]), 12)
                 self.assertEqual(row["randomScoreRate"],
                                  (row["random"].count("W") + row["random"].count("D") / 2)
@@ -231,7 +234,7 @@ class GrowthTests(unittest.TestCase):
             self.assertIn("benchmark", weights[0])
             self.assertIn("randomWins", weights[0]["benchmark"])
             self.assertNotIn("benchmark", weights[-1])
-            self.assertTrue((self.root / f"{run}-r1-rating-v2.json").is_file())
+            self.assertTrue((self.root / f"{run}-r1-rating-v3.json").is_file())
             seed = trained_checkpoint(self.training, run, 1)[1]
             original = seed.read_bytes()
             with patch("training.GAMES", 1), patch("training.VISITS", 2), \
@@ -256,7 +259,7 @@ class GrowthTests(unittest.TestCase):
         restarted = TrainingEvaluation(Training(self.root))
         self.assertEqual(restarted.snapshot(run)["rounds"], 200)
         self.assertEqual(restarted.reports()[0]["weights"][0]["benchmark"]["scoreRate"], .5)
-        self.assertEqual(restarted.snapshot(run)["ratingVersion"], 2)
+        self.assertEqual(restarted.snapshot(run)["ratingVersion"], 3)
         self.assertEqual(len(restarted.snapshot(run)["randomResults"]), 12)
         self.assertIsNotNone(restarted.snapshot(run)["rating"])
         with patch("training_evaluation.VISITS", 1):
@@ -291,12 +294,25 @@ class GrowthTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             rated_metrics(rows)
 
+    def test_v2_metrics_keep_promoted_round_after_rating_version_bump(self):
+        rows = [
+            {"round": 1, "policy": 1.0, "value": 0.5, "match": "W" * 12,
+             "accepted": True, "ratingVersion": 2, "startRating": 1500, "referenceRating": 1500},
+            {"round": 2, "policy": 1.0, "value": 0.5, "match": "L" * 12,
+             "accepted": False, "ratingVersion": 2},
+        ]
+        rated = rated_metrics(rows)
+        self.assertEqual([row.get("accepted") for row in rated], [True, False])
+        self.assertTrue(all(isinstance(row.get("elo"), int) for row in rated))
+        self.assertEqual(best_round(rated), 1)
+
     def test_stop_during_comparison_preserves_checkpoint_without_score(self):
         def stop(*args):
             self.training.stop()
-            return []
-        with patch("training.paired_games", stop), patch("training.GAMES", 1), \
-                patch("training.VISITS", 1):
+            return None
+        with patch("training.gate_match", stop), patch("training.GAMES", 1), \
+                patch("training.VISITS", 1), \
+                patch.object(training_profile, "sample_sizes", return_value=[9]):
             run = self.training.start(1)["runId"]
             self.assertEqual(self.finish(self.training)["phase"], "cancelled")
         report, path = trained_checkpoint(self.training, run)
@@ -304,11 +320,9 @@ class GrowthTests(unittest.TestCase):
         self.assertEqual(load_net(path)[1], 1)
 
     def test_gate_rejects_degraded_candidate_and_rolls_back(self):
-        def losses(*args):
-            return [{"result": "loss"} for _ in range(12)]
-
         with patch("training.GAMES", 1), patch("training.VISITS", 1), \
-                patch("training.paired_games", losses):
+                patch.object(training_profile, "sample_sizes", return_value=[9]), \
+                patch("training.gate_match", return_value="L" * 12):
             run = self.training.start(1)["runId"]
             state = self.finish(self.training)
         self.assertEqual(state["phase"], "finished")
@@ -373,17 +387,23 @@ class GrowthTests(unittest.TestCase):
                               learning={})
         rng = np.random.default_rng(7)
         with patch("training.GAMES", 2), patch("training.VISITS", 2), \
-                patch("training.searches", wraps=searches) as search:
-            samples, health = self.training._round_data(Network(width=4, blocks=1), rng,
-                                                        time.monotonic())
+                patch.object(training_profile, "sample_sizes", return_value=[9, 9]), \
+                patch("training_selfplay.searches", wraps=searches) as search:
+            samples, health, counts = self.training._round_data(
+                FCNNetwork(width=4, blocks=1).eval(), rng, time.monotonic(), 1)
         self.assertTrue(search.call_args_list)
         for call in search.call_args_list:
+            if call.args[3] is None:
+                continue  # Next-move preview search, intentionally without the round RNG.
             self.assertIs(call.args[3], rng)
-        for board, policy, result in samples:
-            self.assertAlmostEqual(float(policy.sum()), 1)
-            self.assertFalse(np.any(policy * board[:2].sum(axis=0).flatten()))
-            self.assertIn(result, (-1, 0, 1))
+        for size, items in samples.items():
+            for board, policy, result in items:
+                self.assertEqual(size, 9)
+                self.assertAlmostEqual(float(policy.sum()), 1)
+                self.assertFalse(np.any(policy * board[:2].sum(axis=0).flatten()))
+                self.assertIn(result, (-1, 0, 1))
         self.assertEqual(sum(health[key] for key in ("blackWins", "whiteWins", "draws")), 2)
+        self.assertEqual(counts[9], 2)
         for size, limit in TEMPERATURE_PLIES.items():
             self.assertEqual(move_temperature(limit - 1, size), 1.0)
             self.assertEqual(move_temperature(limit, size), 0.0)
@@ -417,7 +437,8 @@ class GrowthTests(unittest.TestCase):
 
     def test_replay_keeps_incumbent_data_after_rollback(self):
         with patch("training.GAMES", 1), patch("training.VISITS", 2), \
-                patch("training.paired_games", return_value=[{"result": "loss"}] * 12):
+                patch.object(training_profile, "sample_sizes", return_value=[9]), \
+                patch("training.gate_match", return_value="L" * 12):
             self.training.start(2)
             state = self.finish(self.training)
         self.assertEqual(state["phase"], "finished")
@@ -461,7 +482,15 @@ class GrowthTests(unittest.TestCase):
                 self.assertTrue(self.finish(self.evaluation)["saved"])
             self.assertEqual(legacy.read_bytes(), before)
             catalog = self.evaluation.models()
-            custom_item, = [model for model in catalog if model["kind"] == "custom"]
-            self.assertEqual((custom_item["file"], custom_item["rating"]), (name, None))
+            merged, = [model for model in catalog
+                       if any(source.get("kind") == "custom"
+                              for source in model.get("sources", []))]
+            custom_source, = [source for source in merged["sources"]
+                              if source.get("kind") == "custom"]
+            self.assertEqual(custom_source["file"], name)
+            self.assertEqual({source["kind"] for source in merged["sources"]},
+                             {"builtin", "upload", "custom"})
+            self.assertEqual(merged["rating"],
+                             self.evaluation.snapshot(uploaded["id"])["rating"])
             with self.assertRaises(ValueError):
                 custom_checkpoint("../outside.pt")
