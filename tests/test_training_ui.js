@@ -33,6 +33,40 @@ function optionValues(select) {
     : [child.value]);
 }
 
+function textOf(node) {
+  return String(node?.textContent || "") + (node?.children || []).map(textOf).join("");
+}
+
+function tiles(host) {
+  const table = host.children[0];
+  return new Map((table?.children || []).map(tile => [
+    tile.children[0]?.textContent, tile.children[1]?.textContent,
+  ]));
+}
+
+function fixture(snapshot, runs = []) {
+  const nodes = {};
+  const document = {
+    getElementById: id => (nodes[id] ||= new Element(id)),
+    createElement: tag => new Element(tag),
+    createElementNS: (_namespace, tag) => new Element(tag),
+  };
+  let timer, request;
+  const api = async (endpoint, body) => {
+    if (body) request = { ...body };
+    if (endpoint === "/api/training-reports") return { runs };
+    if (endpoint === "/api/training") return snapshot;
+    throw new Error("unexpected endpoint " + endpoint);
+  };
+  const context = vm.createContext({
+    window: {}, document, api,
+    setTimeout: callback => { timer = callback; return 1; },
+    clearTimeout: () => { timer = undefined; },
+  });
+  return { nodes, context, api, get request() { return request; },
+    async tick() { if (timer) await timer(); } };
+}
+
 test("报告待提交时不更新榜单，提交后可从历史和模型打开同一任务", async () => {
   const nodes = {};
   const document = {
@@ -121,70 +155,254 @@ test("密码型远程可以选择起始模型，SSH 别名模式仍保持禁用"
   assert.equal(seed.disabled, true);
   assert.deepEqual(optionValues(seed), [""]);
   assert.match(seed.title, /密码连接/);
-  assert.equal(nodes["room-gomoku-title"].textContent, "五子棋 · 自对弈训练");
+  assert.equal(nodes["room-gomoku-title"].textContent, "五子棋 · 9～15 路混训");
   Object.assign(snapshot, { phase: "running", compute: "gpu-host" });
   await timer();
   view.setRemote(false);
-  assert.equal(nodes["room-gomoku-title"].textContent, "五子棋 · 远程训练");
+  assert.equal(nodes["room-gomoku-title"].textContent, "五子棋 · 9～15 路混训");
   snapshot.compute = "本机";
   await timer();
-  assert.equal(nodes["room-gomoku-title"].textContent, "五子棋 · 本地训练");
+  assert.equal(nodes["room-gomoku-title"].textContent, "五子棋 · 9～15 路混训");
 });
 
-test("训练报告和模型榜单按 9 路与 15 路分开", async () => {
-  const nodes = {};
-  const document = {
-    getElementById: id => (nodes[id] ||= new Element(id)),
-    createElement: tag => new Element(tag),
-    createElementNS: (_namespace, tag) => new Element(tag),
+test("混训启动请求带 profileId，不再发送单一 boardSize", async () => {
+  const builtin = { id: "builtin:200", key: "builtin:200", seedKey: "builtin:200",
+    kind: "builtin", category: "内置模型", name: "内置第 200 轮", round: 200,
+    rating: 1500, boardSize: 9, sizes: [9, 15], seedable: true, playable: true };
+  const snapshot = { phase: "idle", rounds: 0, round: 0, completedInRound: 0,
+    profileId: "gomoku-mixed-v1", trainingSizes: [], playableSizes: [9, 15],
+    boardSize: 0, board: [], last: null, metrics: [], games: 0, samples: 0, elapsed: 0,
+    gamesBySize: {}, checkpoint: "", learning: null, models: [builtin], builtins: [builtin] };
+  const f = fixture(snapshot);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../app/ui/training.js"), "utf8"), f.context);
+  const view = f.context.window.createQixiTraining(f.api, () => {}, () => {});
+  view.show("room");
+  await f.tick();
+
+  assert.equal(f.nodes["training-board-size"].hidden, true);
+  assert.equal(f.nodes["report-board-size"].hidden, true);
+  f.nodes["training-rounds"].value = "3";
+  f.nodes["training-seed"].value = "builtin:200";
+  await f.nodes["training-start"].onclick();
+  assert.deepEqual(f.request, { action: "start", rounds: 3,
+    profileId: "gomoku-mixed-v1", builtin: 200 });
+  assert.ok(!("boardSize" in f.request));
+});
+
+test("棋盘随当前观察局渲染 9、13、15 路并展示混训进度分区", async () => {
+  const snapshot = {
+    phase: "running", profileId: "gomoku-mixed-v1",
+    trainingSizes: [9, 10, 11, 12, 13, 14, 15], playableSizes: [9, 15],
+    rounds: 10, round: 3, completedInRound: 62, games: 187, samples: 12345,
+    gameId: "3-74", ply: 28, boardSize: 9, board: Array(81).fill(0), last: 0,
+    gamesBySize: { "9": 12, "10": 2, "11": 0, "12": 3, "13": 4, "14": 7, "15": 31 },
+    metrics: [], elapsed: 90, checkpoint: "", models: [], builtins: [],
+    learning: { stage: "selfplay", round: 3, games: 62, gameTotal: 100, positions: 1000,
+      batches: 0, batch: 0, targets: [10, 2, 50] },
   };
-  let timer;
-  const runs = [
-    { id: "aaaaaaaaaaaa", status: "finished", boardSize: 9, completedRounds: 1, rounds: 1,
-      metrics: [], weights: [{ round: 1, rating: 1400 }], location: "local", finishedAt: "2026-12-13T10:00:00Z" },
-    { id: "bbbbbbbbbbbb", status: "finished", boardSize: 15, completedRounds: 1, rounds: 1,
-      metrics: [], weights: [{ round: 1, rating: 1600 }], location: "local", finishedAt: "2026-12-13T11:00:00Z" },
-  ];
+  const f = fixture(snapshot);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../app/ui/training.js"), "utf8"), f.context);
+  const view = f.context.window.createQixiTraining(f.api, () => {}, () => {});
+  view.show("room");
+  await f.tick();
+
+  const label = () => f.nodes["training-board"].children[0].attributes["aria-label"];
+  const gridLines = () => f.nodes["training-board"].children[0].children
+    .filter(child => child.name === "path").length;
+  assert.match(label(), /^9 路/);
+  assert.equal(gridLines(), 9);
+  assert.match(f.nodes["training-details"].textContent, /第 3 \/ 10 轮/);
+  assert.match(f.nodes["training-details"].textContent, /本轮 62 \/ 100 局/);
+  assert.match(f.nodes["training-details"].textContent, /9 路 12 局/);
+  assert.match(f.nodes["training-details"].textContent, /15 路 31 局/);
+  assert.match(f.nodes["training-details"].textContent, /阶段 自对弈/);
+  assert.equal(f.nodes["training-progress"].max, 10);
+  assert.ok(Math.abs(f.nodes["training-progress"].value - 2.62) < 1e-9);
+
+  snapshot.boardSize = 15;
+  snapshot.board = Array(225).fill(0);
+  snapshot.gameId = "3-80";
+  await f.tick();
+  assert.match(label(), /^15 路/);
+  assert.equal(gridLines(), 15);
+
+  snapshot.boardSize = 13;
+  snapshot.board = Array(169).fill(0);
+  snapshot.gameId = "3-81";
+  await f.tick();
+  assert.match(label(), /^13 路/);
+  assert.equal(gridLines(), 13);
+  assert.match(f.nodes["training-details"].textContent, /当前观察 13 路 · 第 28 手/);
+});
+
+test("缺少 learning.example 时只显示混训说明，不渲染候选空表", async () => {
+  const snapshot = {
+    phase: "running", trainingSizes: [9, 15], rounds: 2, round: 1,
+    completedInRound: 10, games: 10, samples: 100, boardSize: 13,
+    board: Array(169).fill(0), gameId: "1-11", ply: 6, metrics: [],
+    gamesBySize: { "9": 4, "15": 6 }, checkpoint: "", models: [], builtins: [],
+    learning: { stage: "selfplay", round: 1, games: 10, gameTotal: 100,
+      positions: 100, batches: 0, batch: 0, targets: [1, 1, 8] },
+  };
+  const f = fixture(snapshot);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../app/ui/training.js"), "utf8"), f.context);
+  const view = f.context.window.createQixiTraining(f.api, () => {}, () => {});
+  view.show("room");
+  await f.tick();
+
+  const trace = f.nodes["training-trace"];
+  assert.match(textOf(trace), /混训阶段暂不展示候选/);
+  assert.doesNotMatch(textOf(trace), /分析中/);
+  assert.ok(trace.children.every(child => child.name !== "table"));
+
+  snapshot.learning = { ...snapshot.learning, example: { ply: 6, move: 0, turn: 1,
+    value: 0.2, target: null, visits: 10,
+    candidates: [{ move: 0, prior: 0.6, visits: 6 }, { move: 1, prior: 0.4, visits: 4 }] } };
+  await f.tick();
+  assert.match(textOf(trace), /A1/);
+  assert.match(textOf(trace), /B1/);
+  assert.ok(textOf(trace).includes("候选点"));
+});
+
+test("模型榜单保持单一综合排序且名称不带路数后缀", async () => {
   const catalog = [
+    { id: "anchor:random", key: "", seedKey: "", kind: "anchor", category: "基准",
+      name: "随机落子基准", rating: 1000, boardSize: null, sizes: [9, 15] },
     { id: "builtin:200", key: "builtin:200", seedKey: "builtin:200", kind: "builtin",
-      category: "内置模型", name: "内置第 200 轮", round: 200, rating: 1500, boardSize: 9,
-      sizes: [9, 15], seedable: true, playable: true },
+      category: "内置模型", name: "内置第 200 轮", round: 200, rating: 1500,
+      boardSize: 9, sizes: [9, 15], seedable: true, playable: true },
     { id: "aaaaaaaaaaaa:1", key: "aaaaaaaaaaaa:1", seedKey: "aaaaaaaaaaaa:1", kind: "training",
       category: "自训模型", name: "自训 aaaaaa · 第 1 轮", runId: "aaaaaaaaaaaa", round: 1,
-      rating: 1400, boardSize: 9, sizes: [9], seedable: true, playable: true, evaluable: true },
+      rating: 1600, boardSize: null, sizes: [9, 15], seedable: true, playable: true, evaluable: true },
     { id: "bbbbbbbbbbbb:1", key: "bbbbbbbbbbbb:1", seedKey: "bbbbbbbbbbbb:1", kind: "training",
       category: "自训模型", name: "自训 bbbbbb · 第 1 轮", runId: "bbbbbbbbbbbb", round: 1,
-      rating: 1600, boardSize: 15, sizes: [15], seedable: true, playable: true, evaluable: true },
+      rating: null, boardSize: null, sizes: [9, 15], seedable: true, playable: true, evaluable: true },
+    { id: "cccccccccccc:1", key: "cccccccccccc:1", seedKey: "cccccccccccc:1", kind: "training",
+      category: "自训模型", name: "自训 cccccc · 第 1 轮", runId: "cccccccccccc", round: 1,
+      rating: 1400, boardSize: 9, sizes: [9], seedable: true, playable: true, evaluable: true },
   ];
-  const snapshot = { phase: "idle", rounds: 0, boardSize: 0, board: [], last: null, metrics: [],
-    games: 0, samples: 0, elapsed: 0, checkpoint: "", learning: null, models: catalog,
-    builtins: catalog.filter(item => item.kind === "builtin") };
-  const api = async endpoint => {
-    if (endpoint === "/api/training") return snapshot;
-    if (endpoint === "/api/training-reports") return { runs };
-    throw new Error("unexpected endpoint " + endpoint);
-  };
-  const context = vm.createContext({
-    window: {}, document, api,
-    setTimeout: callback => { timer = callback; return 1; },
-    clearTimeout: () => { timer = undefined; },
-  });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, "../app/ui/training.js"), "utf8"), context);
-  const view = context.window.createQixiTraining(api, () => {}, () => {});
+  const snapshot = { phase: "idle", rounds: 0, boardSize: 0, board: [], last: null,
+    metrics: [], games: 0, samples: 0, elapsed: 0, checkpoint: "", learning: null,
+    models: catalog, builtins: catalog.filter(item => item.kind === "builtin") };
+  const f = fixture(snapshot);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../app/ui/training.js"), "utf8"), f.context);
+  const view = f.context.window.createQixiTraining(f.api, () => {}, () => {});
   view.show("report");
-  await timer();
+  await f.tick();
 
-  const experimentRows = () => nodes["experiment-list"].children[0].children.slice(1);
-  const modelRows = () => nodes["ranking-list"].children[0].children.slice(1);
-  assert.equal(experimentRows().length, 1);
-  assert.equal(experimentRows()[0].children[2].textContent, "9 路");
-  assert.ok(modelRows().every(row => !row.children[0].textContent.includes("bbbbbb")));
+  const table = f.nodes["ranking-list"].children[0];
+  const header = table.children[0];
+  const rows = table.children.slice(1);
+  assert.match(textOf(header), /综合 Elo/);
+  assert.doesNotMatch(textOf(header), /棋盘/);
+  assert.equal(rows.length, 4);
+  assert.deepEqual(rows.map(row => row.children[0].textContent),
+    ["自训 aaaaaa · 第 1 轮", "内置第 200 轮", "自训 cccccc · 第 1 轮", "自训 bbbbbb · 第 1 轮"]);
+  assert.deepEqual(rows.map(row => row.children[2].textContent),
+    ["1600 Elo", "1500 Elo", "1400 Elo", "待评级"]);
+  assert.ok(rows.every(row => !/(9|15)\s*路/.test(row.children[0].textContent)));
+  assert.match(textOf(f.nodes["model-leaders"]), /自训 aaaaaa · 第 1 轮 · 综合 Elo/);
+  assert.doesNotMatch(textOf(f.nodes["model-leaders"]), /9 路和 15 路分开/);
+  assert.ok(optionValues(f.nodes["training-seed"]).includes("aaaaaaaaaaaa:1"));
+  assert.ok(optionValues(f.nodes["training-seed"]).includes("bbbbbbbbbbbb:1"));
+  assert.ok(!optionValues(f.nodes["training-seed"]).includes("cccccccccccc:1"));
+});
 
-  nodes["report-board-size"].value = "15";
-  nodes["report-board-size"].onchange();
-  assert.equal(experimentRows().length, 1);
-  assert.equal(experimentRows()[0].children[2].textContent, "15 路");
-  assert.ok(modelRows().every(row => !row.children[0].textContent.includes("aaaaaa")));
-  assert.ok(optionValues(nodes["training-seed"]).includes("bbbbbbbbbbbb:1"));
-  assert.ok(!optionValues(nodes["training-seed"]).includes("aaaaaaaaaaaa:1"));
+test("旧报告缺少 trainingSizes 和 gamesBySize 时按 9 路兼容", async () => {
+  const run = { id: "oldoldoldold", status: "finished", boardSize: 9, rounds: 1,
+    completedRounds: 1, games: 100, samples: 8100, elapsed: 12, location: "local",
+    startedAt: "2026-12-13T10:00:00Z", finishedAt: "2026-12-13T10:01:00Z",
+    metrics: [{ round: 1, policy: 0.5, value: 0.2, startRating: 1500, rating: 1510,
+      accepted: true, match: "WWDDLL" }],
+    weights: [{ round: 1, rating: 1510, filename: "oldoldoldold-latest.pt" }],
+    checkpoint: "training/oldoldoldold-latest.pt", manifest: "training/oldoldoldold-result.json" };
+  const snapshot = { phase: "idle", rounds: 0, boardSize: 0, board: [], last: null,
+    metrics: [], games: 0, samples: 0, elapsed: 0, checkpoint: "", learning: null,
+    models: [], builtins: [] };
+  const f = fixture(snapshot, [run]);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../app/ui/training.js"), "utf8"), f.context);
+  const view = f.context.window.createQixiTraining(f.api, () => {}, () => {});
+  view.show("report");
+  await f.tick();
+
+  const summary = tiles(f.nodes["run-report-summary"]);
+  assert.equal(summary.get("训练范围"), "9 路");
+  assert.equal(summary.get("完成轮数"), "1 / 1");
+  assert.equal(summary.get("总局数"), "100");
+  assert.equal(summary.get("总样本"), "8100");
+  const fields = new Map();
+  const fileNodes = f.nodes["run-report-files"].children;
+  for (let index = 0; index < fileNodes.length; index += 2) {
+    fields.set(fileNodes[index].textContent, fileNodes[index + 1].textContent);
+  }
+  assert.equal(fields.get("各尺寸局数"), "9 路 100 局");
+  assert.equal(f.nodes["experiment-list"].children[0].children[1].children[2].textContent, "9 路");
+});
+
+test("混训报告顶部展示综合评级的完整汇总，分区局数放在详情", async () => {
+  const run = { id: "mixmixmixmix", status: "finished",
+    trainingSizes: [9, 10, 11, 12, 13, 14, 15], profileId: "gomoku-mixed-v1",
+    rounds: 2, completedRounds: 2, games: 200, samples: 20000, elapsed: 30,
+    gamesBySize: { "9": 12, "10": 2, "11": 3, "12": 3, "13": 4, "14": 7, "15": 169 },
+    location: "local", startedAt: "2026-12-13T10:00:00Z", finishedAt: "2026-12-13T10:01:00Z",
+    metrics: [
+      { round: 1, policy: 0.5, value: 0.2, startRating: 1500, rating: 1510, accepted: true, match: "WWDDLL" },
+      { round: 2, policy: 0.4, value: 0.1, startRating: 1500, rating: 1530, accepted: true, match: "WWWWDD" },
+    ],
+    weights: [{ round: 1, rating: 1510, filename: "mixmixmixmix-r1.pt" },
+      { round: 2, rating: 1530, filename: "mixmixmixmix-latest.pt" }],
+    checkpoint: "training/mixmixmixmix-latest.pt", manifest: "training/mixmixmixmix-result.json",
+    seedName: "内置第 200 轮" };
+  const snapshot = { phase: "idle", rounds: 0, boardSize: 0, board: [], last: null,
+    metrics: [], games: 0, samples: 0, elapsed: 0, checkpoint: "", learning: null,
+    models: [], builtins: [] };
+  const f = fixture(snapshot, [run]);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../app/ui/training.js"), "utf8"), f.context);
+  const view = f.context.window.createQixiTraining(f.api, () => {}, () => {});
+  view.show("report");
+  await f.tick();
+
+  const summary = tiles(f.nodes["run-report-summary"]);
+  assert.equal(summary.get("训练范围"), "9～15 路");
+  assert.match(summary.get("保留模型"), /第 2 轮/);
+  assert.equal(summary.get("综合 Elo"), "1530 Elo");
+  assert.equal(summary.get("完成轮数"), "2 / 2");
+  assert.equal(summary.get("总轮数"), "2");
+  assert.equal(summary.get("总局数"), "200");
+  assert.equal(summary.get("总样本"), "20000");
+  assert.equal(summary.get("耗时"), "30 秒");
+  const fileNodes = f.nodes["run-report-files"].children;
+  const games = fileNodes.find(node => node.textContent === "各尺寸局数");
+  assert.ok(games);
+  assert.match(fileNodes[fileNodes.indexOf(games) + 1].textContent, /9 路 12 局/);
+  assert.match(fileNodes[fileNodes.indexOf(games) + 1].textContent, /15 路 169 局/);
+  assert.equal(f.nodes["experiment-list"].children[0].children[1].children[2].textContent, "9～15 路");
+});
+
+test("对弈入口默认 15 路并记住最近一次正式五子棋尺寸", () => {
+  const source = fs.readFileSync(path.join(__dirname, "../app/ui/desk.js"), "utf8");
+  const start = source.indexOf("window.qixiGomokuPlaySize = {");
+  const end = source.indexOf("\n};", start) + 3;
+  assert.ok(start >= 0 && end > start, "找不到五子棋尺寸记忆逻辑");
+  const stored = new Map();
+  const context = vm.createContext({ window: { localStorage: {
+    getItem: key => stored.has(key) ? stored.get(key) : null,
+    setItem: (key, value) => stored.set(key, value),
+  } } });
+  vm.runInContext(`"use strict";\n${source.slice(start, end)}`, context);
+  const helper = context.window.qixiGomokuPlaySize;
+  assert.equal(helper.read(), 15);
+  assert.equal(helper.type(), "gomoku15");
+  helper.remember(9);
+  assert.equal(helper.read(), 9);
+  assert.equal(helper.type(), "gomoku");
+  helper.remember(15);
+  assert.equal(helper.read(), 15);
+  helper.remember(12);
+  assert.equal(helper.read(), 15);
+  assert.match(source, /prepareTrainingPlay[\s\S]*?window\.qixiGomokuPlaySize\.type\(\)/);
+  assert.match(source, /prepareCatalogPlay[\s\S]*?window\.qixiGomokuPlaySize\.type\(\)/);
+  assert.match(source, /draft = \{ type: window\.qixiGomokuPlaySize\.type\(\)/);
+  assert.match(source, /const type = window\.qixiGomokuPlaySize\.type\(\);/);
+  assert.match(source, /qixiGomokuPlaySize\.remember\(type === "gomoku15" \? 15 : 9\)/);
 });

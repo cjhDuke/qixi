@@ -27,11 +27,16 @@ test("Gomoku uses actual optimizer metrics and is compatible with absent worker 
   assert.deepEqual(old.compute[2], ["执行设备", "未报告"]);
   const view = adapt("gomoku", {
     phase:"running", runId:"sample", compute:"worker", games:4, samples:55,
+    boardSize:13, ply:28, completedInRound:30, board:Array(169).fill(0), gameId:"1-30",
     metrics:[{ round:1, policy:2, value:0.5 }],
-    learning:{ stage:"update", targets:[15, 5, 35] },
+    learning:{ stage:"update", targets:[15, 5, 35], gameTotal:100 },
     learner:{ architecture:{width:32}, device:"cuda", positionsPerSecond:12.3,
       checkpointRound:1, latestBatch:{policy:1, value:0.25} },
   });
+  assert.deepEqual(view.kpis[0], ["当前模型", "第 1 轮权重"]);
+  assert.doesNotMatch(view.kpis[0][1], /9 路|15 路/);
+  assert.deepEqual(view.kpis[4], ["当前棋局", "13 路 · 第 28 手"]);
+  assert.deepEqual(view.kpis[5], ["本轮进度", "30 / 100 局"]);
   assert.deepEqual(view.kpis[2], ["最近批次 Loss", "1.250"]);
   assert.deepEqual(view.trend.points, [[1, 2.5]]);
   assert.deepEqual(view.targets, [15,5,35]);

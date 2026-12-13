@@ -28,6 +28,19 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
   const archive = () => round === (selectedRun()?.checkpointRound ?? selectedRun()?.completedRounds) ? undefined : round;
   const canUse = run => Boolean(selectedWeight(run) && run?.checkpoint && run.location === "local" && run.completedRounds > 0
     && ["finished", "cancelled"].includes(run.status));
+  const runSizes = run => Array.isArray(run?.trainingSizes) && run.trainingSizes.length
+    ? run.trainingSizes.map(Number).filter(size => size >= 9 && size <= 15)
+    : [Number(run?.boardSize) || 9];
+  function sizesLabel(sizes) {
+    const list = [...new Set((Array.isArray(sizes) ? sizes : []).map(Number)
+      .filter(size => size >= 9 && size <= 15))].sort((left, right) => left - right);
+    const use = list.length ? list : [9];
+    if (use.length === 1) return use[0] + " 路";
+    const contiguous = use.every((size, index) => !index || size === use[index - 1] + 1);
+    if (contiguous && use[0] === 9 && use.at(-1) === 15) return "9～15 路";
+    if (contiguous) return use[0] + "～" + use.at(-1) + " 路";
+    return use.map(size => size + " 路").join("、");
+  }
 
   function el(tag, text) {
     const n = document.createElement(tag);
@@ -52,8 +65,10 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
     if (!state || state.status === "idle") return;
     const score = state.scoreRate == null ? "—" : (state.scoreRate * 100).toFixed(1) + "%";
     const randomScore = state.randomScoreRate == null ? "—" : (state.randomScoreRate * 100).toFixed(1) + "%";
+    const ranges = Array.isArray(state.trainingSizes) && state.trainingSizes.length
+      ? state.trainingSizes : runSizes(selectedRun());
     for (const [label,value] of [
-      ["棋盘", (state.boardSize ?? selectedRun()?.boardSize ?? 9) + " 路"],
+      ["训练范围", sizesLabel(ranges)],
       ["比较基准", state.baseline], ["完成对局", state.games + " / " + state.totalGames],
       ["对内置200", state.wins + " 胜 · " + state.draws + " 和 · " + state.losses + " 负"],
       ["内置200得分率", score],
@@ -71,7 +86,7 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
       const table = el("table");
       table.className = "report-table";
       const header = el("tr");
-      for (const column of ["开局", "新权重执色", "结果", "对局手数"]) {
+      for (const column of ["开局", "棋盘", "新权重执色", "结果", "对局手数"]) {
         const th = el("th", column);
         th.scope = "col";
         header.append(th);
@@ -81,7 +96,8 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
       const body = el("tbody");
       for (const row of games) {
         const tr = el("tr");
-        for (const text of [row.opening, row.side === "black" ? "黑" : "白", labels[row.result], row.plies]) {
+        for (const text of [row.opening, row.size ? row.size + " 路" : "—",
+          row.side === "black" ? "黑" : "白", labels[row.result], row.plies]) {
           tr.append(el("td", String(text)));
         }
         body.append(tr);
@@ -131,7 +147,7 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
     const delta = rating != null && initial != null ? rating - initial : null;
     const summary = allowed ? [
       location === "report" ? window.qixiWeightName(run, round) : "",
-      (run?.boardSize ?? 9) + " 路",
+      sizesLabel(runSizes(run)),
       rating == null ? "待评估" : rating + " Elo",
       delta == null ? "" : "较起点 " + (delta > 0 ? "+" : "") + delta,
       metric?.match ? "对上一版胜率 " + (metric.winRate * 100).toFixed(0) + "%" : "",
