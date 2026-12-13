@@ -16,9 +16,15 @@ class Element {
     this.children = [];
     this.dataset = {};
     this.style = { setProperty() {} };
+    this.classList = { toggle() {} };
   }
   append(...items) { this.children.push(...items); }
   replaceChildren(...items) { this.children = items; }
+  createTHead() { const head = new Element("thead"); this.append(head); return head; }
+  createTBody() { const body = new Element("tbody"); this.append(body); return body; }
+  insertRow() { const row = new Element("tr"); this.append(row); return row; }
+  insertCell() { const cell = new Element("td"); this.append(cell); return cell; }
+  get cells() { return this.children; }
   setAttribute(name, value) { (this.attributes ||= {})[name] = String(value); }
   addEventListener(event, handler) { this["on" + event] = handler; }
   querySelectorAll() { return []; }
@@ -44,7 +50,7 @@ function tiles(host) {
   ]));
 }
 
-function fixture(snapshot, runs = []) {
+function fixture(snapshot, runs = [], handler) {
   const nodes = {};
   const document = {
     getElementById: id => (nodes[id] ||= new Element(id)),
@@ -52,12 +58,12 @@ function fixture(snapshot, runs = []) {
     createElementNS: (_namespace, tag) => new Element(tag),
   };
   let timer, request;
-  const api = async (endpoint, body) => {
+  const api = handler || (async (endpoint, body) => {
     if (body) request = { ...body };
     if (endpoint === "/api/training-reports") return { runs };
     if (endpoint === "/api/training") return snapshot;
     throw new Error("unexpected endpoint " + endpoint);
-  };
+  });
   const context = vm.createContext({
     window: {}, document, api,
     setTimeout: callback => { timer = callback; return 1; },
@@ -115,6 +121,60 @@ test("报告待提交时不更新榜单，提交后可从历史和模型打开�
   await timer();
   await remove("experiment-list");
   assert.deepEqual(request, { action: "deleteRun", runId: run.id });
+});
+
+test("从主导航进入报告时跟随当前训练，不被上次选择的历史任务粘住", async () => {
+  const saved = {
+    id: "abc123abcdef", status: "finished", completedRounds: 1, rounds: 1,
+    metrics: [], weights: [{ round: 1, filename: "abc123abcdef-latest.pt", rating: 1280 }],
+    checkpointRound: 1, checkpoint: "app/runs/local-training/abc123abcdef-latest.pt",
+    location: "local",
+  };
+  const live = {
+    phase: "running", runId: "def456abcdef", rounds: 3, round: 1, completedInRound: 0,
+    games: 0, samples: 0, elapsed: 2, metrics: [{ round: 1, policy: 0.2, value: 0.1 }],
+    board: [], boardSize: 13, ply: 0, last: null,
+    trainingSizes: [9, 10, 11, 12, 13, 14, 15], gamesBySize: {}, learning: null,
+  };
+  const { nodes, context, tick } = fixture(live, [saved]);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../app/ui/training.js"), "utf8"), context);
+  const view = context.window.createQixiTraining(
+    async endpoint => endpoint === "/api/training-reports" ? { runs: [saved] } : live);
+  view.show("room");
+  await tick();
+  view.openCurrentReport();
+  await tick();
+  assert.equal(nodes["run-report-select"].value, "live");
+  assert.equal(context.window.qixiWeightName(live, 1), "自训 def456 · 第 1 轮");
+});
+
+test("开始训练后立即显示启动反馈", async () => {
+  const idle = { phase: "idle", rounds: 0, boardSize: 0, board: [], last: null,
+    metrics: [], games: 0, samples: 0, elapsed: 0, checkpoint: "", learning: null,
+    models: [], builtins: [] };
+  let release;
+  const api = async (endpoint, body) => {
+    if (endpoint === "/api/training" && body) {
+      return new Promise(resolve => { release = resolve; });
+    }
+    if (endpoint === "/api/training") return idle;
+    if (endpoint === "/api/training-reports") return { runs: [] };
+    throw new Error("unexpected endpoint " + endpoint);
+  };
+  const f = fixture(idle, [], api);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../app/ui/training.js"), "utf8"), f.context);
+  const view = f.context.window.createQixiTraining(f.api, () => {}, () => {});
+  view.show("room");
+  await f.tick();
+
+  f.nodes["training-rounds"].value = "2";
+  f.nodes["training-start"].onclick();
+  assert.equal(typeof release, "function");
+  assert.equal(f.nodes["training-start"].textContent, "正在启动…");
+  assert.equal(f.nodes["training-start"].disabled, true);
+  assert.equal(f.nodes["training-start"].attributes["aria-busy"], "true");
+  assert.equal(f.nodes["room-gomoku-state"].textContent, "启动中");
+  assert.equal(f.nodes["training-status"].textContent, "正在启动训练，等待训练服务响应…");
 });
 
 test("密码型远程可以选择起始模型，SSH 别名模式仍保持禁用", async () => {
@@ -236,7 +296,7 @@ test("棋盘随当前观察局渲染 9、13、15 路并展示混训进度分区"
   assert.match(f.nodes["training-details"].textContent, /当前观察 13 路 · 第 28 手/);
 });
 
-test("缺少 learning.example 时只显示混训说明，不渲染候选空表", async () => {
+test("搜索快照展示下一手候选，并兼容旧版上一手数据", async () => {
   const snapshot = {
     phase: "running", trainingSizes: [9, 15], rounds: 2, round: 1,
     completedInRound: 10, games: 10, samples: 100, boardSize: 13,
@@ -252,17 +312,29 @@ test("缺少 learning.example 时只显示混训说明，不渲染候选空表",
   await f.tick();
 
   const trace = f.nodes["training-trace"];
-  assert.match(textOf(trace), /混训阶段暂不展示候选/);
+  assert.match(textOf(trace), /等待首个自对弈搜索快照/);
   assert.doesNotMatch(textOf(trace), /分析中/);
   assert.ok(trace.children.every(child => child.name !== "table"));
 
-  snapshot.learning = { ...snapshot.learning, example: { ply: 6, move: 0, turn: 1,
+  [1, -1, 1, -1, 1, -1].forEach((stone, index) => { snapshot.board[index] = stone; });
+  snapshot.learning = { ...snapshot.learning, example: { kind: "next", move: null, ply: 6, turn: 1,
     value: 0.2, target: null, visits: 10,
-    candidates: [{ move: 0, prior: 0.6, visits: 6 }, { move: 1, prior: 0.4, visits: 4 }] } };
+    candidates: [{ move: 6, prior: 0.6, visits: 6 }, { move: 7, prior: 0.4, visits: 4 }] } };
   await f.tick();
-  assert.match(textOf(trace), /A1/);
-  assert.match(textOf(trace), /B1/);
-  assert.ok(textOf(trace).includes("候选点"));
+  assert.match(textOf(trace), /G1/);
+  assert.match(textOf(trace), /H1/);
+  assert.match(textOf(trace), /下一手候选/);
+  assert.match(textOf(trace), /落子概率/);
+  assert.doesNotMatch(textOf(trace), /实下/);
+
+  snapshot.last = 5;
+  snapshot.learning = { ...snapshot.learning, example: { ply: 6, move: 5, turn: -1,
+    value: 0.1, target: null, visits: 10,
+    candidates: [{ move: 5, prior: 0.6, visits: 6 }, { move: 6, prior: 0.4, visits: 4 }] } };
+  await f.tick();
+  assert.match(textOf(trace), /候选点/);
+  assert.match(textOf(trace), /策略目标/);
+  assert.doesNotMatch(textOf(trace), /下一手候选/);
 });
 
 test("模型榜单保持单一综合排序且名称不带路数后缀", async () => {
@@ -348,7 +420,8 @@ test("混训报告顶部展示综合评级的完整汇总，分区局数放在�
     location: "local", startedAt: "2026-12-13T10:00:00Z", finishedAt: "2026-12-13T10:01:00Z",
     metrics: [
       { round: 1, policy: 0.5, value: 0.2, startRating: 1500, rating: 1510, accepted: true, match: "WWDDLL" },
-      { round: 2, policy: 0.4, value: 0.1, startRating: 1500, rating: 1530, accepted: true, match: "WWWWDD" },
+      { round: 2, policy: 0.4, value: 0.1, startRating: 1500, rating: 1530, accepted: true, match: "WWWWDD",
+        selfPlay: { blackWins: 82, whiteWins: 9, draws: 9, averagePlies: 21.5, healthy: false } },
     ],
     weights: [{ round: 1, rating: 1510, filename: "mixmixmixmix-r1.pt" },
       { round: 2, rating: 1530, filename: "mixmixmixmix-latest.pt" }],
@@ -377,6 +450,9 @@ test("混训报告顶部展示综合评级的完整汇总，分区局数放在�
   assert.ok(games);
   assert.match(fileNodes[fileNodes.indexOf(games) + 1].textContent, /9 路 12 局/);
   assert.match(fileNodes[fileNodes.indexOf(games) + 1].textContent, /15 路 169 局/);
+  assert.match(textOf(f.nodes["run-growth"]), /82 \/ 9 \/ 9/);
+  assert.match(textOf(f.nodes["run-growth"]), /21\.5/);
+  assert.doesNotMatch(textOf(f.nodes["run-growth"]), /偏斜/);
   assert.equal(f.nodes["experiment-list"].children[0].children[1].children[2].textContent, "9～15 路");
 });
 

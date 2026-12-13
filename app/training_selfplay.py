@@ -89,7 +89,31 @@ def _policy(root, cells):
     return policy
 
 
-def _advance(games, indices, net, visits, rng, cancel):
+def _preview(root, position):
+    """Render a root search of the current position as the next-move preview."""
+    visits = int(root.count)
+    if visits < 1 or not root.children:
+        return None
+    entries = sorted(
+        root.children.items(),
+        key=lambda item: (-item[1].count, -item[1].prior, item[0]),
+    )[:5]
+    return {
+        "kind": "next",
+        "move": None,
+        "ply": sum(stone != 0 for stone in position.board),
+        "turn": int(position.turn),
+        "value": max(-1.0, min(1.0, float(root.value))),
+        "target": None,
+        "visits": visits,
+        "candidates": [
+            {"move": int(point), "prior": float(child.prior), "visits": int(child.count)}
+            for point, child in entries
+        ],
+    }
+
+
+def _advance(games, indices, net, visits, rng, cancel, observer=None):
     roots = searches(
         net,
         [games[index].position for index in indices],
@@ -100,6 +124,7 @@ def _advance(games, indices, net, visits, rng, cancel):
         noise_total=NOISE_TOTAL,
     )
     completed = []
+    example = None
     for index, root in zip(indices, roots):
         if _cancelled(cancel):
             break
@@ -124,9 +149,18 @@ def _advance(games, indices, net, visits, rng, cancel):
         game.history.append((encode(position), policy, position.turn))
         game.position = position.play(move)
         game.last = move
+        if index == observer and not game.position.ended:
+            preview = searches(
+                net,
+                [game.position],
+                visits,
+                None,
+                cancelled=lambda: _cancelled(cancel),
+            )[0]
+            example = _preview(preview, game.position)
         if game.position.ended:
             completed.append((game.size, game.position.result))
-    return completed
+    return completed, example
 
 
 def _active_by_size(games, sizes):
@@ -155,14 +189,11 @@ def _health(games):
     plies = [sum(stone != 0 for stone in game.position.board) for game in finished]
     black, white, draws = results.count(1), results.count(-1), results.count(0)
     average = sum(plies) / count if count else 0.0
-    average_size = sum(game.size for game in finished) / count if count else 0.0
-    dominant = max(black, white, draws) / count if count else 1.0
     return {
         "blackWins": black,
         "whiteWins": white,
         "draws": draws,
         "averagePlies": round(average, 1),
-        "healthy": bool(count and dominant < 0.8 and average >= 2 * average_size),
     }
 
 
@@ -206,6 +237,7 @@ def play_round(net, plan, rng, cancel, publish):
 
     shown_sizes = set()
     observer = 0
+    example = None
 
     def publish_state(index):
         if publish is None or index is None:
@@ -223,6 +255,7 @@ def play_round(net, plan, rng, cancel, publish):
                 "games": sum(games_by_size.values()),
                 "positions": positions,
                 "gamesBySize": dict(games_by_size),
+                "example": example,
             },
             "gamesBySize": dict(games_by_size),
         }
@@ -244,12 +277,16 @@ def play_round(net, plan, rng, cancel, publish):
                 break
             visits = training_profile.search_visits(net, size)
             try:
-                completed = _advance(games, indices, net, visits, rng, cancel)
+                completed, trace = _advance(
+                    games, indices, net, visits, rng, cancel, observer
+                )
             except RuntimeError:
                 if _cancelled(cancel):
                     stopped = True
                     break
                 raise
+            if trace is not None:
+                example = trace
             for finished_size, _ in completed:
                 games_by_size[finished_size] += 1
             progressed = True
@@ -258,8 +295,10 @@ def play_round(net, plan, rng, cancel, publish):
                 active_now = _active_by_size(games, sizes)
                 if active_now:
                     observer = _choose_observer(active_now, previous_size, shown_sizes)
+                    example = None
                     publish_state(observer)
                 else:
+                    example = None
                     publish_state(observer)
                     observer = None
             else:

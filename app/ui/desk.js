@@ -1248,6 +1248,7 @@ const actions = {
   },
   report(trigger) {
     clearVariationView();
+    if (trigger?.closest?.("#glass-nav")) trainingView.openCurrentReport();
     mainView = "report";
     render(trigger?.getBoundingClientRect());
   },

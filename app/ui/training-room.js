@@ -73,7 +73,7 @@
     const current = savedRound ? "第 " + savedRound + " 轮" + (rating == null ? "权重" : " · " + rating + " Elo") : origin;
     return {
       session: { id: snap.runId, phase:snap.phase, active, played:snap.games ?? null, compute:snap.compute },
-      games: snap.board?.length ? [{ board:snap.board, last:snap.last, ply:learn?.example?.ply,
+      games: snap.board?.length ? [{ board:snap.board, last:snap.last, ply:snap.ply,
         boardSize:snap.boardSize, gameId:snap.gameId }] : [],
       search: learn?.example || null,
       model: current,

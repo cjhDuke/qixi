@@ -40,7 +40,6 @@ REPLAY_SAMPLES = 4096
 SCRATCH_LR = 2e-3
 FINE_TUNE_LR = 1e-4
 GATE_MIN_RATE = 0.52
-SELF_PLAY_MAX_SHARE = 0.8
 SELF_PLAY_PRIOR_TEMPERATURE = 1.2
 SELF_PLAY_NOISE_TOTAL = 10.83
 SELF_PLAY_VISITS = {9: 192, 15: 320}
@@ -204,19 +203,6 @@ def gate_match(candidate, previous, cancel, board_size=DEFAULT_BOARD_SIZE):
     if _mixed_net(candidate):
         return training_rating.gate_match(candidate, previous, cancel)
     return _legacy_gate_match(candidate, previous, cancel, board_size)
-
-
-def _selfplay_health(positions, board_size):
-    results = [position.result for position in positions]
-    plies = [sum(stone != 0 for stone in position.board) for position in positions]
-    black, white, draws = results.count(1), results.count(-1), results.count(0)
-    average = sum(plies) / len(plies)
-    dominant = max(black, white, draws) / len(positions)
-    return {
-        "blackWins": black, "whiteWins": white, "draws": draws,
-        "averagePlies": round(average, 1),
-        "healthy": dominant < SELF_PLAY_MAX_SHARE and average >= 2 * board_size,
-    }
 
 
 def performance(results, anchor=RATING_REFERENCE):
@@ -489,7 +475,8 @@ def rated_metrics_v2(metrics, initial_rating, reference_rating):
 
 def rated_metrics(metrics):
     """Rebuild comparable ratings, retaining legacy relative scores for old reports."""
-    if metrics and any(metric.get("ratingVersion") == RATING_VERSION for metric in metrics):
+    if metrics and any(type(metric.get("ratingVersion")) is int
+                       and metric["ratingVersion"] in (2, RATING_VERSION) for metric in metrics):
         initial = metrics[0].get("startRating", RATING_ANCHOR)
         reference_rating = metrics[0].get("referenceRating")
         if type(initial) is not int:
@@ -1162,7 +1149,8 @@ class Training:
                     elapsed=int(now - started),
                     learning={**base_learning, "stage": "selfplay", "round": round_index,
                               "games": sum(counts.values()), "gameTotal": GAMES,
-                              "positions": positions, "gamesBySize": counts},
+                              "positions": positions, "gamesBySize": counts,
+                              "example": state_learning.get("example")},
                 )
                 if learner is not None:
                     self.state["learner"] = {
@@ -1182,7 +1170,7 @@ class Training:
                   (result.get("gamesBySize") or {}).items()}
         health = result.get("health") or {
             "blackWins": 0, "whiteWins": 0, "draws": 0,
-            "averagePlies": 0.0, "healthy": False,
+            "averagePlies": 0.0,
         }
         return samples, health, counts
 

@@ -60,6 +60,7 @@ class MixedTrainingTests(unittest.TestCase):
             self.assertEqual(len(state["board"]), state["boardSize"] ** 2)
             self.assertTrue(state["gameId"].startswith("1-"))
             self.assertGreaterEqual(state["ply"], 0)
+            self.assertIsNone(state["learning"].get("example"))
 
             path = Path(output) / f"{state['runId']}-latest.pt"
             payload = torch.load(path, weights_only=True)

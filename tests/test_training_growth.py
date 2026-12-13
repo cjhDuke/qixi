@@ -17,7 +17,7 @@ from rules import Position, from_stones
 from remote_compute import clean_training_snapshot
 from training import (
     BUILTINS, BUILTIN_RANDOM_RESULTS, BUILTIN_RESULTS, FINE_TUNE_LR, RATING_ANCHOR, Training,
-    benchmark_games, builtin_models, freeze_batch_norm, performance, random_benchmark_games,
+    benchmark_games, best_round, builtin_models, freeze_batch_norm, performance, random_benchmark_games,
     random_sanity_adjustment, rated_metrics, gate_match, replay_sample, elo_update,
     augment_batch,
 )
@@ -294,6 +294,18 @@ class GrowthTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             rated_metrics(rows)
 
+    def test_v2_metrics_keep_promoted_round_after_rating_version_bump(self):
+        rows = [
+            {"round": 1, "policy": 1.0, "value": 0.5, "match": "W" * 12,
+             "accepted": True, "ratingVersion": 2, "startRating": 1500, "referenceRating": 1500},
+            {"round": 2, "policy": 1.0, "value": 0.5, "match": "L" * 12,
+             "accepted": False, "ratingVersion": 2},
+        ]
+        rated = rated_metrics(rows)
+        self.assertEqual([row.get("accepted") for row in rated], [True, False])
+        self.assertTrue(all(isinstance(row.get("elo"), int) for row in rated))
+        self.assertEqual(best_round(rated), 1)
+
     def test_stop_during_comparison_preserves_checkpoint_without_score(self):
         def stop(*args):
             self.training.stop()
@@ -381,6 +393,8 @@ class GrowthTests(unittest.TestCase):
                 FCNNetwork(width=4, blocks=1).eval(), rng, time.monotonic(), 1)
         self.assertTrue(search.call_args_list)
         for call in search.call_args_list:
+            if call.args[3] is None:
+                continue  # Next-move preview search, intentionally without the round RNG.
             self.assertIs(call.args[3], rng)
         for size, items in samples.items():
             for board, policy, result in items:

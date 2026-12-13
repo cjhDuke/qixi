@@ -57,14 +57,29 @@ class TrainingSelfPlayTests(unittest.TestCase):
         self.assertEqual(sum(result["gamesBySize"].values()), completed)
         self.assertEqual(completed, len(tasks))
         self.assertIsInstance(health["averagePlies"], float)
-        self.assertIsInstance(health["healthy"], bool)
 
         self.assertTrue(published)
+        examples = 0
         for state in published:
             self.assertIn(state["boardSize"], sizes)
             self.assertEqual(len(state["board"]), state["boardSize"] ** 2)
             self.assertIn(state["gameId"], {task["gameId"] for task in tasks})
             self.assertEqual(sum(state["gamesBySize"].values()), state["learning"]["games"])
+            example = state["learning"].get("example")
+            if example is None:
+                continue
+            examples += 1
+            self.assertEqual(example["kind"], "next")
+            self.assertIsNone(example["move"])
+            self.assertEqual(example["turn"], 1 if state["board"].count(1) == state["board"].count(-1) else -1)
+            self.assertEqual(example["ply"], sum(stone != 0 for stone in state["board"]))
+            self.assertTrue(1 <= len(example["candidates"]) <= 5)
+            self.assertTrue(any(row["visits"] > 0 for row in example["candidates"]))
+            self.assertTrue(all(state["board"][row["move"]] == 0 for row in example["candidates"]))
+            self.assertLessEqual(sum(row["visits"] for row in example["candidates"]),
+                                 example["visits"])
+            self.assertIsNone(example["target"])
+        self.assertGreater(examples, 0)
 
     def test_cancel_before_finish_returns_none(self):
         tasks = [{"gameId": "9-0", "size": 9, "openingSeed": 1, "moveSeed": 2}]

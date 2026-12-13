@@ -36,7 +36,7 @@ function tiles(host) {
   ]));
 }
 
-function fixture(runs, status) {
+function fixture(runs, status, handler) {
   const nodes = {};
   const document = {
     getElementById: id => (nodes[id] ||= new Element(id)),
@@ -44,10 +44,10 @@ function fixture(runs, status) {
     createElementNS: (_namespace, tag) => new Element(tag),
   };
   let timer;
-  const api = async endpoint => {
+  const api = handler || (async endpoint => {
     if (endpoint.startsWith("/api/training-evaluation?")) return status;
     throw new Error("unexpected endpoint " + endpoint);
-  };
+  });
   const context = vm.createContext({
     window: {}, document, api,
     setTimeout: callback => { timer = callback; return 1; },
@@ -92,6 +92,42 @@ test("评估页按 trainingSizes 展示混训范围，逐局结果带棋盘尺�
   assert.match(textOf(f.nodes["checkpoint-eval-games"]), /棋盘/);
   assert.match(textOf(f.nodes["checkpoint-eval-games"]), /9 路/);
   assert.match(textOf(f.nodes["checkpoint-eval-games"]), /15 路/);
+});
+
+test("开始模型评估后立即显示提交反馈", async () => {
+  const run = {
+    id: "mixmixmixmix", status: "finished", location: "local", completedRounds: 1,
+    checkpointRound: 1, trainingSizes: [9, 15],
+    checkpoint: "training/mixmixmixmix-latest.pt",
+    weights: [{ round: 1, rating: 1530 }],
+    metrics: [{ round: 1, startRating: 1500 }],
+  };
+  const status = { status: "finished", runId: run.id, trainingSizes: [9, 15],
+    games: 12, totalGames: 12, results: [], randomResults: [] };
+  let release;
+  const api = async (endpoint, body) => {
+    if (endpoint === "/api/training-evaluation" && body) {
+      return new Promise(resolve => { release = resolve; });
+    }
+    if (endpoint.startsWith("/api/training-evaluation?")) return status;
+    throw new Error("unexpected endpoint " + endpoint);
+  };
+  const f = fixture([run], status, api);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../app/ui/training-eval.js"), "utf8"), f.context);
+  const view = f.context.window.createQixiTrainingEvaluation(f.api, {
+    uploaded() {}, setSeed() {}, openReport() {}, preparePlay() {},
+  });
+  view.update([run], run.id, 1);
+  view.show("report");
+  await f.tick();
+
+  f.nodes["checkpoint-eval-start"].onclick();
+  assert.equal(typeof release, "function");
+  assert.equal(f.nodes["checkpoint-eval-start"].textContent, "正在提交评估…");
+  assert.equal(f.nodes["checkpoint-eval-start"].disabled, true);
+  assert.equal(f.nodes["checkpoint-eval-start"].attributes["aria-busy"], "true");
+  assert.equal(f.nodes["checkpoint-eval-status"].textContent,
+    "正在提交模型评估，等待评估服务响应…");
 });
 
 test("旧评估记录缺少 trainingSizes 时按单一 boardSize 兼容", async () => {

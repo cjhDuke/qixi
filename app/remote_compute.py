@@ -218,19 +218,40 @@ def _clean_learning(data, rounds, board, last, board_size=9):
         if not isinstance(trace, dict):
             return None
         try:
-            selected, value, target, visits, candidates = (
-                trace[key] for key in ("move", "value", "target", "visits", "candidates"))
-            if (not integer(selected, 0, cells - 1) or selected != last
-                    or not real(value, -1, 1)
+            selected = trace.get("move")
+            value, target, visits, candidates = (
+                trace[key] for key in ("value", "target", "visits", "candidates"))
+            if (not real(value, -1, 1)
                     or (target is not None and not integer(target, -1, 1))
                     or not integer(visits, 1, MAX_TRAINING_VISITS)
                     or not isinstance(candidates, list) or not 1 <= len(candidates) <= 5):
                 return None
-            turn = board[selected]
-            if turn not in (-1, 1):
-                return None
             ply = sum(point != 0 for point in board)
             if not integer(ply, 1, cells):
+                return None
+            if selected is None:
+                turn = trace.get("turn")
+                if trace.get("kind") != "next" or turn not in (-1, 1) or target is not None:
+                    return None
+                seen, entries = set(), []
+                for candidate in candidates:
+                    if not isinstance(candidate, dict):
+                        return None
+                    move, prior, count = candidate["move"], candidate["prior"], candidate["visits"]
+                    if (not integer(move, 0, cells - 1) or move in seen or board[move]
+                            or not real(prior, 0, 1) or not integer(count, 0, visits)):
+                        return None
+                    seen.add(move)
+                    entries.append({"move": move, "prior": prior, "visits": count})
+                if sum(row["visits"] for row in entries) > visits:
+                    return None
+                return {"kind": "next", "move": None, "ply": ply, "turn": turn,
+                        "value": value, "target": None, "visits": visits,
+                        "candidates": entries}
+            if not integer(selected, 0, cells - 1) or selected != last:
+                return None
+            turn = board[selected]
+            if turn not in (-1, 1):
                 return None
             seen, entries = set(), []
             for candidate in candidates:

@@ -197,6 +197,38 @@ class TrainingTests(unittest.TestCase):
         self.assertNotIn("replay", result)
         self.assertNotIn("targets", result)
 
+    def test_next_move_preview_validation(self):
+        board = [1] + [0] * 80
+        payload = {"phase": "running", "rounds": 1, "games": 0, "samples": 0,
+                   "elapsed": 2, "board": board, "last": 0, "metrics": []}
+        example = {"kind": "next", "move": None, "turn": -1, "ply": 1, "value": -0.2,
+                   "target": None, "visits": 8,
+                   "candidates": [{"move": 1, "prior": 0.3, "visits": 4},
+                                  {"move": 2, "prior": 0.2, "visits": 0}]}
+        payload["learning"] = {"stage": "selfplay", "round": 1, "games": 0, "gameTotal": 4,
+                               "positions": 4, "batch": 0, "batches": 0, "example": example}
+
+        def cleaned():
+            return clean_training_snapshot(json.dumps(payload).encode(), 1)["learning"]
+
+        result = cleaned()["example"]
+        self.assertEqual(result["kind"], "next")
+        self.assertIsNone(result["move"])
+        self.assertEqual((result["ply"], result["turn"]), (1, -1))
+        self.assertIsNone(result["target"])
+
+        example["candidates"] = [{"move": 0, "prior": 0.3, "visits": 4}]
+        self.assertNotIn("example", cleaned())
+        example["candidates"] = [{"move": 1, "prior": 0.3, "visits": 4}]
+        example["turn"] = 0
+        self.assertNotIn("example", cleaned())
+        example["turn"] = -1
+        example["target"] = 1
+        self.assertNotIn("example", cleaned())
+        example["target"] = None
+        example["kind"] = ""
+        self.assertNotIn("example", cleaned())
+
     def test_remote_learner_uses_only_optional_valid_fields(self):
         learner = {"architecture": {"width": 32, "blocks": 2}, "device": "cuda", "learningRate": 0.002,
                    "checkpointRound": 1, "updates": 2, "generatedPositions": 100, "selfPlaySeconds": 2.0,
@@ -354,8 +386,7 @@ class TrainingTests(unittest.TestCase):
             with patch("training.GAMES", 1), patch("training.VISITS", 1), \
                     patch.object(Training, "_round_data",
                                  return_value=([sample], {"blackWins": 1, "whiteWins": 0,
-                                                          "draws": 0, "averagePlies": 20.0,
-                                                          "healthy": True})), \
+                                                          "draws": 0, "averagePlies": 20.0})), \
                     patch("training.replay_sample", return_value=([sample], 0)), \
                     patch("training.augment_batch", side_effect=identity), \
                     patch("training.gate_match", side_effect=reject):

@@ -12,7 +12,7 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
   const play = byId("checkpoint-eval-play");
   const report = byId("checkpoint-eval-report");
   const path = "/api/training-evaluation";
-  let location, saved = [], selected = "", statusData, busy = false, playing = false;
+  let location, saved = [], selected = "", statusData, busy = false, busyAction = "", playing = false;
   let seq = 0, timer, error = "", optionsKey, resultKey;
   const phases = {
     idle: "",
@@ -107,7 +107,6 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
     };
     drawGames("对内置第 200 轮", state.results);
     drawGames("对随机落子基准", state.randomResults);
-    if (state.ratingAdjustmentReason) setText("checkpoint-eval-status", state.ratingAdjustmentReason);
   }
 
   function render() {
@@ -154,10 +153,18 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
     ].filter(Boolean).join("　·　") : run?.location === "remote" ? "请取回 SSH 权重后导入。"
       : run ? "所选轮次没有可用的本机权重。" : "完成训练或导入 .pt 后即可评估。";
     setText("checkpoint-eval-source", summary);
-    start.textContent = rating == null ? "评估 Elo" : "重新评估 Elo";
-    const message = allowed && state ? phases[state.status] : "";
-    setText("checkpoint-eval-status", error || (allowed && state?.error) || message || "");
+    const submitting = busyAction === "start";
+    start.textContent = submitting ? "正在提交评估…" : rating == null ? "评估 Elo" : "重新评估 Elo";
+    start.setAttribute("aria-busy", String(submitting));
+    stop.textContent = busyAction === "stop" ? "正在停止…" : "停止评估";
+    const busyMessage = busyAction === "start" ? "正在提交模型评估，等待评估服务响应…"
+      : busyAction === "stop" ? "正在停止评估…"
+      : busyAction === "upload" ? "正在导入权重…"
+      : "";
     drawResult(allowed ? state : null);
+    const message = busyMessage || (allowed && state?.error) || (allowed && state?.ratingAdjustmentReason)
+      || (allowed && state ? phases[state.status] : "");
+    setText("checkpoint-eval-status", error || message || "");
   }
 
   function schedule(delay = 750) {
@@ -197,6 +204,7 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
     if (busy || playing || !canUse(selectedRun())) return;
     ++seq;
     busy = true;
+    busyAction = action;
     error = "";
     const runId = selected, index = round;
     render();
@@ -207,6 +215,7 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
       if (selected === runId && round === index) error = err.message;
     } finally {
       busy = false;
+      busyAction = "";
       render();
       schedule(0);
     }
@@ -215,6 +224,7 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
   upload.addEventListener("click", async () => {
     if (busy || playing) return;
     busy = true;
+    busyAction = "upload";
     ++seq;
     error = "";
     render();
@@ -230,6 +240,7 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
       error = err.message;
     } finally {
       busy = false;
+      busyAction = "";
       render();
       schedule(0);
     }

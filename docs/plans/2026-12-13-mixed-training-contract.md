@@ -98,7 +98,7 @@ def play_round(net, plan, rng, cancel, publish) -> dict: ...
 {
   "samples": {9: [(planes, policy, value), ...], ...},
   "health": {"blackWins": int, "whiteWins": int, "draws": int,
-             "averagePlies": float, "healthy": bool},
+             "averagePlies": float},
   "gamesBySize": {9: int, ...},
 }
 ```
@@ -164,7 +164,7 @@ def random_games(net, cancel) -> list[dict]: ...
 ## 8. 远端
 
 - 任务下发：`profileId`、`rounds`、`seed`、`seedName`、`seedRating`、`trainingSizes`、随机种子。
-- 帧校验按每帧自己的 `boardSize`：棋盘长度 `N²`，末手和候选坐标落在当前棋盘内。
+- 帧校验按每帧自己的 `boardSize`：棋盘长度 `N²`，末手和候选坐标落在当前棋盘内。混训 `learning.example` 优先表示下一手预览：`kind="next"`、`move=null`，候选必须是当前棋盘空点；旧工作端的上一手格式（`move` 为实际末手）继续兼容。
 - 工作端能力标记 `mixedTraining: true`；旧工作端没有标记时拒绝启动并提示更新。
 
 ## 9. 兼容与边界
