@@ -11,8 +11,6 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
   const progress = byId("training-progress");
   const details = byId("training-details");
   const checkpoint = byId("training-checkpoint");
-  const boardSizeSelect = byId("training-board-size");
-  const reportSizeSelect = byId("report-board-size");
   const board = byId("training-board");
   const empty = byId("training-empty");
   const losses = byId("training-losses");
@@ -74,22 +72,6 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
     update: "网络训练", save: "保存检查点", evaluate: "模型评估",
     transfer: "接收远程权重", complete: "本轮完成",
   };
-  function hideSizeControls() {
-    const trainingLabel = boardSizeSelect?.closest?.("label")
-      || document.querySelector?.('label[for="training-board-size"]');
-    if (trainingLabel) trainingLabel.hidden = true;
-    if (boardSizeSelect) {
-      boardSizeSelect.hidden = true;
-      boardSizeSelect.setAttribute?.("aria-hidden", "true");
-    }
-    const reportLabel = reportSizeSelect?.closest?.("label");
-    if (reportLabel) reportLabel.hidden = true;
-    if (reportSizeSelect) {
-      reportSizeSelect.hidden = true;
-      reportSizeSelect.setAttribute?.("aria-hidden", "true");
-    }
-  }
-  hideSizeControls();
   const boardNote = document.querySelector?.("#training-board-title + p");
   if (boardNote) boardNote.textContent = "跟随当前观察棋局；切换对局时同步更新棋盘尺寸、落子与候选热度。";
 

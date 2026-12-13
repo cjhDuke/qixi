@@ -179,8 +179,9 @@ test("混训启动请求带 profileId，不再发送单一 boardSize", async () 
   view.show("room");
   await f.tick();
 
-  assert.equal(f.nodes["training-board-size"].hidden, true);
-  assert.equal(f.nodes["report-board-size"].hidden, true);
+  const markup = fs.readFileSync(path.join(__dirname, "../app/ui/index.html"), "utf8");
+  assert.ok(!markup.includes("training-board-size"));
+  assert.ok(!markup.includes("report-board-size"));
   f.nodes["training-rounds"].value = "3";
   f.nodes["training-seed"].value = "builtin:200";
   await f.nodes["training-start"].onclick();
