@@ -11,12 +11,46 @@ from unittest.mock import patch
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+import training_evaluation
 from az import Network
 from rules import RULES
 from training_evaluation import BASELINE, TrainingEvaluation, trained_checkpoint
 
 
 RUN_ID = "abcdef012345"
+PAIR_SIZES = (9, 9, 15, 15, 15, 15)
+
+
+def mixed_results(outcome="win"):
+    rows = []
+    for pair, size in enumerate(PAIR_SIZES):
+        for side in ("black", "white"):
+            rows.append({"opening": pair + 1, "side": side, "result": outcome,
+                         "plies": 12, "size": size})
+    return rows
+
+
+def legacy_results():
+    return [{"opening": i // 2 + 1, "side": "black" if i % 2 == 0 else "white",
+             "result": "win", "plies": 12} for i in range(12)]
+
+
+class FakeRating:
+    def __init__(self):
+        self.pairs = [(size, (40, 41, 31, 49)) for size in PAIR_SIZES]
+        self.mixed_calls = []
+        self.random_calls = []
+
+    def gate_openings(self):
+        return self.pairs, []
+
+    def mixed_games(self, candidate, baseline, pairs, visits, cancel):
+        self.mixed_calls.append(pairs)
+        return mixed_results()
+
+    def random_games(self, net, cancel):
+        self.random_calls.append(net)
+        return mixed_results("win")
 
 
 class EvaluationTests(unittest.TestCase):
@@ -42,28 +76,104 @@ class EvaluationTests(unittest.TestCase):
             time.sleep(0.02)
         self.fail("evaluation did not finish")
 
-    def test_real_inference_color_swap_and_durable_result(self):
+    def test_mixed_evaluation_writes_v3_and_reloads(self):
         self.assertTrue(BASELINE.is_file())
+        rating = FakeRating()
         with tempfile.TemporaryDirectory() as folder:
             evaluation = self.setup_service(folder)
             self.assertEqual(evaluation.snapshot(RUN_ID)["status"], "idle")
-            with patch("training_evaluation.OPENINGS", ((40, 41, 31, 49),)), patch("training_evaluation.VISITS", 1):
+            with patch.dict(sys.modules, {"training_rating": rating}), \
+                    patch("training_evaluation.VISITS", 1):
                 self.assertEqual(evaluation.start(RUN_ID)["status"], "running")
                 result = self.terminal(evaluation)
-                self.assertEqual(result["status"], "finished", result["error"])
-                self.assertTrue(result["saved"])
-                self.assertEqual(result["games"], 2)
-                self.assertEqual([row["side"] for row in result["results"]], ["black", "white"])
-                self.assertEqual(result["wins"] + result["draws"] + result["losses"], 2)
-                self.assertEqual(result["scoreRate"], (result["wins"] + result["draws"] / 2) / 2)
-                saved = Path(folder) / f"{RUN_ID}-rating-v2.json"
-                self.assertTrue(saved.is_file())
-                restarted = TrainingEvaluation(evaluation.training)
-                self.assertEqual(restarted.snapshot(RUN_ID), result)
-                payload = json.loads(saved.read_text(encoding="utf-8"))
-                payload["results"][0]["side"] = "white"
-                saved.write_text(json.dumps(payload), encoding="utf-8")
-                self.assertEqual(restarted.snapshot(RUN_ID)["status"], "idle")
+            self.assertEqual(result["status"], "finished", result["error"])
+            self.assertTrue(result["saved"])
+            self.assertEqual(result["games"], 12)
+            self.assertEqual(result["totalGames"], 24)
+            self.assertEqual(result["ratingVersion"], 3)
+            self.assertEqual(result["trainingSizes"], [9, 15])
+            self.assertIsNone(result["boardSize"])
+            self.assertEqual(sum(row["size"] == 9 for row in result["results"]), 4)
+            self.assertEqual(sum(row["size"] == 15 for row in result["results"]), 8)
+            self.assertEqual([row["side"] for row in result["results"][:2]], ["black", "white"])
+            self.assertEqual(len(rating.mixed_calls), 1)
+            self.assertEqual([size for size, _ in rating.mixed_calls[0]], list(PAIR_SIZES))
+            self.assertEqual(len(rating.random_calls), 1)
+            saved = Path(folder) / f"{RUN_ID}-rating-v3.json"
+            self.assertTrue(saved.is_file())
+            payload = json.loads(saved.read_text(encoding="utf-8"))
+            self.assertEqual(payload["version"], 3)
+            self.assertEqual(payload["trainingSizes"], [9, 15])
+            self.assertNotIn("boardSize", payload)
+            restarted = TrainingEvaluation(evaluation.training)
+            self.assertEqual(restarted.snapshot(RUN_ID), result)
+            payload["results"][0]["size"] = 15
+            saved.write_text(json.dumps(payload), encoding="utf-8")
+            self.assertEqual(restarted.snapshot(RUN_ID)["status"], "idle")
+
+    def test_legacy_v2_result_is_still_readable(self):
+        with tempfile.TemporaryDirectory() as folder:
+            evaluation = self.setup_service(folder)
+            payload = {"version": 2, "runId": RUN_ID, "rounds": 1, "boardSize": 9,
+                       "elapsed": 1.0, "visitsPerMove": 16,
+                       "results": legacy_results(), "randomResults": legacy_results()}
+            (Path(folder) / f"{RUN_ID}-rating-v2.json").write_text(
+                json.dumps(payload), encoding="utf-8")
+            state = TrainingEvaluation(evaluation.training).snapshot(RUN_ID)
+            self.assertEqual(state["status"], "finished")
+            self.assertEqual(state["boardSize"], 9)
+            self.assertEqual(state["trainingSizes"], [9])
+            self.assertEqual(state["ratingVersion"], 2)
+            self.assertNotIn("size", state["results"][0])
+
+    def test_clean_v3_results_requires_mixed_sizes_and_bounds(self):
+        clean = TrainingEvaluation._clean_v3_results
+        self.assertEqual(len(clean(mixed_results())), 12)
+        self.assertIsNotNone(clean(mixed_results())[0]["size"])
+        self.assertIsNone(clean(mixed_results()[:11]))
+        wrong_sizes = mixed_results()
+        wrong_sizes[0]["size"] = 15
+        self.assertIsNone(clean(wrong_sizes))
+        too_long = mixed_results()
+        too_long[2]["plies"] = 15 * 15 + 1
+        self.assertIsNone(clean(too_long))
+        bad_side = mixed_results()
+        bad_side[1]["side"] = "black"
+        self.assertIsNone(clean(bad_side))
+
+    def test_models_dedupe_by_sha256_and_drop_size_suffix(self):
+        with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryDirectory() as custom:
+            output = Path(folder)
+            weight = output / f"{RUN_ID}-latest.pt"
+            weight.write_bytes(b"shared-weights")
+            (Path(custom) / "copy.pt").write_bytes(b"shared-weights")
+            (Path(custom) / "other.pt").write_bytes(b"other-weights")
+            reports = [
+                {"id": RUN_ID, "location": "local", "completedRounds": 1, "status": "finished",
+                 "kind": "upload", "label": "导入模型 · 9 路", "metrics": [],
+                 "checkpoint": f"app/runs/local-training/{weight.name}"},
+                {"id": "abcdef012346", "location": "local", "completedRounds": 1, "status": "finished",
+                 "kind": "training", "metrics": [{"round": 1, "policy": 0.1, "value": 0.9,
+                                                  "rating": 1600, "ratingVersion": 3}],
+                 "checkpoint": "app/runs/local-training/abcdef012346-latest.pt"},
+            ]
+            (output / "abcdef012346-latest.pt").write_bytes(b"shared-weights")
+            training = SimpleNamespace(output=output, reports=lambda: list(reports),
+                                       snapshot=lambda: {"phase": "finished"})
+            evaluation = TrainingEvaluation(training)
+            self.addCleanup(evaluation.close)
+            with patch.object(training_evaluation, "CUSTOM_ROOT", Path(custom)), \
+                    patch.object(training_evaluation, "builtin_models", lambda: []):
+                models = evaluation.models()
+            shared = [model for model in models if model.get("sources")]
+            merged = next(model for model in shared if len(model["sources"]) == 3)
+            self.assertEqual(merged["id"], "abcdef012346:1")
+            self.assertEqual(merged["rating"], 1600)
+            self.assertEqual(merged["name"], "自训 abcdef · 第 1 轮")
+            self.assertIn("导入模型", [source["name"] for source in merged["sources"]])
+            self.assertFalse(any("9 路" in model.get("name", "") for model in models))
+            self.assertEqual(len([m for m in models if m.get("kind") == "custom"]), 1)
+            self.assertEqual(len(shared), 2)
 
     def test_invalid_remote_and_busy_do_not_load_any_weight(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -109,4 +219,5 @@ class EvaluationTests(unittest.TestCase):
                     evaluation.start(RUN_ID)
                 evaluation.stop(RUN_ID)
                 self.assertEqual(self.terminal(evaluation)["status"], "cancelled")
+            self.assertFalse(list(Path(folder).glob("*-rating-v3.json")))
             self.assertFalse(list(Path(folder).glob("*-evaluation.json")))
