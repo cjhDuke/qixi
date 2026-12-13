@@ -363,6 +363,18 @@ body.liquid-controls dialog[open] .lg-dialog-card.lg-glass {
   gap: 9px;
   font-variant-numeric: tabular-nums;
 }
+button.winrate-legend {
+  border: 1px solid var(--qixi-glass-muted);
+  background: transparent;
+  border-radius: 14px;
+  min-height: 28px;
+  padding: 2px 9px;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+button.winrate-legend::after { content: "⇄"; font-size: 15px; }
+button.winrate-legend:hover { background: #a9583e14; }
 .winrate-side {
   display: inline-flex;
   align-items: center;

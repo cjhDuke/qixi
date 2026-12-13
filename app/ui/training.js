@@ -682,8 +682,6 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
       }
       button.onclick = () => { reportRound.value = String(i); renderReport(); };
       tr.insertCell().append(button);
-      const record = result ? recordText(result)
-        : report.phase === "running" && i === metrics.length ? "评估中" : "未评估";
       const rating = ratings[i - 1];
       const ref = row.reference;
       const base = initial ?? ratings[0];
@@ -697,12 +695,14 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
         row.random ? recordText(row.random) : weight?.random ? recordText(weight.random) : "—",
         ref ? recordText(ref) : weight?.reference ? recordText(weight.reference) : "—",
         row.vsSeed ? recordText(row.vsSeed) : i === 1 && result ? recordText(result.slice(0, 12)) : "—",
-        result ? recordText(result) + (result.length === 36 ? " · 含加赛" : "") +
-          (sideScore.length ? " · 黑 " + sideScore[0] + " / 白 " + sideScore[1] : "")
+        result ? recordText(result) + (result.length === 36 ? " · 含加赛" : "")
           : report.phase === "running" && i === metrics.length ? "评估中" : "—",
         ...(hasSelfPlay ? [selfPlay ? `${selfPlay.blackWins} / ${selfPlay.whiteWins} / ${selfPlay.draws}` +
           (selfPlay.healthy === false ? " · 偏斜" : "") : "—", selfPlay?.averagePlies ?? "—"] : [])]) {
         tr.insertCell().textContent = value;
+      }
+      if (sideScore.length) {
+        tr.cells[6].append(make("span", `黑 ${sideScore[0]} / 白 ${sideScore[1]}`, "gate-scores"));
       }
     }
     wrap.append(table);
@@ -875,6 +875,9 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
     renderLearning(data);
     const phaseLabels = { idle: "待启动", running: "训练中", stopping: "正在停止",
       cancelled: "已停止", finished: "已完成", failed: "未完成" };
+    const location = data?.compute && data.phase !== "idle"
+      ? (data.compute === "本机" ? "本地训练" : "远程训练") : "自对弈训练";
+    setText(byId("room-gomoku-title"), "五子棋 · " + location);
     setText(byId("room-gomoku-state"), data?.pending ? "待提交" : phaseLabels[data?.phase] || "等待数据");
     onSnapshot?.(data);
     if (screen === "history") renderHistory();

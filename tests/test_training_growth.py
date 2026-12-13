@@ -210,7 +210,14 @@ class GrowthTests(unittest.TestCase):
                 self.assertEqual(row["randomScoreRate"],
                                  (row["random"].count("W") + row["random"].count("D") / 2)
                                  / len(row["random"]))
-                self.assertGreaterEqual(row["elo"], 1000)
+                previous = report["metrics"][i - 2]["elo"] if i > 1 else RATING_ANCHOR
+                self.assertEqual(row["ratingAnchor"], RATING_ANCHOR)
+                self.assertEqual(row["elo"], previous + row["delta"])
+                self.assertEqual(row["delta"], sum(item["delta"] for item in row["ratingAdjustments"]))
+                if row["randomScoreRate"] > .5:
+                    self.assertGreaterEqual(row["elo"], RATING_ANCHOR)
+                elif row["randomScoreRate"] <= .25:
+                    self.assertLessEqual(row["elo"], 900)
             for bad in (True, 0, 4, "../"):
                 with self.assertRaises(ValueError):
                     trained_checkpoint(self.training, run, bad)
@@ -326,6 +333,10 @@ class GrowthTests(unittest.TestCase):
         openings = [opening for call in play.call_args_list for opening in call.args[2]]
         self.assertEqual(len(set(openings)), 18)
         self.assertEqual(elo_update(1500, "W" * 21 + "L" * 15, 1500), 24)
+        for points in (4, 8):
+            with self.subTest(points=points), patch("training.paired_games", side_effect=[
+                    games(points, 12 - points), games(12, 12)]):
+                self.assertEqual(len(gate_match(None, None, threading.Event())), 36)
         with patch("training.paired_games", return_value=games(3, 9)) as play:
             self.assertEqual(len(gate_match(None, None, threading.Event())), 12)
             play.assert_called_once()

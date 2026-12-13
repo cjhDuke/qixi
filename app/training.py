@@ -157,7 +157,7 @@ def gate_match(candidate, previous, cancel, board_size=DEFAULT_BOARD_SIZE):
             return None
         results += block
         points = results.count("W") + results.count("D") / 2
-        if GATE_MIN_RATE == 0 or abs(points - len(results) * GATE_MIN_RATE) > 2:
+        if GATE_MIN_RATE == 0 or abs(points - len(results) / 2) > 2:
             break
     return results
 

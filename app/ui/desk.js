@@ -2040,8 +2040,8 @@ function renderWinrateChart(containerId, curve, currentPly, interactive, totalPl
   const spanY = height - padY * 2;
   const humanVsHuman = state?.opponent === "本地双人";
   const humanSide = state?.side === "执白" ? -1 : 1;
-  // 复盘走势固定展示黑方胜率；对局中的实时图仍按当前玩家方显示。
-  const displaySides = interactive ? [1] : humanVsHuman ? [1, -1] : [humanSide];
+  const reviewSide = container.dataset.perspective === "white" ? -1 : 1;
+  const displaySides = interactive ? [reviewSide] : humanVsHuman ? [1, -1] : [humanSide];
   const colors = { 1: "#2e2b27", "-1": "#a9583e" };
   const names = { 1: "黑", "-1": "白" };
   const rateFor = (point, side) => side === 1 ? point.black : 1 - point.black;
@@ -2060,17 +2060,26 @@ function renderWinrateChart(containerId, curve, currentPly, interactive, totalPl
   const recentPt = interactive ? null : points.filter(pt => pt.ply <= currentPly).at(-1);
   const shownPt = curPt || recentPt;
 
-  const head = document.createElement("div");
+  const head = (interactive && container.firstElementChild) || document.createElement("div");
   head.className = "winrate-chart-head";
-  const labelSpan = document.createElement("span");
+  const labelSpan = head.firstElementChild || document.createElement("span");
   labelSpan.textContent = interactive
     ? (state?.busy ? "胜率走势 · 分析中…"
       : points.length ? "胜率走势" : "胜率走势 · 等待分析")
     : state?.busy ? "实时胜率 · 分析中"
       : recentPt ? "实时胜率 · 最近分析" : "实时胜率 · 等待分析";
 
-  const legend = document.createElement("span");
+  const legend = head.lastElementChild || document.createElement(interactive ? "button" : "span");
   legend.className = "winrate-legend";
+  if (interactive) {
+    legend.type = "button";
+    legend.title = `切换到${names[-reviewSide]}方胜率`;
+    legend.onclick = () => {
+      container.dataset.perspective = reviewSide === 1 ? "white" : "black";
+      renderWinrateChart(containerId, curve, currentPly, interactive, totalPly);
+    };
+    legend.replaceChildren();
+  }
   for (const side of displaySides) {
     const sideItem = document.createElement("span");
     sideItem.className = "winrate-side";
@@ -2085,10 +2094,11 @@ function renderWinrateChart(containerId, curve, currentPly, interactive, totalPl
     sideDot.className = `winrate-dot ${side === 1 ? "black" : "white"}`;
     const sideText = document.createElement("strong");
     sideText.textContent = `${names[side]} ${percentage}`;
+    if (interactive) legend.setAttribute("aria-label", `${sideText.textContent}，${legend.title}`);
     sideItem.append(sideDot, sideText);
     legend.append(sideItem);
   }
-  head.append(labelSpan, legend);
+  if (!head.firstElementChild) head.append(labelSpan, legend);
 
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
@@ -2199,7 +2209,8 @@ function renderWinrateChart(containerId, curve, currentPly, interactive, totalPl
   }
 
   bindWinrateScrub(container, maxPly, scrub, svg);
-  container.replaceChildren(head, svg);
+  if (container.firstElementChild === head) container.lastElementChild.replaceWith(svg);
+  else container.replaceChildren(head, svg);
 }
 
 // 复盘曲线支持点击和拖动跳转；渲染换图时把监听留在稳定的容器上。

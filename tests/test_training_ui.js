@@ -121,6 +121,14 @@ test("密码型远程可以选择起始模型，SSH 别名模式仍保持禁用"
   assert.equal(seed.disabled, true);
   assert.deepEqual(optionValues(seed), [""]);
   assert.match(seed.title, /密码连接/);
+  assert.equal(nodes["room-gomoku-title"].textContent, "五子棋 · 自对弈训练");
+  Object.assign(snapshot, { phase: "running", compute: "gpu-host" });
+  await timer();
+  view.setRemote(false);
+  assert.equal(nodes["room-gomoku-title"].textContent, "五子棋 · 远程训练");
+  snapshot.compute = "本机";
+  await timer();
+  assert.equal(nodes["room-gomoku-title"].textContent, "五子棋 · 本地训练");
 });
 
 test("训练报告和模型榜单按 9 路与 15 路分开", async () => {

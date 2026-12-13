@@ -547,6 +547,7 @@ h1,h2,p { margin:0; }
 #run-growth .report-table-wrap { max-height:330px; margin-top:12px; }
 #run-growth thead { position:sticky; top:0; background:#fffdfa; z-index:1; }
 #run-growth .is-selected { background:#f7eee0; }
+#run-growth .gate-scores { display:block; margin-top:4px; color:var(--report-muted); }
 #run-growth button { border:0; background:transparent; color:#913923; text-decoration:underline; cursor:pointer; font:inherit; }
 
 #training-seed, #checkpoint-eval-run, #run-report-select {
