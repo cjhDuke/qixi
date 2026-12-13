@@ -46,11 +46,24 @@ def warm_gomoku(net):
         raise ValueError("五子棋权重的推理输出格式不兼容")
 
 
+def _analysis_profile(remote):
+    profile = getattr(remote, "analysis_profile", None) if remote is not None else None
+    if (not isinstance(profile, dict) or not isinstance(profile.get("id"), str)
+            or not re.fullmatch(r"[a-f0-9]{24}", profile["id"])
+            or not isinstance(profile.get("version"), str)
+            or not isinstance(profile.get("modelSha256"), str)
+            or not re.fullmatch(r"[a-f0-9]{64}", profile["modelSha256"])):
+        return None
+    return profile
+
+
 class KataGo:
     def __init__(self, remote=None):
         self.remote = remote
         self.process = None
         self.serial = 0
+        # 引擎输出是否已经是黑方视角；本机配置为 BLACK，预装远程镜像按行棋方报告。
+        self.winrates_black = True
         self.log = None
         self.start_lock = threading.Lock()
         self.stopping = False
@@ -71,6 +84,8 @@ class KataGo:
 
     def _start(self, model_path=None):
         exe, net = ASSETS / "katago.exe", Path(model_path or ASSETS / NETWORK).resolve()
+        # 预装镜像的 default_gtp.cfg 未指定胜率视角，KataGo 默认按行棋方报告。
+        self.winrates_black = not (self.remote is not None and _analysis_profile(self.remote) is not None)
         if self.remote is not None:
             model_key = self._model_key(model_path)
             if self.process is not None and self.process.poll() is None and self.model_key == model_key:
@@ -80,7 +95,7 @@ class KataGo:
             if self.log:
                 self.log.close()
             self.log = (ASSETS / "remote-engine.log").open("a", encoding="utf-8")
-            if model_key[2] == "default":
+            if net == (ASSETS / NETWORK).resolve():
                 self.process = self.remote.popen("analysis", stderr=self.log, text=True)
             else:
                 with net.open("rb") as stream:
@@ -140,7 +155,7 @@ class KataGo:
         if max_time:
             query["overrideSettings"] = {"maxTime": max_time}
         if progress is not None:
-            query["reportDuringSearchEvery"] = 0.5
+            query["reportDuringSearchEvery"] = 0.05
         if policy_temperature:
             query["rootPolicyTemperature"] = policy_temperature
         if initial_stones is not None:
@@ -183,11 +198,14 @@ class KataGo:
 
     def _model_key(self, model_path=None):
         path = Path(model_path or ASSETS / NETWORK).resolve()
+        profile = _analysis_profile(self.remote)
+        remote_key = (("preinstalled", profile["id"], profile["version"], profile["modelSha256"])
+                      if profile else ("managed",))
         if self.remote is not None and path == (ASSETS / NETWORK).resolve():
-            return ("remote", self.remote.alias, "default")
+            return ("remote", self.remote.alias, "default", *remote_key)
         stat = path.stat()
         key = (path, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
-        return ("remote", self.remote.alias, key) if self.remote is not None else key
+        return ("remote", self.remote.alias, *remote_key, key) if self.remote is not None else key
 
     def is_ready(self, model_path=None):
         process, key = self.process, self.model_key
@@ -279,9 +297,17 @@ class Engines:
 
     def go_model(self, opponent):
         if opponent == "KataGo":
-            return ASSETS / NETWORK, f"{VERSION}/{NETWORK}"
-        path = self.custom_model_path("go", opponent)
-        return path, f"{VERSION}/{path.name}/{self.file_hash(path)}"
+            path, digest = ASSETS / NETWORK, None
+        else:
+            path = self.custom_model_path("go", opponent)
+            digest = self.file_hash(path)
+        profile = _analysis_profile(self.remote)
+        if profile:
+            model_digest = profile["modelSha256"] if digest is None else digest
+            return path, f"KataGo/{profile['version']}/{model_digest[:12]}/preinstalled"
+        if opponent == "KataGo":
+            return path, f"{VERSION}/{NETWORK}"
+        return path, f"{VERSION}/{path.name}/{digest}"
 
     def import_weight(self, game, source):
         """校验并复制用户选择的权重；已存在的文件不会覆盖。"""

@@ -41,9 +41,15 @@ class WebModalTests(unittest.TestCase):
         self.web.refresh_recent_records = lambda **kwargs: None
         self.web.training = SimpleNamespace(set_remote=training.append)
         self.web.cloud_training = SimpleNamespace(start=lambda *args, **kwargs: contributions.append(kwargs["remote"]))
-        self.web.dispatch("setRemoteCompute", {"play": "play-gpu", "training": "train-gpu", "contribution": "go-gpu"})
+        with self.assertRaisesRegex(ValueError, "AutoDL"):
+            self.web.dispatch("setRemoteCompute", {"play": "other", "training": "", "contribution": ""})
+        self.web.remote_sessions = SimpleNamespace(
+            get=lambda token: SimpleNamespace(alias=token, kind="password"), discard=lambda token: None)
+        for role, name in zip(self.web.remote_compute, ("play-gpu", "train-gpu", "go-gpu")):
+            self.web.dispatch("setRemotePasswordCompute", {"sessionId": name,
+                              "roles": {key: key == role for key in self.web.remote_compute}})
         self.web.dispatch("startCloudTraining", {"username": "placeholder", "password": "placeholder", "games": 1})
-        self.assertEqual([entry[0].alias for entry in (configured, training, contributions)],
+        self.assertEqual([entry[-1].alias for entry in (configured, training, contributions)],
                          ["play-gpu", "train-gpu", "go-gpu"])
         self.web.active = True
         with self.assertRaises(ValueError):
@@ -52,6 +58,19 @@ class WebModalTests(unittest.TestCase):
         self.web.dispatch("setRemoteCompute", {"play": "", "training": "", "contribution": ""})
         self.assertIsNone(configured[-1])
         self.assertIsNone(training[-1])
+
+    def test_local_and_remote_contribution_use_independent_devices(self):
+        self.web.main_thread = threading.get_ident()
+        self.web._sync = lambda: None
+        calls = []
+        self.web.cloud_training = SimpleNamespace(start=lambda *args, **kw: calls.append(args[3:]))
+        params = dict(username="user", password="placeholder", games=1, backend="opencl", device=2)
+        self.web.dispatch("startCloudTraining", params)
+        self.web.remote_compute["contribution"] = SimpleNamespace(alias="instance")
+        self.web.dispatch("startCloudTraining", dict(params, device=0))
+        self.web.remote_compute["contribution"] = None
+        self.web.dispatch("startCloudTraining", params)
+        self.assertEqual(calls, [("opencl", 2), ("cuda", 0), ("opencl", 2)])
 
     def test_password_session_applies_only_selected_roles(self):
         configured, training, discarded = [], [], []

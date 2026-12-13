@@ -13,6 +13,7 @@ import desk
 from coach import Lesson
 from rules import PASS, replay
 from web_desk import WebDesk
+from tk_cleanup import close_tk
 
 
 class WebReviewTests(unittest.TestCase):
@@ -23,7 +24,7 @@ class WebReviewTests(unittest.TestCase):
         self.root = desk.tk.Tk()
         self.published = []
         self.web = WebDesk(self.root, lambda: self.published.append(self.web.snapshot()))
-        self.addCleanup(self.web.close)
+        self.addCleanup(close_tk, self, "web", "root")
         self.web.record.update(game="gomoku", size=15, rules="freestyle-15",
                                opponent=desk.HUMAN, moves=[112, 113, 127])
         self.web.dispatch("review", {})

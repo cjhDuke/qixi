@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT / "app"))
 import desk
 from rules import RULES, replay
 from web_desk import WebDesk
+from tk_cleanup import close_tk
 
 
 NEW_LEVELS = ("初级 · 第20轮", "中级 · 第80轮", "高级 · 第200轮")
@@ -39,14 +40,10 @@ class ModelUpgradeTests(unittest.TestCase):
         self.addCleanup(self.saves_patch.stop)
         self.root = desk.tk.Tk()
         self.root.withdraw()
-        self.addCleanup(self._close)
+        self.addCleanup(close_tk, self, "desk", "root")
         self.desk = WebDesk(self.root)
         self.desk.engines.folder = Path(self.temp.name) / "imported-models"
         self.desk.trial_path = Path(self.temp.name) / "trial.pt"
-
-    def _close(self):
-        if getattr(self, "desk", None) and self.desk.root.winfo_exists():
-            self.desk.close()
 
     def _record_file(self, opponent=OLD_LEVELS[0], moves=(0, 1)):
         record = {

@@ -3,11 +3,12 @@
 const byId = id => document.getElementById(id);
 const session = document.querySelector('meta[name="qixi-session"]')?.content;
 const boardView = window.createQixiBoard(byId("board"), point => {
-  if (state?.mode === "review") clearVariationHover();
-  runAction("place", { point });
+  if (state?.mode === "review") clearVariationView();
+  placePoint(point);
 }, point => setVariationHover("board", point));
 const gameNames = { go19: "围棋", go9: "围棋", gomoku: "9 路五子棋", gomoku15: "15 路五子棋" };
 const gameLabels = { go19: "19 路围棋", go9: "9 路围棋", gomoku: "9 路五子棋", gomoku15: "15 路五子棋" };
+const boardColumns = "ABCDEFGHJKLMNOPQRST";
 const gameRules = {
   go19: "面积计分 · 白贴 7.5 点",
   go9: "面积计分 · 白贴 7.5 点",
@@ -124,14 +125,65 @@ byId("winrate-visibility-toggle")?.addEventListener("click", () => {
   setLiveWinrateVisible(!showLiveWinrate);
 });
 
+function boardPointLabel(point, size) {
+  return boardColumns[point % size] + (size - Math.floor(point / size));
+}
+
+// 五子棋落子先在本机显示，避免等待 HTTP、存档和胜率推理完成才出现棋子。
+function optimisticGomokuState(current, point) {
+  if (!current || current.mode !== "play" || !["gomoku", "gomoku15"].includes(current.game)
+      || current.ended || !Array.isArray(current.board)
+      || !Number.isInteger(point) || point < 0 || point >= current.board.length
+      || current.board[point] !== 0
+      || (current.opponent !== "本地双人"
+          && current.turn !== (current.side === "执白" ? -1 : 1))) return null;
+  const board = current.board.slice();
+  board[point] = current.turn;
+  const moves = (current.moves || 0) + 1;
+  return {
+    ...current,
+    board,
+    moves,
+    total: (current.total || 0) + 1,
+    last: point,
+    lastLabel: boardPointLabel(point, current.size),
+    turn: -current.turn,
+    status: "轮到" + (current.turn === 1 ? "白" : "黑") + "方落子",
+  };
+}
+
+async function placePoint(point) {
+  if (!state || pending || !session) return false;
+  const before = state;
+  const optimistic = optimisticGomokuState(state, point);
+  if (optimistic) {
+    state = optimistic;
+    window.QixiSound?.playStone();
+    render();
+  }
+  const ok = await runAction("place", { point });
+  if (!ok && optimistic) {
+    state = before;
+    render();
+  }
+  return ok;
+}
+
 let variationHover = null;
+let variationPinned = null;
 
 function variationContext(next) {
   if (next?.mode !== "review") return "";
   return JSON.stringify([next.game, next.size, next.moves, next.turn, next.board]);
 }
 
-function clearVariationHover() {
+function clearVariationView() {
+  variationHover = null;
+  variationPinned = null;
+  boardView.resetHover();
+}
+
+function clearVariationHoverPoint() {
   variationHover = null;
   boardView.resetHover();
 }
@@ -140,7 +192,18 @@ function clearVariationHover() {
 function settleVariationHover(options) {
   if (variationHover?.source !== "board") return;
   const option = (options || []).find(item => item.point === variationHover.point);
-  if (!option) clearVariationHover();
+  if (!option) clearVariationHoverPoint();
+}
+
+function syncVariationPinned(data) {
+  const selected = Number.isInteger(data?.selected) ? data.options?.[data.selected] : null;
+  if (!selected?.preview) {
+    variationPinned = null;
+  } else if (variationPinned?.point !== selected.point) {
+    variationPinned = {
+      source: "pinned", point: selected.point, preview: selected.preview, step: null, wheelDelta: 0,
+    };
+  }
 }
 
 function updateText(element, value) {
@@ -209,8 +272,9 @@ function applyState(next, origin) {
     lastTrackedGameId = next.recordId || `${next.game}:${next.size}:${next.opponent}:${next.side}`;
   }
 
-  if (variationContext(next) !== variationContext(state)) clearVariationHover();
+  if (variationContext(next) !== variationContext(state)) clearVariationView();
   state = next;
+  syncVariationPinned(next.variationReview);
   stateText = text;
   connectionLost = false;
   if (draft) {
@@ -249,7 +313,7 @@ async function refresh() {
       updateText(byId("turn-label"), "正在连接本机对局服务…");
     }
   } finally {
-    setTimeout(refresh, state?.busy ? 190 : 650);
+    setTimeout(refresh, state?.busy || state?.continuousAnalysis?.enabled ? 80 : 650);
   }
 }
 
@@ -561,7 +625,7 @@ function closeRecordLibrary(onClose) {
 }
 
 function showOpenedGame() {
-  clearVariationHover();
+  clearVariationView();
   mainView = "play";
   closeRecordLibrary(() => {
     window.scrollTo(0, 0);
@@ -580,7 +644,7 @@ function openSetup(trigger) {
   render();
 }
 
-async function prepareTrainingPlay(runId, trigger) {
+async function prepareTrainingPlay(runId, trigger, round) {
   if (!state || pending || !session) throw new Error("正在处理其他操作，请稍候。");
   const from = mainView;
   pending = true;
@@ -588,7 +652,7 @@ async function prepareTrainingPlay(runId, trigger) {
   render();
   try {
     const { trainingWeight, trainingWeightError, ...snapshot } = await api("/api/action", {
-      action: "importTrainingWeight", args: { runId },
+      action: "importTrainingWeight", args: { runId, round },
     });
     applyState(snapshot);
     if (!trainingWeight) throw new Error(trainingWeightError || "未能导入该训练权重。");
@@ -601,6 +665,21 @@ async function prepareTrainingPlay(runId, trigger) {
     pending = false;
     render();
   }
+}
+
+async function prepareCatalogPlay(model, trigger) {
+  if (!model || model.kind === "anchor") throw new Error("随机落子基准不能直接用于对弈。");
+  if (["training", "upload"].includes(model.kind)) {
+    return prepareTrainingPlay(model.runId, trigger, model.round);
+  }
+  if (!state || pending || !session) throw new Error("正在处理其他操作，请稍候。");
+  if (!model.opponent || !currentOpponents("gomoku").includes(model.opponent)) {
+    throw new Error("该模型尚未加入对局列表，请稍后刷新。");
+  }
+  draft = { type: "gomoku", side: state.side === "执白" ? "执白" : "执黑",
+    opponent: model.opponent, trainingOpponent: model.opponent };
+  setupTrigger = trigger;
+  render();
 }
 
 function preferredOpponent(type, current, options = currentOpponents(type)) {
@@ -642,8 +721,14 @@ async function startGame() {
 const trainingRoom = window.QixiTrainingRoom.create(document, api);
 const evaluationView = window.createQixiTrainingEvaluation(api, {
   preparePlay: prepareTrainingPlay,
-  openReport(id, trigger) {
-    trainingView.selectSavedRun(id);
+  setSeed(id, round, trigger) {
+    trainingMode = "gomoku";
+    actions.training(trigger);
+    trainingView.setSeed(id, round);
+  },
+  uploaded: run => trainingView.rememberUpload(run),
+  openReport(id, trigger, round) {
+    trainingView.selectSavedRun(id, round);
     actions.report(trigger);
     byId("report-open-training").focus({ preventScroll: true });
   },
@@ -651,36 +736,29 @@ const evaluationView = window.createQixiTrainingEvaluation(api, {
 const trainingView = window.createQixiTraining(api, snapshot => {
   trainingRoom.gomoku(snapshot);
   if (mainView === "training") trainingRoom.render("gomoku", roomSelection.gomoku);
-}, (runs, id) => evaluationView.update(runs, id));
+}, (runs, id, round) => evaluationView.update(runs, id, round), {
+  prepareModelPlay: prepareCatalogPlay,
+  continueTraining(trigger) {
+    trainingMode = "gomoku";
+    actions.training(trigger);
+  },
+  evaluateModel: model => evaluationView.evaluateModel(model.runId, model.round),
+});
 const computeDialog = byId("compute-dialog");
 const computeForm = byId("compute-form");
 const computeKeys = ["play", "training", "contribution"];
-const analysisBackendNames = {
-  cuda128: "CUDA 12.8 / cuDNN 9.8.0",
-  cuda125: "CUDA 12.5 / cuDNN 8.9.7",
-  cuda121: "CUDA 12.1 / cuDNN 8.9.7",
-  cuda121partial: "CUDA 12.1（已补装运行库）",
-  cuda128partial: "CUDA 12.8（已补装运行库）",
-  cuda121managed: "CUDA 12.1（独立运行库）",
-  cuda128managed: "CUDA 12.8（独立运行库）",
-  opencl: "OpenCL",
-};
-const computeAliases = () => Object.fromEntries(computeKeys.map(role => [role, computeForm.elements.namedItem(role).value.trim()]));
 let computeRevision = 0;
-let computeAliasRevision = 0;
 let computeFingerprint = "";
 let previousFingerprint = "";
 let preparedCompute = null;
 let computeInstalling = false;
 let activeComputeConnect = null;
 let lastDirectCompute = null;
-let computeBackendTouched = { contribution: false, gomoku: false };
-
 function selectedComputeChecks() {
   const play = computeForm.elements.namedItem("role-play").checked;
   return {
-    analysis: play && computeForm.elements.namedItem("check-analysis").checked,
-    gomoku: play && computeForm.elements.namedItem("check-gomoku").checked,
+    analysis: play,
+    gomoku: play,
     training: computeForm.elements.namedItem("role-training").checked,
     contribution: computeForm.elements.namedItem("role-contribution").checked,
   };
@@ -691,29 +769,26 @@ function checksMatch(status, checks) {
 }
 
 function computeSelectionIssue(checks) {
-  if (computeForm.elements.namedItem("role-play").checked && !checks.analysis && !checks.gomoku) {
-    return "请选择至少一种需要准备的对局棋种。";
-  }
   return Object.values(checks).some(Boolean) ? "" : "请选择至少一个需要检查的任务或棋种。";
 }
 
 function computeReady(status, checks) {
   if (!status || computeSelectionIssue(checks) || status.requirements?.python === false) return false;
-  if (!status.checked) return true;
+  if (!status.autoDL || !status.checked) return false;
   return checksMatch(status, checks)
     && Object.entries(checks).every(([key, selected]) => !selected || status[key] === true);
 }
 
 function missingComputeComponents(status, checks) {
   const requirements = status?.requirements;
-  if (!requirements) return [];
+  if (!requirements || !status.autoDL) return [];
   if (requirements.python === false) return ["python"];
-  const components = [];
-  if (checks.analysis && (requirements.analysisEngine === false || requirements.analysisRun === false)) components.push("analysis");
-  if (checks.analysis && requirements.goModel === false) components.push("model");
-  if (checks.contribution && requirements.contributionEngine === false) components.push("contribution");
-  if ((checks.gomoku || checks.training) && requirements.torch === false) components.push("gomoku");
-  return components;
+  if (checks.contribution && requirements.contributionInstalled === false && status.gpuVisible !== false) {
+    return ["contribution"];
+  }
+  if ((checks.gomoku || checks.training) && status.gpuVisible !== false
+      && (!requirements.torch || !requirements.torchRun || !status.cuda)) return ["gomoku"];
+  return [];
 }
 
 function cancelDirectConnect() {
@@ -725,37 +800,27 @@ function cancelDirectConnect() {
 
 function setupBusy(busy) {
   computeInstalling = busy;
-  for (const id of ["compute-install-python", "compute-install-analysis", "compute-install-model", "compute-install-contribution",
-    "compute-install-gomoku", "compute-prepare-all", "compute-recheck", "compute-connect", "compute-check"]) byId(id).disabled = busy;
-  for (const name of ["role-play", "role-training", "role-contribution", "check-analysis", "check-gomoku"]) {
+  for (const id of ["compute-prepare-all", "compute-recheck", "compute-connect"]) byId(id).disabled = busy;
+  for (const name of ["role-play", "role-training", "role-contribution"]) {
     computeForm.elements.namedItem(name).disabled = busy;
   }
   byId("compute-apply-direct").disabled = busy || !preparedCompute
     || !computeReady(lastDirectCompute?.capabilities, selectedComputeChecks());
 }
 
-function invalidateAliasCheck(disabled = false) {
-  computeAliasRevision += 1;
-  byId("compute-check").disabled = disabled;
-}
-
 function showDirectCompute(result) {
   const status = result.capabilities;
   const requirements = status.requirements;
-  const analysisBackend = computeForm.elements.namedItem("analysis-backend");
-  if (analysisBackend && !analysisBackend.value) analysisBackend.value = "auto";
   const checks = selectedComputeChecks();
-  const play = computeForm.elements.namedItem("role-play").checked;
-  byId("compute-play-games").hidden = !play;
-  byId("compute-play-note").hidden = !play;
   const labels = [["analysis", "围棋"], ["gomoku", "五子棋"],
     ["training", "自对弈训练"], ["contribution", "官方贡献"]];
   const lines = labels.filter(([key]) => checks[key]).map(([key, label]) => {
     const detail = status.checked && !status.checked[key] ? "尚未检查"
       : status.details?.[key] || (status[key] ? "可用" : "缺少远程依赖");
-    const backend = key === "analysis" && status.analysis ? requirements?.analysisActiveBackend : "";
-    const backendLabel = backend ? `（${analysisBackendNames[backend] || backend}${backend === "opencl" ? "，速度可能较慢" : ""}）` : "";
-    return `${label}：${detail}${backendLabel}`;
+    const engine = key === "contribution" && status.contribution && requirements?.contributionVersion
+      ? "（官方 KataGo " + requirements.contributionVersion + " / CUDA"
+        + (requirements.contributionRevision ? " / " + requirements.contributionRevision.slice(0, 12) : "") + "）" : "";
+    return label + "：" + detail + engine;
   });
   lastDirectCompute = result;
   preparedCompute = result.sessionId;
@@ -764,73 +829,34 @@ function showDirectCompute(result) {
   byId("compute-apply-direct").disabled = computeInstalling || !computeReady(status, checks);
   const preview = byId("compute-check-result");
   preview.hidden = false;
-  const gpuVersion = status.cuda && (status.cudaVersion || status.cudnnVersion || status.hipVersion)
-    ? status.hipVersion ? `（ROCm ${status.hipVersion}）`
-      : `（CUDA ${status.cudaVersion || "未知"}${status.cudnnVersion ? ` / cuDNN ${status.cudnnVersion}` : ""}）`
-    : "";
-  const gpuState = requirements?.torch === false ? "尚未安装"
-    : status.cuda ? (requirements?.torchRun === false ? "已检测到，运算未通过" : "可用")
-      : "未检测到（五子棋将使用 CPU）";
-  const gpu = checks.gomoku || checks.training ? [`PyTorch GPU：${gpuState}${gpuVersion}`] : [];
+  const gpu = (checks.gomoku || checks.training) && status.cuda && requirements?.torchRun
+    ? ["PyTorch CUDA " + (status.cudaVersion || "") + " 运算通过"] : [];
   const disk = Number.isFinite(status.diskFreeBytes)
     ? [`服务器可用空间：${(status.diskFreeBytes / (1024 ** 3)).toFixed(1)} GiB`] : [];
-  const ready = computeSelectionIssue(checks) || (status.checked && !computeReady(status, checks)
-    ? "所选项目尚未全部通过检查，请先处理缺失项或调整选择。" : "选择需要的任务后点击“使用这台主机”。");
-  updateText(preview, [`已连接 ${result.host}（Python ${status.python || "未检测到"}）`, ...lines, ...gpu, ...disk, ready].join("\n"));
-  byId("compute-setup").hidden = !requirements;
-  if (!requirements) return;
-  const pythonMissing = requirements.python === false;
-  byId("compute-setup-python").hidden = !pythonMissing;
-  byId("compute-setup-analysis").hidden = pythonMissing || !checks.analysis
-    || (requirements.analysisEngine !== false && requirements.analysisRun !== false);
-  byId("compute-setup-model").hidden = pythonMissing || !checks.analysis || requirements.goModel !== false;
-  byId("compute-setup-contribution").hidden = pythonMissing || !checks.contribution || requirements.contributionEngine !== false;
-  byId("compute-setup-gomoku").hidden = pythonMissing || !(checks.gomoku || checks.training)
-    || (requirements.torch !== false && requirements.torchRun !== false && status.cuda);
-  byId("compute-prepare-all").hidden = Boolean(computeSelectionIssue(checks))
-    || !missingComputeComponents(status, checks).length || !checksMatch(status, checks);
-  updateText(byId("compute-install-analysis"), requirements.analysisInstalled ? "下载其他版本" : "下载并安装");
-  updateText(byId("compute-install-contribution"), requirements.contributionInstalled ? "下载其他版本" : "下载并安装");
-  if (!computeBackendTouched.contribution && ["nvidia", "amd", "intel"].includes(status.gpuVendor)) {
-    computeForm.elements.namedItem("katago-backend").value = status.gpuVendor === "nvidia" ? "cuda"
-      : status.gpuVendor === "amd" ? "rocm" : "opencl";
+  const missing = missingComputeComponents(status, checks);
+  const ready = computeSelectionIssue(checks) || (computeReady(status, checks)
+    ? "检查通过，可以使用这台主机。" : missing.length ? "请补齐缺失依赖。" : "请检查实例或调整任务后重试。");
+  updateText(preview, ["已连接 " + result.host + "（Python " + (status.python || "未检测到") + "）",
+    ...lines, ...gpu, ...disk, ready].join("\n"));
+  byId("compute-setup").hidden = false;
+  const hint = byId("compute-download-hint");
+  hint.hidden = byId("compute-prepare-all").hidden = !missing.length || !checksMatch(status, checks);
+  const plans = {
+    python: "将安装独立 Python 3.12，并继续检查其他依赖。",
+    contribution: "将安装官方 KataGo 贡献引擎（约 51 MB），围棋分析继续使用镜像引擎。",
+    gomoku: "将安装 NumPy 和 CUDA 13.0 版 PyTorch，需数 GB 空间。",
+  };
+  if (missing.length) {
+    const extra = missing[0] !== "gomoku" && (checks.gomoku || checks.training)
+      && !requirements?.torchRun ? "若缺少五子棋依赖，将继续补齐，可能需要数 GB 空间。" : "";
+    updateText(hint, plans[missing[0]] + extra + "仅写入远程棋习目录。");
   }
-  if (!computeBackendTouched.gomoku && ["nvidia", "amd"].includes(status.gpuVendor)) {
-    computeForm.elements.namedItem("torch-backend").value = status.gpuVendor === "nvidia" ? "cuda" : "rocm";
-  }
-  const notes = [];
-  if (pythonMissing) notes.push("未在棋习环境、PATH 或常见 Conda 路径找到 Python 3.10+；"
-    + "可点击安装独立 Python，之后继续安装其他组件。服务器需要 Linux x86_64 和 tar。 ");
-  if (checks.analysis && requirements.goModel === false) notes.push("默认围棋模型可从本机同步；本机缺失时会下载。 ");
-  if (checks.analysis && (requirements.analysisEngine === false || requirements.analysisRun === false)) {
-    const backend = requirements.analysisBackend;
-    if (backend?.endsWith("managed")) {
-      notes.push(`未匹配到原生 CUDA 组合。可选装 ${analysisBackendNames[backend]}，下载前会询问。 `);
-    } else if (backend === "opencl") {
-      notes.push("已检测到 OpenCL GPU；安装后会验证推理，首次调优可能需要几分钟。 ");
-    } else if (backend) {
-      notes.push(`已选择 ${analysisBackendNames[backend] || backend}；安装后会验证推理。 `);
-      if (requirements.analysisManagedBackend) notes.push("若运行失败，将询问是否下载约 1–1.4 GB 的独立运行库。 ");
-    } else {
-      notes.push("未检测到可以自动准备的 GPU 后端，请检查服务器显卡驱动。 ");
-    }
-  }
-  if (checks.contribution && requirements.memfd === false) notes.push("服务器缺少 Linux memfd 支持，暂不能运行官方贡献。 ");
-  if (checks.contribution && requirements.contributionEngine === false) notes.push(requirements.contributionInstalled
-    ? "引擎已下载，请先处理上面的运行库提示；需要切换后端时可下载其他版本。 "
-    : "显卡驱动与 OpenCL/CUDA/ROCm 运行库需要服务器预先具备。 ");
-  if (status.gpuVendor && missingComputeComponents(status, checks).some(item => ["gomoku", "contribution"].includes(item))) {
-    notes.push("已按检测到的显卡推荐安装版本，请核对服务器驱动；安装后会再次检查。 ");
-  }
-  byId("compute-setup-note").hidden = !notes.length;
-  updateText(byId("compute-setup-note"), notes.join(""));
 }
 
 function resetDirectCompute() {
   computeFingerprint = previousFingerprint = "";
   preparedCompute = null;
   lastDirectCompute = null;
-  computeBackendTouched = { contribution: false, gomoku: false };
   setupBusy(false);
   computeForm.elements.namedItem("password").value = "";
   byId("compute-fingerprint").hidden = true;
@@ -838,8 +864,6 @@ function resetDirectCompute() {
   byId("compute-install-status").hidden = true;
   byId("compute-apply-direct").disabled = true;
   byId("compute-connect").textContent = "连接并检查";
-  const analysisBackend = computeForm.elements.namedItem("analysis-backend");
-  if (analysisBackend) analysisBackend.value = "auto";
 }
 
 let computeTrigger = null;
@@ -861,13 +885,9 @@ function openCompute(event) {
   computeClosing = false;
   setComputeRevealAttr("qixiRevealLanded", null);
   setComputeRevealAttr("qixiRevealing", null);
-  for (const role of computeKeys) computeForm.elements.namedItem(role).value =
-    state.remoteComputeType?.[role] === "alias" ? state.remoteCompute?.[role] || "" : "";
   resetDirectCompute();
   byId("compute-error").hidden = true;
   byId("compute-check-result").hidden = true;
-  byId("compute-play-games").hidden = !computeForm.elements.namedItem("role-play").checked;
-  byId("compute-play-note").hidden = byId("compute-play-games").hidden;
   computeDialog.showModal();
   const animate = typeof window !== "undefined" ? window.qixiAnimateReveal : null;
   const card = computeDialog.querySelector?.(".compute-dialog-card");
@@ -955,7 +975,6 @@ computeDialog.addEventListener("close", () => {
   setComputeRevealAttr("qixiRevealLanded", null);
   computeClosing = false;
   computeRevision += 1;
-  invalidateAliasCheck();
   cancelDirectConnect();
   resetDirectCompute();
 });
@@ -966,32 +985,18 @@ computeForm.addEventListener("keydown", event => {
   }
 });
 computeForm.addEventListener("input", async event => {
-  if (event.target.name?.startsWith("role-") || event.target.name?.startsWith("check-")) {
+  if (event.target.name?.startsWith("role-")) {
     if (lastDirectCompute && preparedCompute) {
-      invalidateAliasCheck(Boolean(activeComputeConnect) || computeInstalling);
       showDirectCompute(lastDirectCompute);
       if (lastDirectCompute.capabilities?.checked && !computeSelectionIssue(selectedComputeChecks())) {
         await refreshDirectCompute();
       }
-    } else {
-      byId("compute-play-games").hidden = !computeForm.elements.namedItem("role-play").checked;
-      byId("compute-play-note").hidden = byId("compute-play-games").hidden;
     }
-    return;
-  }
-  if (["katago-backend", "torch-backend"].includes(event.target.name)) {
-    computeBackendTouched[event.target.name === "katago-backend" ? "contribution" : "gomoku"] = true;
-    return;
-  }
-  if (["play", "training", "contribution"].includes(event.target.name)) {
-    invalidateAliasCheck(Boolean(activeComputeConnect) || computeInstalling);
-    if (!activeComputeConnect && !computeInstalling && !preparedCompute) byId("compute-check-result").hidden = true;
     return;
   }
   if (["command", "password"].includes(event.target.name)) {
     computeRevision += 1;
     cancelDirectConnect();
-    invalidateAliasCheck();
     setupBusy(false);
     byId("compute-check-result").hidden = true;
     byId("compute-error").hidden = true;
@@ -1027,7 +1032,6 @@ byId("compute-connect").addEventListener("click", async event => {
     return;
   }
   const version = ++computeRevision;
-  invalidateAliasCheck(true);
   button.disabled = true;
   const progressId = crypto.randomUUID().replaceAll("-", "");
   activeComputeConnect = progressId;
@@ -1072,38 +1076,11 @@ byId("compute-connect").addEventListener("click", async event => {
     if (activeComputeConnect === progressId) activeComputeConnect = null;
     if (version === computeRevision) {
       button.disabled = false;
-      byId("compute-check").disabled = false;
     }
   }
 });
-function computeInstallVariant(component) {
-  if (component === "analysis") {
-    const selected = computeForm.elements.namedItem("analysis-backend")?.value || "auto";
-    const recommended = lastDirectCompute?.capabilities?.requirements?.analysisBackend || "";
-    const variant = selected === "auto" ? recommended : selected;
-    if (!variant) {
-      const error = new Error("没有检测到可自动准备的围棋 GPU 后端，请检查服务器显卡驱动；暂时不使用围棋可取消围棋准备。");
-      error.code = "analysis_backend_unresolved";
-      throw error;
-    }
-    return variant;
-  }
-  if (component === "contribution") return computeForm.elements.namedItem("katago-backend").value;
-  if (component === "gomoku") return computeForm.elements.namedItem("torch-backend").value;
-  return "";
-}
-
-function nextAnalysisAttempt(attempted) {
-  const preferred = computeInstallVariant("analysis");
-  const automatic = (computeForm.elements.namedItem("analysis-backend")?.value || "auto") === "auto";
-  const requirements = lastDirectCompute?.capabilities?.requirements;
-  const candidates = automatic ? [preferred, requirements?.analysisManagedBackend,
-    requirements?.analysisOpenclGpu ? "opencl" : ""] : [preferred];
-  return candidates.find(candidate => candidate && !attempted.has(candidate)) || "";
-}
-
-async function installComputeComponent(component, version, progress, variantOverride = "") {
-  const variant = variantOverride || computeInstallVariant(component);
+async function installComputeComponent(component, version, progress) {
+  const variant = { python: "", gomoku: "cu130", contribution: "cuda132" }[component];
   const job = await api("/api/compute-install", { sessionId: preparedCompute, component, variant });
   while (version === computeRevision && computeDialog.open) {
     const status = await api("/api/compute-install-status", { jobId: job.jobId });
@@ -1125,8 +1102,8 @@ async function installComputeComponent(component, version, progress, variantOver
   return false;
 }
 
-async function installCompute(component = null) {
-  if (!preparedCompute || computeInstalling) return;
+async function installCompute() {
+  if (!preparedCompute || !lastDirectCompute || computeInstalling) return;
   const checks = selectedComputeChecks();
   if (computeSelectionIssue(checks) || !checksMatch(lastDirectCompute?.capabilities, checks)) {
     updateText(byId("compute-error"), "所选任务尚未完成检查，请先重新检查。");
@@ -1136,81 +1113,22 @@ async function installCompute(component = null) {
   const progress = byId("compute-install-status");
   const errorBox = byId("compute-error");
   const version = ++computeRevision;
-  invalidateAliasCheck(true);
   errorBox.hidden = true;
   progress.hidden = false;
   setupBusy(true);
   updateText(progress, "正在准备下载安装…");
   try {
     const attempted = new Set();
-    const attemptedAnalysis = new Set();
-    let completedAny = false;
     for (;;) {
-      const missing = component ? [component] : missingComputeComponents(lastDirectCompute?.capabilities, checks);
-      let next = missing[0];
-      let blockedAnalysis = null;
-      if (!component && next === "analysis") {
-        try {
-          computeInstallVariant(next);
-        } catch (error) {
-          if (error.code !== "analysis_backend_unresolved") throw error;
-          blockedAnalysis = error;
-          next = missing.find(item => item !== "analysis");
-        }
-      }
-      if (!next) {
-        if (blockedAnalysis) {
-          updateText(progress, completedAny ? "其他可准备的缺失项已处理；围棋分析引擎尚未安装。" : "未开始下载：没有可自动准备的围棋后端。");
-          updateText(errorBox, blockedAnalysis.message);
-          errorBox.hidden = false;
-        } else {
-          updateText(progress, "所需安装项已处理，并已重新检查。");
-        }
-        break;
-      }
-      let variant = "";
-      if (next === "analysis") {
-        variant = nextAnalysisAttempt(attemptedAnalysis);
-        if (!variant) throw new Error("围棋引擎安装后仍未通过检查，请查看上方结果。");
-        if (attemptedAnalysis.size) {
-          updateText(progress, `前一个围棋后端未通过检查，正在尝试 ${analysisBackendNames[variant] || variant}…`);
-        }
-        const automatic = computeForm.elements.namedItem("analysis-backend").value === "auto";
-        if (automatic && (variant.endsWith("managed") || variant === "opencl")) {
-          const reason = attemptedAnalysis.size ? "上一个围棋方案未通过检查。" : "服务器运行库未匹配到官方 CUDA 组合。";
-          const download = variant === "opencl" ? "OpenCL 分析引擎（约 36 MB）"
-            : variant === "cuda121managed" ? "CUDA 12.1 + cuDNN 8.9.7 独立环境（约 1.18 GB）"
-              : "CUDA 12.8 + cuDNN 9.8.0 独立环境（约 1.42 GB）";
-          if (!window.confirm(`${reason}\n是否下载并安装 ${download}？\n仅用于围棋分析，不修改系统环境。取消将停止本次准备。`)) {
-            updateText(progress, "已取消后续下载。已完成的组件会保留。");
-            return;
-          }
-        }
-        attemptedAnalysis.add(variant);
-      } else {
-        if (attempted.has(next)) throw new Error("安装后该组件仍未通过检查，请查看上方结果并处理运行环境。");
-        attempted.add(next);
-      }
-      try {
-        if (!await installComputeComponent(next, version, progress, variant)) return;
-      } catch (error) {
-        if (next !== "analysis" || version !== computeRevision || !computeDialog.open
-            || !nextAnalysisAttempt(attemptedAnalysis)) throw error;
-        updateText(progress, "围棋后端准备失败，正在尝试其他可用方案…");
-        continue;
-      }
-      completedAny = true;
-      if (component) {
-        const requirements = lastDirectCompute?.capabilities?.requirements;
-        const analysisFailed = component === "analysis"
-          && (requirements?.analysisEngine === false || requirements?.analysisRun === false);
-        if (!analysisFailed) return;
-        if (!nextAnalysisAttempt(attemptedAnalysis)) throw new Error("围棋引擎安装后仍未通过检查，请查看上方结果。");
-      }
+      const [next] = missingComputeComponents(lastDirectCompute.capabilities, checks);
+      if (!next) return;
+      if (attempted.has(next)) throw new Error("安装后仍未通过检查，请查看上方结果。");
+      attempted.add(next);
+      if (!await installComputeComponent(next, version, progress)) return;
     }
   } catch (error) {
     if (version === computeRevision && computeDialog.open) {
-      updateText(progress, error.code === "analysis_backend_unresolved" ? "未开始下载。" : "准备未完成，请查看下方提示。");
+      updateText(progress, "依赖准备未完成。");
       updateText(errorBox, error.message);
       errorBox.hidden = false;
     }
@@ -1219,11 +1137,6 @@ async function installCompute(component = null) {
   }
 }
 
-for (const [id, component] of [
-  ["compute-install-python", "python"], ["compute-install-analysis", "analysis"],
-  ["compute-install-model", "model"], ["compute-install-contribution", "contribution"],
-  ["compute-install-gomoku", "gomoku"],
-]) byId(id).addEventListener("click", () => installCompute(component));
 byId("compute-prepare-all").addEventListener("click", () => installCompute());
 
 async function refreshDirectCompute() {
@@ -1234,13 +1147,12 @@ async function refreshDirectCompute() {
     return;
   }
   const version = ++computeRevision;
-  invalidateAliasCheck(true);
   const progress = byId("compute-install-status");
   const errorBox = byId("compute-error");
   errorBox.hidden = true;
   progress.hidden = false;
   setupBusy(true);
-  updateText(progress, checks.analysis ? "正在重新检查所选任务；OpenCL 首次调优可能需要几分钟…" : "正在重新检查所选任务…");
+  updateText(progress, "正在重新检查所选任务…");
   try {
     const result = await api("/api/compute-refresh", { sessionId: preparedCompute, checks });
     if (version !== computeRevision || !computeDialog.open) return;
@@ -1248,8 +1160,11 @@ async function refreshDirectCompute() {
     updateText(progress, "检查完成。");
   } catch (error) {
     if (version === computeRevision && computeDialog.open) {
+      lastDirectCompute = null;
+      updateText(progress, "重新检查失败，请重试。");
       updateText(errorBox, error.message);
       errorBox.hidden = false;
+      byId("compute-prepare-all").hidden = true;
     }
   } finally {
     if (version === computeRevision && computeDialog.open) setupBusy(false);
@@ -1258,7 +1173,7 @@ async function refreshDirectCompute() {
 byId("compute-recheck").addEventListener("click", refreshDirectCompute);
 
 byId("compute-apply-direct").addEventListener("click", async event => {
-  if (!preparedCompute || pending) return;
+  if (!preparedCompute || pending || computeInstalling || !computeReady(lastDirectCompute?.capabilities, selectedComputeChecks())) return;
   const roles = Object.fromEntries(computeKeys.map(role => [role, computeForm.elements.namedItem(`role-${role}`).checked]));
   const errorBox = byId("compute-error");
   if (!Object.values(roles).some(Boolean)) { updateText(errorBox, "请选择至少一个任务。"); errorBox.hidden = false; return; }
@@ -1289,55 +1204,7 @@ byId("compute-local").addEventListener("click", async event => {
     errorBox.hidden = false;
   } finally { button.disabled = pending = false; render(); }
 });
-byId("compute-check").addEventListener("click", async event => {
-  const button = event.currentTarget;
-  if (button.disabled) return;
-  const aliases = [...new Set(Object.values(computeAliases()).filter(Boolean))];
-  const preview = byId("compute-check-result");
-  const version = ++computeAliasRevision;
-  preview.hidden = false;
-  if (!aliases.length) {
-    updateText(preview, "未填 SSH 别名，三个任务都使用本机。");
-    return;
-  }
-  button.disabled = true;
-  updateText(preview, "正在检查 SSH 和远程环境…");
-  try {
-    const messages = await Promise.all(aliases.map(async alias => {
-      try {
-        const status = await api("/api/compute-check", { alias });
-        const capabilities = [["analysis", "围棋"], ["gomoku", "五子棋"], ["training", "自对弈训练"], ["contribution", "贡献"]]
-          .filter(([key]) => status[key]).map(([, label]) => label);
-        return `${alias}：${capabilities.join("、") || "没有可用任务"}；PyTorch CUDA ${status.cuda ? "可用" : "未检测到"}`;
-      } catch (error) {
-        return `${alias}：${error.message}`;
-      }
-    }));
-    if (version === computeAliasRevision && computeDialog.open) updateText(preview, messages.join("\n"));
-  } finally {
-    if (version === computeAliasRevision) button.disabled = false;
-  }
-});
-computeForm.addEventListener("submit", async event => {
-  event.preventDefault();
-  if (pending || !session) return;
-  const args = computeAliases();
-  const submit = computeForm.querySelector('button[type="submit"]');
-  const errorBox = byId("compute-error");
-  errorBox.hidden = true;
-  submit.disabled = pending = true;
-  requestVersion += 1;
-  try {
-    applyState(await api("/api/action", { action: "setRemoteCompute", args }));
-    computeDialog.close();
-  } catch (error) {
-    updateText(errorBox, error.message);
-    errorBox.hidden = false;
-  } finally {
-    submit.disabled = pending = false;
-    render();
-  }
-});
+computeForm.addEventListener("submit", event => event.preventDefault());
 
 const actions = {
   openCompute,
@@ -1351,12 +1218,12 @@ const actions = {
     }
   },
   training(trigger) {
-    clearVariationHover();
+    clearVariationView();
     mainView = trainingMode === "go" ? "contribute" : "training";
     render(trigger?.getBoundingClientRect());
   },
   report(trigger) {
-    clearVariationHover();
+    clearVariationView();
     mainView = "report";
     render(trigger?.getBoundingClientRect());
   },
@@ -1512,28 +1379,28 @@ const variationList = byId("variation-list");
 let variationSignature;
 
 byId("review-trial-undo").addEventListener("click", () => {
-  clearVariationHover();
+  clearVariationView();
   runAction("undoReviewTrial");
 });
 byId("review-trial-reset").addEventListener("click", () => {
-  clearVariationHover();
+  clearVariationView();
   runAction("resetReviewTrial");
 });
 byId("variation-analyze").addEventListener("click", () => {
-  clearVariationHover();
+  clearVariationView();
   runAction("analyzeVariations");
 });
 byId("continuous-analysis").addEventListener("click", () => {
-  clearVariationHover();
+  clearVariationView();
   runAction("setContinuousAnalysis", { enabled: !Boolean(state?.continuousAnalysis?.enabled) });
 });
 byId("variation-reset").addEventListener("click", () => {
-  clearVariationHover();
+  clearVariationView();
   runAction("selectVariation", { index: null });
 });
 byId("variation-count").addEventListener("change", async event => {
   const count = Number(event.currentTarget.value);
-  clearVariationHover();
+  clearVariationView();
   renderVariationDisplay();
   await runAction("setVariationCount", { count });
   // 若动作被拒绝或另一个动作正在等待，则恢复后端的实际数值。
@@ -1544,10 +1411,19 @@ function activeVariation() {
   const data = state?.mode === "review" && mainView === "play" ? state.variationReview : null;
   const options = data?.options || [];
   const index = variationHover == null ? -1 : options.findIndex(item => item.point === variationHover.point);
-  const hovered = index >= 0 && options[index].preview ? options[index] : null;
-  const preview = hovered?.preview || data?.preview || null;
-  const activeIndex = hovered ? index : preview ? data.selected : null;
-  return { data, options, hovered, preview, activeIndex };
+  const hovered = index >= 0 && variationHover?.preview
+    ? { ...options[index], preview: variationHover.preview } : null;
+  const pinnedIndex = variationPinned == null
+    ? -1 : options.findIndex(item => item.point === variationPinned.point);
+  const pinned = pinnedIndex >= 0 && variationPinned?.preview
+    ? { ...options[pinnedIndex], preview: variationPinned.preview } : null;
+  const preview = hovered?.preview || pinned?.preview || null;
+  const activeIndex = hovered ? index : pinned ? pinnedIndex : preview ? data.selected : null;
+  const view = hovered ? variationHover : pinned ? variationPinned : null;
+  const total = preview?.sequence.length || 0;
+  const hasSteps = Array.isArray(preview?.steps) && preview.steps.length === total;
+  const step = view && hasSteps ? Math.max(0, Math.min(view.step ?? total, total)) : total;
+  return { data, options, hovered, pinned, preview, activeIndex, total, step, hasSteps, view };
 }
 
 // 复盘统一按黑方视角显示胜率；后端已给出 blackWinrate，旧快照按行棋方换算兜底。
@@ -1557,31 +1433,88 @@ function variationBlackRate(data, item) {
   return data?.color === 1 ? item.winrate : 1 - item.winrate;
 }
 
+function variationRateText(data, item) {
+  const black = variationBlackRate(data, item);
+  if (black == null) return "胜率暂无";
+  const white = data?.color === -1;
+  const rate = white ? 1 - black : black;
+  return `${white ? "白" : "黑"}胜率 ${(rate * 100).toFixed(1)}%`;
+}
+
 function setVariationHover(source, point) {
   if (point == null && variationHover?.source !== source) return;
   const data = state?.mode === "review" && mainView === "play" ? state.variationReview : null;
   const option = point == null ? null : (data?.options || []).find(item => item.point === point);
-  const next = option?.preview ? { source, point } : null;
+  const next = option?.preview ? {
+    source, point, preview: option.preview, step: null, wheelDelta: 0,
+  } : null;
   if (variationHover?.source === next?.source && variationHover?.point === next?.point) return;
   variationHover = next;
   renderVariationDisplay();
 }
 
+function pinVariation(point) {
+  const option = (state?.variationReview?.options || []).find(item => item.point === point);
+  if (!option?.preview) return variationPinned;
+  const preview = variationHover?.point === point ? variationHover.preview : option.preview;
+  variationPinned = {
+    source: "pinned", point, preview, step: null, wheelDelta: 0,
+  };
+  renderVariationDisplay();
+  return variationPinned;
+}
+
+function scrollVariation(event, source) {
+  const view = variationHover
+    ? (variationHover.source === source ? variationHover : null)
+    : variationPinned;
+  if (!view || event.defaultPrevented || event.ctrlKey || event.metaKey
+      || event.altKey || event.shiftKey || !Number.isFinite(event.deltaY) || !event.deltaY
+      || Math.abs(event.deltaX || 0) > Math.abs(event.deltaY)) return;
+  const { total, step, hasSteps } = activeVariation();
+  if (!hasSteps || !total) return;
+  event.preventDefault();
+  const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 120 : 1);
+  if (Math.sign(delta) !== Math.sign(view.wheelDelta)) view.wheelDelta = 0;
+  view.wheelDelta += delta;
+  // 精密触控板会连续发出很小的增量；普通滚轮的一个事件至多推进一手。
+  if (Math.abs(view.wheelDelta) < 40) return;
+  view.wheelDelta = 0;
+  const next = Math.max(0, Math.min(total, step + Math.sign(delta)));
+  view.step = next === total ? null : next;
+  if (next !== step) renderVariationDisplay();
+}
+
+byId("board").addEventListener("wheel", event => scrollVariation(event, "board"), { passive: false });
+variationList.addEventListener("wheel", event => scrollVariation(event, "list"), { passive: false });
+
 function renderVariationBoard(style) {
   if (!state) return;
-  const { data, options, preview, activeIndex, hovered } = activeVariation();
+  const { data, options, preview, activeIndex, total, step, hasSteps, view } = activeVariation();
   const boardStyle = style || state.boardStyle;
-  // 悬停时只看当前这条变化，避免其他胜率点混在编号棋谱上。
-  const reviewCandidates = hovered ? [] : options.filter(item => Number.isInteger(item.point) && item.point >= 0)
+  // 查看任一条变化时只看当前线路，避免其他胜率点混在编号棋谱上。
+  const reviewCandidates = preview ? [] : options.filter(item => Number.isInteger(item.point) && item.point >= 0)
     .map(item => ({ point: item.point, winrate: variationBlackRate(data, item),
       active: item === options[activeIndex] }));
   const trialMoves = state.reviewTrial?.active ? state.reviewTrial.movePoints : [];
+  const steps = hasSteps ? preview.steps.slice(0, step) : [];
+  const changedPoints = new Set(steps.flatMap(item => item.changes.map(([point]) => point)));
+  let previewBoard = preview?.board;
+  let variationMoves = preview?.movePoints;
+  if (preview && view && hasSteps && step < total) {
+    previewBoard = state.board.slice();
+    for (const item of steps) {
+      for (const [point, value] of item.changes) previewBoard[point] = value;
+    }
+    variationMoves = step ? steps[step - 1].movePoints : [];
+  }
   const previewMoves = preview ? [
-    ...trialMoves.map(point => point != null && state.board[point] === preview.board[point] ? point : null),
-    ...preview.movePoints,
+    ...trialMoves.map(point => point != null && !changedPoints.has(point)
+      && state.board[point] === previewBoard[point] ? point : null),
+    ...variationMoves,
   ] : [];
   boardView.render(preview
-    ? { ...state, board: preview.board, last: null, marks: [], dead: [], pv: [],
+    ? { ...state, board: previewBoard, last: null, marks: [], dead: [], pv: [],
       movePoints: previewMoves, showMoveNumbers: true, showHeatmap: false,
       boardStyle, reviewCandidates, variationPreview: true }
     : { ...state, pv: options.length ? [] : state.pv, marks: options.length ? [] : state.marks,
@@ -1595,19 +1528,25 @@ function renderVariationBoard(style) {
 // 指针移动只刷新棋盘和变化文案，不重绘 React 控件、不访问后端。
 function renderVariationDisplay(style) {
   if (!state) return;
-  const { data, options, hovered, preview } = activeVariation();
+  const { data, options, hovered, pinned, preview, total, step, hasSteps } = activeVariation();
   if (data) {
     const continuous = Boolean(state.continuousAnalysis?.enabled);
-    const status = hovered ? `悬停预览 ${hovered.label}；点击棋盘可试下。`
-      : preview ? "已固定变化；点击棋盘可试下。"
+    const status = hovered ? (hasSteps && total
+      ? `悬停预览 ${hovered.label}（${step}/${total} 手）；线路已暂停更新，滚轮切换。`
+      : `悬停预览 ${hovered.label}；线路已暂停更新。`)
+      : pinned ? (hasSteps && total
+        ? `已固定 ${pinned.label}（${step}/${total} 手）；线路更新已暂停，滚轮切换。`
+        : `已固定 ${pinned.label}；线路更新已暂停。`)
+        : preview ? "已固定变化；线路更新已暂停。"
         : options.length ? (continuous ? "持续采样中；悬停预览，点击列表固定变化。" : "悬停预览，点击列表固定变化；点击棋盘试下。")
           : data.busy ? "正在分析当前局面…"
             : data.canAnalyze ? "分析当前局面，查看推荐选点和变化。" : "当前局面无法分析，请检查棋局状态和模型开关。";
     updateText(byId("variation-status"), status);
     byId("variation-sequence").hidden = !preview;
-    byId("variation-reset").hidden = !data.preview;
-    if (preview) updateText(byId("variation-sequence"), "变化手数：" + preview.sequence.map((name, i) =>
-      `${(state.reviewTrial?.count || 0) + i + 1}. ${name}`).join("  "));
+    byId("variation-reset").hidden = !pinned;
+    if (preview) updateText(byId("variation-sequence"), "变化手数：" + (step
+      ? preview.sequence.slice(0, step).map((name, i) =>
+        `${(state.reviewTrial?.count || 0) + i + 1}. ${name}`).join("  ") : "当前局面"));
   }
   renderVariationBoard(style);
 }
@@ -1617,7 +1556,10 @@ function renderVariations() {
   byId("variation-review").hidden = state.mode !== "review";
   if (!data) return;
   if (variationHover && !(data.options || []).some(item => item.point === variationHover.point)) {
-    clearVariationHover();
+    clearVariationHoverPoint();
+  }
+  if (variationPinned && !(data.options || []).some(item => item.point === variationPinned.point)) {
+    variationPinned = null;
   }
   byId("variation-analyze").disabled = !data.canAnalyze || pending;
   const continuous = Boolean(state.continuousAnalysis?.enabled);
@@ -1641,8 +1583,7 @@ function renderVariations() {
       const name = document.createElement("span");
       name.textContent = item.label;
       const value = document.createElement("span");
-      const rate = variationBlackRate(data, item);
-      value.textContent = rate == null ? "胜率暂无" : `黑胜率 ${(rate * 100).toFixed(1)}%`;
+      value.textContent = variationRateText(data, item);
       row.append(name, value);
       row.addEventListener("pointerenter", event => {
         if (event.pointerType !== "touch") setVariationHover("list", item.point);
@@ -1653,17 +1594,36 @@ function renderVariations() {
       });
       row.addEventListener("blur", () => setVariationHover("list", null));
       row.addEventListener("click", async () => {
-        // 列表选择固定变化；指针若还停在同一行，不能继续用悬停遮住固定结果。
-        clearVariationHover();
-        await runAction("selectVariation", { index, point: item.point });
+        // 列表点选切换固定变化；再次点击同一项时退出并恢复普通候选点。
+        const previous = variationPinned;
+        if (previous?.point === item.point) {
+          variationPinned = null;
+          clearVariationHoverPoint();
+          renderVariationDisplay();
+          const removed = await runAction("selectVariation", { index: null });
+          if (!removed) {
+            variationPinned = previous;
+            renderVariationDisplay();
+          }
+          return;
+        }
+        pinVariation(item.point);
+        clearVariationHoverPoint();
+        renderVariationDisplay();
+        const selected = await runAction("selectVariation", {
+          index: Number(row.dataset.index), point: item.point,
+        });
+        if (!selected) {
+          variationPinned = previous;
+          renderVariationDisplay();
+        }
       });
       return row;
     }));
   }
   for (const row of variationList.children) {
     const index = Number(row.dataset.index);
-    const rate = variationBlackRate(data, data.options[index]);
-    row.children[1].textContent = rate == null ? "胜率暂无" : `黑胜率 ${(rate * 100).toFixed(1)}%`;
+    row.children[1].textContent = variationRateText(data, data.options[index]);
     row.disabled = pending || (state.busy && !data.busy);
     row.setAttribute("aria-pressed", String(index === data.selected));
   }
@@ -1819,6 +1779,7 @@ byId("room-history-list").addEventListener("click", event => {
   actions.report(choice);
   byId("report-open-training").focus({ preventScroll: true });
 });
+byId("review-draft").addEventListener("click", () => byId("training-open-report").click());
 byId("training-open-report").addEventListener("click", event => {
   trainingView.openCurrentReport();
   actions.report(event.currentTarget);
@@ -1862,8 +1823,7 @@ function render(origin) {
     trainingView.show(inRoom
       ? ["history", "evaluation"].includes(roomTab) ? roomTab : "room"
       : mainView === "report" ? "report" : null);
-    trainingRoom.monitor(inRoom && window.QixiTrainingRoom.shouldMonitor(
-      trainingMode, roomSelection[trainingMode], state?.cloudTraining));
+    if (!inRoom) trainingRoom.monitor(null);
   }
   if (inRoom) {
     trainingRoom.go(state?.cloudTraining);
@@ -1872,6 +1832,7 @@ function render(origin) {
     trainingRoom.render(trainingMode, roomSelection[trainingMode]);
   }
   const trainHost = state?.remoteCompute?.training;
+  trainingView.setRemote(Boolean(trainHost), state?.remoteComputeType?.training);
   updateText(byId("training-compute"), trainHost ? `下次训练：远程 · ${trainHost}` : "下次训练：本机 CPU");
   const playHost = state?.remoteCompute?.play;
   updateText(byId("compute-open"), playHost && mainView === "play" ? `远程算力 · ${playHost}` : "远程算力");
@@ -2079,7 +2040,8 @@ function renderWinrateChart(containerId, curve, currentPly, interactive, totalPl
   const spanY = height - padY * 2;
   const humanVsHuman = state?.opponent === "本地双人";
   const humanSide = state?.side === "执白" ? -1 : 1;
-  const displaySides = humanVsHuman ? [1, -1] : [humanSide];
+  const reviewSide = container.dataset.perspective === "white" ? -1 : 1;
+  const displaySides = interactive ? [reviewSide] : humanVsHuman ? [1, -1] : [humanSide];
   const colors = { 1: "#2e2b27", "-1": "#a9583e" };
   const names = { 1: "黑", "-1": "白" };
   const rateFor = (point, side) => side === 1 ? point.black : 1 - point.black;
@@ -2098,17 +2060,26 @@ function renderWinrateChart(containerId, curve, currentPly, interactive, totalPl
   const recentPt = interactive ? null : points.filter(pt => pt.ply <= currentPly).at(-1);
   const shownPt = curPt || recentPt;
 
-  const head = document.createElement("div");
+  const head = (interactive && container.firstElementChild) || document.createElement("div");
   head.className = "winrate-chart-head";
-  const labelSpan = document.createElement("span");
+  const labelSpan = head.firstElementChild || document.createElement("span");
   labelSpan.textContent = interactive
     ? (state?.busy ? "胜率走势 · 分析中…"
       : points.length ? "胜率走势" : "胜率走势 · 等待分析")
     : state?.busy ? "实时胜率 · 分析中"
       : recentPt ? "实时胜率 · 最近分析" : "实时胜率 · 等待分析";
 
-  const legend = document.createElement("span");
+  const legend = head.lastElementChild || document.createElement(interactive ? "button" : "span");
   legend.className = "winrate-legend";
+  if (interactive) {
+    legend.type = "button";
+    legend.title = `切换到${names[-reviewSide]}方胜率`;
+    legend.onclick = () => {
+      container.dataset.perspective = reviewSide === 1 ? "white" : "black";
+      renderWinrateChart(containerId, curve, currentPly, interactive, totalPly);
+    };
+    legend.replaceChildren();
+  }
   for (const side of displaySides) {
     const sideItem = document.createElement("span");
     sideItem.className = "winrate-side";
@@ -2123,10 +2094,11 @@ function renderWinrateChart(containerId, curve, currentPly, interactive, totalPl
     sideDot.className = `winrate-dot ${side === 1 ? "black" : "white"}`;
     const sideText = document.createElement("strong");
     sideText.textContent = `${names[side]} ${percentage}`;
+    if (interactive) legend.setAttribute("aria-label", `${sideText.textContent}，${legend.title}`);
     sideItem.append(sideDot, sideText);
     legend.append(sideItem);
   }
-  head.append(labelSpan, legend);
+  if (!head.firstElementChild) head.append(labelSpan, legend);
 
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
@@ -2237,7 +2209,8 @@ function renderWinrateChart(containerId, curve, currentPly, interactive, totalPl
   }
 
   bindWinrateScrub(container, maxPly, scrub, svg);
-  container.replaceChildren(head, svg);
+  if (container.firstElementChild === head) container.lastElementChild.replaceWith(svg);
+  else container.replaceChildren(head, svg);
 }
 
 // 复盘曲线支持点击和拖动跳转；渲染换图时把监听留在稳定的容器上。

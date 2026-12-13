@@ -9,17 +9,17 @@ GitHub 的 `Windows checks` 在针对 `main` 的 PR 和 `main` 更新时运行�
 | 模块 | 入口与约定 |
 | --- | --- |
 | Windows 启动 | `启动棋习.vbs` 和 `备用启动.cmd` 调用 `app/desk.py`，优先打开本地 Edge 应用窗口。Edge 不可用时使用 Tk 桌面。 |
-| 桌面界面 | `app/ui/index.html`、`desk.js`、`board.js` 和 `sound.js`。`components.jsx` 和共享动效 `reveal.js` 打包到随软件分发的 `glisse-controls.js`。支持 5 套差异化材质棋盘样式（本榧金纹 / 古韵红木 / 青花釉瓷 / 鎏金汉白玉 / 大漆描金，`qixi.boardStyle`）、纯离线 Web Audio 落子/提子/禁手/终局音效（`qixi.soundMuted`）、开局可选次数限制的悔棋（`Ctrl+Z` 及实体按钮）与复盘实体导航按钮。主题约定和构建命令见 [界面组件](../ui-components.md)。 |
+| 桌面界面 | `app/ui/index.html`、`desk.js`（含复盘胜率视角切换）、`board.js` 和 `sound.js`。`components.jsx` 和共享动效 `reveal.js` 打包到随软件分发的 `glisse-controls.js`。支持 5 套差异化材质棋盘样式（本榧金纹 / 古韵红木 / 青花釉瓷 / 鎏金汉白玉 / 大漆描金，`qixi.boardStyle`）、纯离线 Web Audio 落子/提子/禁手/终局音效（`qixi.soundMuted`）、开局可选次数限制的悔棋（`Ctrl+Z` 及实体按钮）与复盘实体导航按钮。主题约定和构建命令见 [界面组件](../ui-components.md)。 |
 | 本机连接 | `app/web_host.py` 负责环回 HTTP、会话鉴权和窗口生命周期，`app/web_desk.py` 将界面操作交给 `Desk`。浏览器请求经队列交到 Tk 主线程，异步引擎结束后同步状态。Edge 棋谱库内的「打开外部 JSON…」文件框使用临时置顶父窗口，选择或取消后释放。 |
 | 对局与文件 | `app/desk.py` 管理开局、棋谱保存、复盘分支和权重导入。围棋与五子棋棋谱通过 `app/sgf.py` 统一导入导出 SGF（GM[1]/GM[4]），保留贴点、结果与姓名元数据。`app/game_library.py` 校验 `app/games/` 中的 JSON，并缓存按最后保存时间排序的摘要。围棋和五子棋局面由 `app/rules.py` 回放。Web 模式 `gomoku` 和 `gomoku15` 分别表示 9 路、15 路，棋谱用 `game=gomoku`、`size` 与对应的 `freestyle-9`/`freestyle-15` 或禁手规则 `renju-9`/`renju-15` 区分（开局可选禁手，默认关闭；黑棋三三/四四/长连拦截并提示具体原因）。旧棋谱缺省尺寸为 9。 |
 | 引擎与训练报告 | `app/engines.py` 接 KataGo 和五子棋权重。内置五子棋三档是原生多尺寸 FCN 第 20、80、200 轮，目录为 `app/models/gomoku-checkpoints/`。`app/coach.py` 生成提示，内置档及旧实验档的棋谱分析用第 200 轮。原版训练数据在 `app/runs/local-4060/`，新版权重的对局记录在 `app/runs/gomoku-v2-50-125-200/`。 |
 | KataGo 云端训练 | `app/cloud_training.py` 下载校验官方 OpenCL 客户端，管理 `contribute` 子进程及本机管道凭据；Web 和 Tk 共用该管理器。`docs/cloud-training.md` 记录参与方式、显卡与停止语义；`tests/test_cloud_training.py` 验证凭据、安装校验和动作。 |
-| 远程算力 | `app/remote_compute.py` 保留 OpenSSH 别名模式；`app/ssh_password.py` 解析 SSH 命令、核对主机指纹并支持按地址和端口确认密钥更换、准备轻量 worker、报告进度并按需同步模型，并在 PATH 之外探测棋习环境和常见 Conda Python（探测后实际运行验证版本）。`app/remote_install.py` 按用户点击安装所选缺失组件，固定下载来源并校验官方包；`tools/remote_worker.py` 按所选任务检查环境，验证五子棋小规模运算与围棋简短推理、在没有 FUSE 时解包 AppImage 并执行任务。围棋分析优先匹配原生运行库，下载独立 NVIDIA 运行库前须确认，也支持经过 GPU 检测的 OpenCL；界面支持一键依次准备缺失组件、必要时尝试 OpenCL 并在每项后重检。准备步骤见 `docs/remote-compute.md`，回归见 `tests/test_ssh_password.py` 和 `tests/test_remote_install.py`。 |
+| 远程算力 | Edge 入口仅使用 AutoDL lightvector/KataGo 1.18.2。`app/ssh_password.py` 处理主机指纹、SSH、SFTP、镜像检查和权重同步。`app/remote_install.py` 按需补齐独立的官方 CUDA 贡献引擎、Python 和 CUDA 版 PyTorch 环境。`tools/remote_worker.py` 验证镜像原生引擎、配置、模型哈希、真实推理和贡献后端，执行五子棋搜索与训练。`app/remote_compute.py` 封装任务协议。棋谱按 `KataGo/<版本>/<模型摘要>/preinstalled` 绑定续下。详见 `docs/remote-compute.md` 和 `tests/test_compute_ui.js`、`tests/test_remote_install.py`、`tests/test_ssh_password.py`。 |
 | 离线打包 | 运行 `runtime\python.exe -B tools\build_offline_zip.py`，产物为 `dist/棋习-Windows-x64-离线版.zip`。包根包含启动脚本、`app/` 和随包 `runtime/`，按资源清单收录内置权重、CPU 版 KataGo、界面和两代报告。 |
 
 改界面时，第 1 手落子、回放、分支、原局返回以及开局弹窗的选择都应通过本机接口验证。底图缓存在绘制层，棋规由 Python 后端执行。界面资源和模板均可离线加载。
 
-复盘的「推荐变化」由 `Desk.analyze_variations` 为当前局面异步调用 `coach.position_variations`，持续模式调用 `coach.stream_position_variations`。围棋使用 KataGo 的候选及搜索采样，五子棋从搜索树采样；分析层给出当前行棋方候选胜率，快照另换算 `blackWinrate`，供棋盘和候选列表按黑方显示。`coach.variation_preview` 按棋规回放各候选，快照缓存预览；Web 支持悬停预览和在列表固定变化，点击棋盘则临时试下。结果按棋谱、完整着法和模型绑定，模型关闭或切换后失效。
+复盘的「推荐变化」由 `Desk.analyze_variations` 为当前局面异步调用 `coach.position_variations`，持续模式调用 `coach.stream_position_variations`。围棋使用 KataGo 的候选及搜索采样，五子棋从搜索树采样；分析层给出当前行棋方候选胜率，快照另换算 `blackWinrate`，供棋盘和候选列表按黑方显示。`coach.variation_preview` 按棋规回放各候选并记录每手棋盘变化，快照缓存预览；Web 支持悬停预览、滚轮逐手查看和在列表固定变化，再次点击同一候选可退出固定，点击棋盘则临时试下。悬停和固定变化会冻结当时的线路快照并隐藏其他胜率点，持续分析更新不会替换正在查看的线路。结果按棋谱、完整着法和模型绑定，模型关闭或切换后失效。
 
 `Desk.set_continuous_analysis` 仅采样当前局面，实际黑方胜率按手数写入 `review_curve`，界面绘制散点并连线；`variation_cache` 最多保留 64 个局面的候选，切换手数或试下取消旧任务并采样当前局面。`review_trial` 和 `review_trial_curve` 独立保存临时试下及其胜率，返回原局不改原棋谱或原局曲线。单独的「分析关键手」仍由 `coach.analyze_review` 分析整盘。停止、离开复盘或模型切换会关闭持续状态并让旧任务编号失效。正式复盘页不再渲染重复的教练模块；对局教练首次点击给提示，第二次点击直接显示当前玩家的一手变化。对局可开启沉浸式布局。回归见 `tests/test_variation_review.py`、`tests/test_review_ui.js` 和 `tests/test_winrate_chart.js`。
 
@@ -37,7 +37,7 @@ Edge 首页和 Tk 共用 `Desk.refresh_recent_records` / `open_recent_record`。
 
 棋谱管理由 `Desk.rename_saved_record`、`delete_saved_record` 和 `delete_saved_branch` 执行。标题是 JSON 可选字段，`RecordLibrary` 管理条目版本与原子写入，`app/recycle_bin.py` 调用 Windows 回收站。删掉活动对局后重置活动棋谱及后台任务。分支列表版本只在结构或当前棋谱变化时更新，删除活动分支后回到分支起点。管理与 AI 取消回归见 `tests/test_recent_records.py` 和 `tests/test_branch_ai.py`。
 
-五子棋推理位于 `app/az.py`：兼容旧 9×9 `Network`（15 路通过九块重叠 9×9 窗口合并）以及原生多尺寸全卷积 `FCNNetwork`（`config.arch == "fcn"`，9×9 与 15×15 均一次前向推理）。15 路搜索使用 `local_candidates` 裁剪局部候选（空盘直落天元），并在 `app/desk.py` 中接入 `tactical_move`（成五、挡五、活四、轻量 VCF 连冲四算杀与防活四）与 `FCNNetwork` 15 路分级访问预算（初级 48 / 中级 96 / 高级 160 visits）。权重清单的训练棋规保持 `freestyle-9`，与棋谱的实际棋规分别校验。回归测试见 `tests/test_gomoku_15.py`。
+五子棋推理位于 `app/az.py`：兼容旧 9×9 `Network`（15 路通过九块重叠 9×9 窗口合并）以及原生多尺寸全卷积 `FCNNetwork`（`config.arch == "fcn"`，9×9 与 15×15 均一次前向推理）。对局、自对弈和评估的搜索节点均保留全部合法点，不使用战术选点。对局室对 `FCNNetwork` 15 路使用分级访问预算（初级 48 / 中级 96 / 高级 160 visits）。权重清单的训练棋规保持 `freestyle-9`，与棋谱的实际棋规分别校验。回归测试见 `tests/test_gomoku_15.py`。
 
 「模型调试」为围棋和五子棋分别设置 AI 对弈的访问上限、每次搜索时间上限及搜索参数；普通重下复用同一设置。`Desk.set_model_debug_settings` 原子校验参数，`Desk.maybe_ai` 在提交任务时复制设置并在有效应手完成后记录实际耗时和访问数。围棋由 `KataGo.analyze` 传递请求参数，五子棋由 `az.searches` 在搜索迭代间检查时间。设置不影响提示与复盘，只在进程内保留。Web 状态和动作见[内部界面接口](../api.md)，回归见 `tests/test_model_debug.py`。
 
@@ -50,9 +50,13 @@ Edge 首页和 Tk 共用 `Desk.refresh_recent_records` / `open_recent_record`。
 验证权重升级和旧棋谱时，可用离线版 Python 运行 `runtime\python.exe -B -m unittest discover -s tests -v`。迁移时用相同的 9×9 搜索、每手 64 次访问，对照第 200 轮与旧第 100 轮。Python `random.Random(1605)` 抽取 40 个四手开局，各换先一次，第 200 轮执黑和执白各得 40 胜。
 
 模型控制集中在 `Desk.selected_model`、`Desk.set_model_debug_settings` 和任务票号。分析、对弈和启动共用权重；关停会取消 AI 任务，KataGo 可重新启动，五子棋搜索在下一搜索批次响应取消。当前棋局不会重置。
+训练室的主机监控由 app/cloud_training.py 和 app/training.py 按任务绑定 app/compute_metrics.py。查看算力页时，app/ui/training-room.js 按棋种和运行编号查询。远端由 app/ssh_password.py 通过独立 SSH 通道请求 tools/remote_worker.py 的 metrics 模式，按需读取 Linux cgroup 和 NVIDIA 设备计数。测试见 tests/test_compute_metrics.py 和 tests/test_training_room.js。
+
+训练室由 `app/web_host.py` 启用手动提交。`Training.resolve_draft` 处理本机和 SSH 的临时结果，`tools/remote_worker.py` 仅回传最高 Elo 的晋级权重。`app/ui/training.js` 在三个报告页签共用任务选择、榜单和历史入口，`app/training_evaluation.py` 按保留的权重轮次查找权重。`TrainingEvaluation.recycle` 根据已验证的记录回收单轮模型或整次实验，使用 `app/recycle_bin.py`。
+
 远程贡献的逐手局面由 `app/contribution_boards.py` 从 KataGo 官方 JSON 更新棋盘（含初始摆子、提子和停着），再通过 `cloudTraining.boards` 交给训练室的围棋贡献阶段绘制。
 
-Edge 自对弈训练由 `app/training.py` 执行，`app/ui/training.js` 只在训练页可见时轮询可视化数据；切到其他页面不暂停训练。生成的权重独立存放，且不自动激活。两条强化学习观测路径与验收步骤见[强化学习可视化](../rl-visualization.md)。三个工作负载可以分别配置 SSH 远程算力；参见[远程算力](../remote-compute.md)。
+Edge 自对弈训练由 `app/training.py` 执行，`app/ui/training.js` 只在训练页可见时轮询可视化数据；切到其他页面不暂停训练。训练可选择 9 路或 15 路，默认按起始权重的训练尺寸推断；15 路要求全卷积权重，从零训练自动建立 FCN。每轮进行 100 局自对弈，回放最近 8 轮自对弈局面。对上一版先下 12 局，得 4～8 分时加赛至 36 局，总分低于 52% 时保留原自对弈模型并回滚网络与优化器，黑白得分率作为诊断指标。自对弈只使用网络先验、PUCT 搜索和根节点噪声，不加入固定走法或必防点策略集；每手根先验按温度 1.2 平滑并加入按合法点数折算的 Dirichlet 噪声，9 路开局后直接按最大访问数落子，15 路开局后前 4 手按 τ=1 抽样。CPU 每手 32 次访问，CUDA 每手 9 路 192 次、15 路 320 次，自对弈与门禁同深度。`paired_games`、`benchmark_games`、`random_games` 和 `rated_metrics` 负责逐轮换色、随机落子 1000 Elo 基准、内置模型校准、有上限的动态校正与旧版评分兼容；9 路与 15 路使用各自的开局、基准和评分，不跨尺寸比较。`app/training_evaluation.py` 负责轮次定位、统一模型目录、新版 `rating-v2` 评估和报告汇总。`app/ui/training-eval.js` 提供导入、续训、评估和开局入口，模型列表在每行显示 Elo 与可用操作。提交后每次训练只保留一个最强权重，且不自动激活。回归测试见 `tests/test_training_growth.py`。两条强化学习观测路径与验收步骤见[强化学习可视化](../rl-visualization.md)。三个工作负载可以分别配置 SSH 远程算力；参见[远程算力](../remote-compute.md)。
 
 个人错题本由 `app/mistakes.py`（`MistakeBook`）管理，原子写入到 `app/training/mistakes.json` 与 `app/training/settings.json`。支持复盘分析完成后自动收录玩家明显恶手（带可持久化开关，删除自动错题后记入忽略键防重复弹回）、复盘关键手/当前手手动收录，以及残局错题联动（`kind="puzzle"`、`puzzleId`、`add_puzzle_mistake`、`has_puzzle_mistake`、`get_puzzle_mistake_id`，删除后以 `puzzle:<id>` 记入 `dismissedAutoKeys` 防自动重收，手动收录可解除忽略）；`summary()` 额外提供 `puzzleCount` 与 `masteryRate`。错题重做复用 `Desk` 的 `practice` 模式（`kind="mistake"`）和内存临时棋谱，残局错题则经 `Desk.start_mistake` 直接跳转对应残局练习并在无失误通关时推进掌握度（`unmastered` → `reviewing` → `mastered`，连对 2 次掌握），绝不向 `app/games/` 写入临时文件，退出时恢复原棋谱上下文。回归测试见 `tests/test_mistakes.py` 和 `tests/test_web_mistakes.py`。
 

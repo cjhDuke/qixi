@@ -12,6 +12,7 @@ PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT / "app"))
 
 import desk
+from tk_cleanup import close_tk
 
 
 class DesktopGomoku15Tests(unittest.TestCase):
@@ -30,7 +31,7 @@ class DesktopGomoku15Tests(unittest.TestCase):
         self.root = desk.tk.Tk()
         self.root.withdraw()
         self.desk = desk.Desk(self.root, game="五子棋")
-        self.addCleanup(self.desk.close)
+        self.addCleanup(close_tk, self, "desk", "root")
         self.root.update_idletasks()
 
     def test_15_line_record_reopens_and_replays_after_switching_to_9(self):
@@ -58,8 +59,17 @@ class DesktopGomoku15Tests(unittest.TestCase):
         app.original()
         self.assertEqual(app.history(), [224, 210])
 
-    def test_ai_opens_in_15_line_center_when_player_chooses_white(self):
+    def test_ai_opens_from_full_15_line_search_when_player_chooses_white(self):
         app = self.desk
+        roots = []
+        search = desk.searches
+
+        def capture_search(*args, **kwargs):
+            result = search(*args, **kwargs)
+            roots.extend(result)
+            return result
+
+        self.enterContext(patch.object(desk, "searches", side_effect=capture_search))
         app.opponent.set("高级 · 第200轮")
         app.side.set("执白")
         app.new_game()
@@ -69,7 +79,10 @@ class DesktopGomoku15Tests(unittest.TestCase):
             time.sleep(.01)
         self.assertFalse(app.active)
         self.assertEqual(app.state.size, 15)
-        self.assertEqual(app.history(), [112])
+        self.assertEqual(len(roots), 1)
+        self.assertEqual(set(roots[0].children), set(range(225)))
+        self.assertEqual(app.history(), [desk.best(roots[0])])
+        self.assertEqual(app.state.board[app.history()[0]], 1)
         self.assertEqual(app.state.turn, -1)
 
 

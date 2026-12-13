@@ -13,6 +13,7 @@ if str(APP) not in sys.path:
 import desk as desk_module
 from rules import Position, forbidden_mode, forbidden_reason, replay, rules_for
 from web_desk import WebDesk
+from tk_cleanup import close_tk
 
 
 def make_board(size, blacks=(), whites=()):
@@ -96,9 +97,12 @@ class GomokuRenjuTests(unittest.TestCase):
             saves = Path(tmp) / "games"
             saves.mkdir()
             root = tk.Tk()
+            self.root, self.app = root, None
+            app = None
             try:
                 with mock.patch.object(desk_module, "SAVES", saves):
                     app = WebDesk(root)
+                    self.app = app
                     app.dispatch("newGame", {
                         "game": "gomoku15", "side": "执黑",
                         "opponent": "本地双人", "forbidden": "both",
@@ -120,16 +124,19 @@ class GomokuRenjuTests(unittest.TestCase):
                     self.assertEqual(len(app.record["moves"]), before_len)
                     self.assertIn("三三禁手", app.snapshot()["status"])
             finally:
-                root.destroy()
+                close_tk(self, "app", "root")
 
     def test_undo_limit_and_remaining_count(self):
         with tempfile.TemporaryDirectory() as tmp:
             saves = Path(tmp) / "games"
             saves.mkdir()
             root = tk.Tk()
+            self.root, self.app = root, None
+            app = None
             try:
                 with mock.patch.object(desk_module, "SAVES", saves):
                     app = WebDesk(root)
+                    self.app = app
                     # 不允许悔棋
                     app.dispatch("newGame", {
                         "game": "gomoku15", "side": "执黑",
@@ -158,7 +165,7 @@ class GomokuRenjuTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         app.dispatch("undo", {})
             finally:
-                root.destroy()
+                close_tk(self, "app", "root")
 
 
 if __name__ == "__main__":

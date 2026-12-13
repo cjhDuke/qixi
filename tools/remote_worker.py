@@ -24,6 +24,8 @@ MAX_FRAME = 4_000_000
 MFD_CLOEXEC = getattr(os, "MFD_CLOEXEC", 0x0001)
 _KATAGO_ENVIRONMENTS = {}
 _KATAGO_VARIANTS = {}
+_PREINSTALLED_PROFILE = re.compile(r"[a-f0-9]{24}\Z", re.ASCII)
+_ANALYSIS_VERSION = (1, 16, 3)
 
 
 def _libc_memfd_create(name):
@@ -219,7 +221,49 @@ def _analysis_environment(executable):
     return env
 
 
+def _autodl_data():
+    home = Path.home()
+    data = home / "work/data"
+    if (home / "autodl-tmp").is_dir() or (data / "bins/CUDA").is_file():
+        return data
+    return None
+
+
+# Official v1.18.2 Linux CUDA 13.2 release. The image build reports the same
+# version but its Git revision is rejected by the distributed training server.
+CONTRIBUTION_REVISION = "fd0723fdbc0e9d82cf269c9630af8c27c57c07c4"
+CONTRIBUTION_SHA256 = "4645f1d09ede880c4c680601fdba91da1e24b4db6edb56bd4b7fad0352c184f3"
+
+
+def _image_contribution():
+    managed = Path.home() / ".qixi/managed"
+    for folder in sorted(managed.glob("katago-contribution-cuda132-*"), reverse=True):
+        engine = folder / "katago"
+        if not (folder / ".qixi-ready").is_file() or not engine.is_file():
+            continue
+        with engine.open("rb") as stream:
+            if model_sha256(stream) != CONTRIBUTION_SHA256:
+                continue
+        exe = _resolve_appimage(str(engine), managed=folder)
+        result = subprocess.run([exe, "version"], stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, timeout=15, check=False)
+        output = result.stdout.decode("utf-8", "replace")
+        if (result.returncode or "Git revision: " + CONTRIBUTION_REVISION not in output
+                or "Using CUDA backend" not in output or "support contributing" not in output):
+            raise RuntimeError("官方贡献引擎构建或运行环境不匹配，请检查显卡驱动。")
+        return exe
+    raise FileNotFoundError("请在远程算力中补齐官方贡献引擎。")
+
+
 def katago(mode):
+    data = _autodl_data()
+    if data:
+        if mode == "contribution":
+            return _image_contribution()
+        engine = data / "bins/CUDA"
+        if not engine.is_file() or not os.access(engine, os.X_OK):
+            raise FileNotFoundError("请使用 AutoDL 的 lightvector/KataGo 1.18.2 镜像")
+        return str(engine)
     name = "katago-contribute" if mode == "contribution" else "katago-analysis"
     managed = Path.home() / ".qixi" / "managed"
     kind = "contribution" if mode == "contribution" else "analysis"
@@ -227,9 +271,20 @@ def katago(mode):
                         key=lambda folder: tuple(folder.name.rsplit("-", 2)[-2:]), reverse=True)
     downloaded = [folder / "katago" for folder in downloaded
                   if folder.is_dir() and (folder / ".qixi-ready").is_file()]
-    candidates = (*downloaded, ROOT / "bin" / name, Path.home() / "qixi" / "bin" / name)
-    result = next((str(path) for path in candidates if path.is_file() and os.access(path, os.X_OK)), None)
-    result = result or shutil.which("katago")
+    explicit = (ROOT / "bin" / name, Path.home() / "qixi" / "bin" / name)
+    if mode == "contribution":
+        candidates = [
+            *((path, "explicit") for path in explicit),
+            *((path, "preinstalled") for path in _preinstalled_executables()),
+            *((path, "managed") for path in downloaded),
+            ((shutil.which("katago"), "path"),),
+        ]
+        result = _select_contribution_executable(candidates)
+    else:
+        candidates = (*downloaded, *explicit, *_preinstalled_executables())
+        result = next((str(path) for path in candidates
+                       if path.is_file() and os.access(path, os.X_OK)), None)
+        result = result or shutil.which("katago")
     if not result:
         raise FileNotFoundError("未安装 KataGo 引擎")
     env = _analysis_environment(result) if mode == "analysis" else None
@@ -242,6 +297,316 @@ def katago(mode):
         if match:
             _KATAGO_VARIANTS[resolved] = match.group(1)
     return resolved
+
+
+def _version_tuple(value):
+    match = re.search(r"(?m)^KataGo\s+v?(\d+)\.(\d+)\.(\d+)(?:\s|$)", str(value or ""))
+    return tuple(map(int, match.groups())) if match else ()
+
+
+def _version_text(value):
+    match = re.search(r"(?m)^KataGo\s+(v\d+\.\d+\.\d+)(?:\s|$)", str(value or ""))
+    return match.group(1) if match else ""
+
+
+def _select_contribution_executable(candidates):
+    """Choose an official contributing build whose backend matches the visible GPU."""
+    prepared = []
+    for item in candidates:
+        if not isinstance(item, tuple) or len(item) != 2:
+            continue
+        path, provider = item
+        if not path:
+            continue
+        path = Path(path)
+        if path.is_file() and os.access(path, os.X_OK):
+            prepared.append((path, provider))
+    if not prepared:
+        return None
+
+    gpu_names = _nvidia_gpu_names()
+    vendor = "nvidia" if gpu_names else _gpu_vendor()
+    backend_priority = (
+        {"cuda": 4, "rocm": 1, "opencl": 0}
+        if vendor == "nvidia" else
+        {"rocm": 4, "opencl": 1, "cuda": 0}
+        if vendor == "amd" else
+        {"cuda": 2, "rocm": 2, "opencl": 2}
+    )
+    provider_priority = {"explicit": 3, "preinstalled": 2, "managed": 1, "path": 0}
+    working = []
+    for path, provider in prepared:
+        try:
+            resolved = _resolve_appimage(path)
+            result = subprocess.run([str(resolved), "version"], stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, timeout=20, check=False)
+        except (OSError, subprocess.TimeoutExpired, RuntimeError):
+            continue
+        output = result.stdout.decode("utf-8", "replace")
+        version = _version_tuple(output)
+        if (result.returncode or version < (1, 18, 0)
+                or "support contributing" not in output.lower()):
+            continue
+        backend = _preinstalled_backend(resolved, output)
+        working.append((backend_priority.get(backend, -1), provider_priority.get(provider, 0),
+                        version, str(path), str(resolved)))
+    if working:
+        return max(working)[-1]
+    return str(prepared[0][0])
+
+
+def _nvidia_gpu_names():
+    """Return only devices that the NVIDIA driver can actually enumerate."""
+    executable = shutil.which("nvidia-smi")
+    if not executable:
+        return []
+    commands = (
+        [executable, "--query-gpu=name", "--format=csv,noheader"],
+        [executable, "-L"],
+    )
+    for command in commands:
+        try:
+            result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                    timeout=6, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if result.returncode:
+            continue
+        output = result.stdout[:32768].decode("utf-8", "replace")
+        if "no devices" in output.lower():
+            continue
+        names = []
+        for line in output.splitlines():
+            name = line.strip()
+            if name.lower().startswith("gpu "):
+                if ":" in name:
+                    name = name.split(":", 1)[1].strip()
+                name = re.sub(r"\s+\(UUID:.*\)\s*$", "", name, flags=re.IGNORECASE)
+            if name and name not in names:
+                names.append(name)
+        if names:
+            return names[:16]
+    return []
+
+
+def _analysis_threads(gpu_name):
+    """Use a conservative single-analysis profile for the small Qixi network."""
+    name = str(gpu_name or "").upper()
+    if any(model in name for model in ("B200", "H200", "H100", "A100", "5090")):
+        return 32
+    if any(model in name for model in ("4090", "4080", "3090", "3080")):
+        return 24
+    if any(model in name for model in ("A10", "A6000", "L40", "L4", "2080", "2070")):
+        return 16
+    return 8
+
+
+def _preinstalled_backend(path, output):
+    marker = (str(path) + "\n" + str(output or "")).lower()
+    if any(value in marker for value in ("cuda", "cudnn", "libcublas")):
+        return "cuda"
+    if any(value in marker for value in ("rocm", "hip", "libamd")):
+        return "rocm"
+    if "opencl" in marker:
+        return "opencl"
+    return ""
+
+
+def _bounded_files(folder, endings, *, limit=64, depth=2):
+    folder = Path(folder)
+    if not folder.is_dir():
+        return []
+    result = []
+    base_depth = len(folder.parts)
+    try:
+        for root, folders, files in os.walk(folder, followlinks=False):
+            current = Path(root)
+            if len(current.parts) - base_depth >= depth:
+                folders[:] = []
+            folders.sort()
+            for name in sorted(files):
+                path = current / name
+                if path.is_file() and name.lower().endswith(endings):
+                    result.append(path)
+                    if len(result) >= limit:
+                        return result
+    except OSError:
+        return result
+    return result
+
+
+def _preinstalled_executables():
+    home = Path.home()
+    direct = (
+        home / "qixi/bin/katago-analysis",
+        home / "qixi/bin/katago",
+        home / "work/data/bins/katago",
+        home / "work/data/bins/CUDA",
+        home / "work/data/bins/cuda",
+        home / "katago/katago",
+        home / "KataGo/katago",
+        shutil.which("katago"),
+    )
+    result = []
+    for item in direct:
+        if not item:
+            continue
+        path = Path(item)
+        if path.is_file() and os.access(path, os.X_OK) and path not in result:
+            result.append(path)
+        elif path.is_dir():
+            for candidate in _bounded_files(path, ("katago", "cuda"), limit=8, depth=3):
+                if os.access(candidate, os.X_OK) and candidate not in result:
+                    result.append(candidate)
+    for folder in (home / "work/data/bins", home / "katago/bin", home / "KataGo/bin"):
+        for candidate in _bounded_files(folder, ("katago", "cuda"), limit=8, depth=2):
+            if os.access(candidate, os.X_OK) and candidate not in result:
+                result.append(candidate)
+    return result[:12]
+
+
+def _preinstalled_configs():
+    home = Path.home()
+    direct = (
+        home / "work/data/configs/default_gtp.cfg",
+        home / "work/data/configs/default_analysis.cfg",
+        home / "work/data/configs/analysis.cfg",
+        home / "qixi/configs/default_gtp.cfg",
+    )
+    result = [path for path in direct if path.is_file()]
+    for path in _bounded_files(home / "work/data/configs", (".cfg",), limit=32, depth=2):
+        if path not in result:
+            result.append(path)
+    return result[:32]
+
+
+def _preinstalled_models():
+    home = Path.home()
+    direct = tuple((home / "work/data/weights").glob("*.bin")) + tuple(
+        (home / "work/data/weights").glob("*.bin.gz"))
+    result = [path for path in direct if path.is_file()]
+    for path in _bounded_files(home / "work/data/weights", (".bin", ".bin.gz"), limit=32, depth=2):
+        if path not in result:
+            result.append(path)
+    return result[:32]
+
+
+def _referenced_score(path, script):
+    name = path.name.lower()
+    absolute = str(path).lower()
+    return (100 if absolute in script else 0) + (30 if name in script else 0)
+
+
+def _preinstalled_profile(gpu_names=None):
+    """Discover the image's KataGo without accepting paths from the UI."""
+    data = _autodl_data()
+    if data:
+        engine = data / "bins/CUDA"
+        config = data / "configs/default_gtp.cfg"
+        model = data / "weights/b11c768nbttf.bin.gz"
+        if not all(path.is_file() for path in (engine, config, model)):
+            return None
+        executables, configs, models = [engine], [config], [model]
+    else:
+        executables = _preinstalled_executables()
+        if not executables:
+            return None
+        configs = _preinstalled_configs()
+        models = _preinstalled_models()
+        if not configs or not models:
+            return None
+        try:
+            script = (Path.home() / "ssh.sh").read_text(encoding="utf-8", errors="replace")[:65536].lower()
+        except OSError:
+            script = ""
+        configs.sort(key=lambda path: (_referenced_score(path, script),
+                                       path.name != "default_gtp.cfg", -len(str(path))), reverse=True)
+        models.sort(key=lambda path: (_referenced_score(path, script), path.stat().st_mtime_ns),
+                    reverse=True)
+    output = ""
+    executable = None
+    for candidate in executables:
+        try:
+            result = subprocess.run([str(candidate), "version"], stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, timeout=12, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        text = result.stdout.decode("utf-8", "replace")
+        version = _version_tuple(text)
+        if data and (version != (1, 18, 2) or "Using CUDA backend" not in text):
+            return None
+        if result.returncode == 0 and version >= _ANALYSIS_VERSION:
+            executable, output = candidate.resolve(), text
+            break
+    if executable is None:
+        return None
+    config = configs[0].resolve()
+    model = models[0].resolve()
+    if gpu_names is None:
+        gpu_names = _nvidia_gpu_names()
+    backend = _preinstalled_backend(executable, output)
+    if gpu_names and not backend:
+        return None
+    model_hash = ""
+    if gpu_names:
+        try:
+            with model.open("rb") as stream:
+                model_hash = model_sha256(stream)
+        except OSError:
+            return None
+    identity = []
+    for path in (executable, config, model):
+        info = path.stat()
+        identity.append(f"{path}|{info.st_size}|{info.st_mtime_ns}")
+    identity.append(model_hash)
+    profile_id = hashlib.sha256("\n".join(identity).encode("utf-8")).hexdigest()[:24] if model_hash else ""
+    return {
+        "id": profile_id,
+        "executable": str(executable),
+        "config": str(config),
+        "model": str(model),
+        "version": _version_text(output),
+        "modelSha256": model_hash,
+        "backend": backend,
+        "gpuName": gpu_names[0] if gpu_names else "",
+        "suggestedThreads": _analysis_threads(gpu_names[0] if gpu_names else ""),
+        "gpuReady": bool(gpu_names and model_hash and profile_id),
+    }
+
+
+def analysis_preinstalled(custom=False):
+    """Run a fingerprint-checked engine that was already installed by the host image."""
+    from remote_compute import safe_model_filename
+
+    payload = read_exec_frame()
+    profile_id = payload.get("profileId")
+    if type(profile_id) is not str or not _PREINSTALLED_PROFILE.fullmatch(profile_id):
+        raise ValueError("预装 KataGo 配置标识无效")
+    profile = _preinstalled_profile()
+    if not profile or not profile["gpuReady"] or profile["id"] != profile_id:
+        raise ValueError("预装 KataGo 配置已变化或当前没有可用 GPU，请重新检查远程环境")
+    if custom:
+        name, digest = payload.get("file"), payload.get("sha256")
+        if (not safe_model_filename(name, (".bin", ".bin.gz")) or type(digest) is not str
+                or not re.fullmatch(r"[a-f0-9]{64}", digest)):
+            raise ValueError("围棋权重标识无效")
+        folder = APP / "models" / "katago" / "custom"
+        net = folder / name
+        if net.is_symlink() or net.resolve().parent != folder.resolve() or not net.is_file():
+            raise ValueError("围棋权重路径无效")
+        with net.open("rb") as stream:
+            if model_sha256(stream) != digest:
+                raise ValueError("围棋分析权重哈希不匹配")
+    else:
+        net = Path(profile["model"])
+    threads = profile["suggestedThreads"]
+    override = (f"homeDataDir={ROOT / 'cache'},numAnalysisThreads=1,"
+                f"numSearchThreads={threads},nnMaxBatchSize={max(8, threads)}")
+    os.chdir(ROOT)
+    exe = profile["executable"]
+    args = [exe, "analysis", "-config", profile["config"], "-model", str(net),
+            "-override-config", override]
+    os.execv(exe, args)
 
 
 def analysis(custom=False):
@@ -347,15 +712,52 @@ def compute_device():
     return "cuda" if torch.cuda.is_available() else "cpu"
 
 
-def training():
-    from training import Training
+def _training_seed(payload):
+    from training import RATING_MAX, RATING_MIN
 
-    payload = read_frame(1024) or {}
+    seed = payload.get("seed")
+    if seed is None:
+        if "seedName" in payload or "seedRating" in payload:
+            raise ValueError("起始模型参数不完整")
+        return None, None, None
+    if (not isinstance(seed, str) or not seed or len(seed) > 300
+            or "\x00" in seed or "\\" in seed or Path(seed).is_absolute()):
+        raise ValueError("起始模型路径无效")
+    candidate = ROOT / seed
+    folder = (ROOT / "app" / "models" / "gomoku-custom").resolve()
+    try:
+        path = candidate.resolve(strict=True)
+    except OSError:
+        raise ValueError("找不到起始模型") from None
+    if (candidate.is_symlink() or path.parent != folder
+            or path.suffix.lower() != ".pt" or not path.is_file()):
+        raise ValueError("起始模型路径无效")
+    name = payload.get("seedName")
+    if name is None:
+        name = path.name
+    if (not isinstance(name, str) or not name or not name.isprintable()
+            or len(name) > 300 or "/" in name or "\\" in name):
+        raise ValueError("起始模型名称无效")
+    rating = payload.get("seedRating")
+    if rating is not None and (type(rating) is not int or not RATING_MIN <= rating <= RATING_MAX):
+        raise ValueError("起始模型评分无效")
+    return path, name, rating
+
+
+def training():
+    from training import BOARD_SIZES, DEFAULT_BOARD_SIZE, Training
+
+    payload = read_frame(4096) or {}
     rounds = payload.get("rounds")
     if type(rounds) is not int or not 1 <= rounds <= 20:
         raise ValueError("训练轮数无效")
-    job = Training(output=APP / "runs" / "local-training", device=compute_device())
-    job.start(rounds)
+    board_size = payload.get("boardSize", DEFAULT_BOARD_SIZE)
+    if type(board_size) is not int or board_size not in BOARD_SIZES:
+        raise ValueError("训练棋盘尺寸无效")
+    seed, seed_name, seed_rating = _training_seed(payload)
+    draft = payload.get("draft") is True
+    job = Training(output=APP / "runs" / "local-training", device=compute_device(), manual_submit=draft)
+    job.start(rounds, seed, seed_name, seed_rating, board_size)
     reader = threading.Thread(target=_control, args=(lambda _: job.stop(), job.stop), daemon=True)
     reader.start()
     previous = None
@@ -366,11 +768,24 @@ def training():
                 emit(state)
             except BrokenPipeError:
                 job.stop()
+                job.close()
                 # The disconnected client cannot read telemetry; cancel the job.
                 os._exit(1)
             previous = state
         if state["phase"] in ("finished", "failed", "cancelled"):
-            job.close()
+            try:
+                if draft and state["phase"] != "failed":
+                    if state.get("reportError"):
+                        raise ValueError("无法准备远程训练结果")
+                    index = state.get("checkpointRound")
+                    if index:
+                        path = job.pending_weight
+                        with path.open("rb") as source:
+                            print(f"weight {index} {path.stat().st_size}", flush=True)
+                            shutil.copyfileobj(source, sys.stdout.buffer)
+                    print("done", flush=True)
+            finally:
+                job.close()
             sys.stdout.flush()
             os._exit(1 if state["phase"] == "failed" else 0)
         time.sleep(0.15)
@@ -649,23 +1064,47 @@ def _opencl_gpu_available():
         return False
 
 
-def _test_go_analysis(exe, net):
+def _analysis_failure_detail(lines):
+    text = "\n".join(lines)
+    lower = text.lower()
+    if "cannot specify both numsearchthreadsperanalysisthread and numsearchthreads" in lower:
+        return "围棋配置同时指定了两种搜索线程参数；请更新远程棋习组件后重新检查。"
+    if "cuda error" in lower or "cuda driver" in lower:
+        return "CUDA 推理失败；请核对显卡驱动、显存和 CUDA 运行库。"
+    if "out of memory" in lower or "cuda_error_out_of_memory" in lower:
+        return "CUDA 显存不足；请降低搜索线程或 NN 批大小。"
+    for line in reversed(lines):
+        strip = line.strip()
+        if "error" in strip.lower() or "what()" in strip.lower():
+            return "KataGo 启动分析失败：" + strip[:240]
+    return "围棋推理未返回有效结果，请检查显卡驱动与运行库。"
+
+
+def _test_go_analysis(exe, net, *, config=None, threads=None):
     """Run one small analysis, without changing games or submitting a task."""
     import queue
     query = {"id": "qixi-check", "boardXSize": 9, "boardYSize": 9,
              "rules": "chinese-ogs", "komi": 7.5, "moves": [], "maxVisits": 1}
     process = None
     try:
+        override = "homeDataDir=cache"
+        if threads is not None:
+            override += (f",numAnalysisThreads=1,numSearchThreads={threads},"
+                         f"nnMaxBatchSize={max(8, threads)}")
         process = subprocess.Popen(
-            [exe, "analysis", "-config", str(APP / "go_analysis.cfg"), "-model", str(net),
-             "-override-config", "homeDataDir=cache"], cwd=str(ROOT), stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
+            [exe, "analysis", "-config", str(config or (APP / "go_analysis.cfg")), "-model", str(net),
+             "-override-config", override], cwd=str(ROOT), stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
             env=_KATAGO_ENVIRONMENTS.get(exe))
         responses = queue.Queue(maxsize=1)
+        output_lines = []
 
         def read_response():
             try:
                 for line in process.stdout:
+                    output_lines.append(line)
+                    if len(output_lines) > 120:
+                        del output_lines[:40]
                     try:
                         value = json.loads(line)
                     except (ValueError, TypeError):
@@ -686,7 +1125,7 @@ def _test_go_analysis(exe, net):
         except queue.Empty:
             return False, "简短围棋推理检查超时，尚不能确认引擎可用。"
         if not result or result.get("error") or not isinstance(result.get("rootInfo"), dict):
-            return False, "围棋推理未返回有效结果，请检查显卡驱动与运行库。"
+            return False, _analysis_failure_detail(output_lines)
         return True, "已通过简短围棋推理。"
     except (OSError, ValueError, BrokenPipeError):
         return False, "围棋推理无法启动，请检查显卡驱动与运行库。"
@@ -735,6 +1174,58 @@ def _contribution_network():
         return False
 
 
+def _contribution_backend_failure(output):
+    lower = str(output or "").lower()
+    if "cl_platform_not_found" in lower:
+        return "贡献引擎选择了 OpenCL 版，但服务器没有可用的 OpenCL 平台；请改用 CUDA 或 ROCm 版。"
+    if "out of memory" in lower or "cuda_error_out_of_memory" in lower:
+        return "贡献引擎后端显存不足，无法加载官方 tiny net。"
+    if any(name in lower for name in ("libcuda.so", "libcublas", "libcudnn", "libcudart")):
+        return "贡献引擎缺少匹配的 CUDA 运行库或显卡驱动。"
+    if any(name in lower for name in ("libamdhip", "libhsa", "hip error")):
+        return "贡献引擎缺少匹配的 ROCm 运行库或显卡驱动。"
+    return "贡献引擎后端自检失败；请检查显卡驱动和引擎版本。"
+
+
+def _test_contribution_backend(exe):
+    """Load a local network once so contribution checks include the real GPU backend."""
+    data = _autodl_data()
+    if data:
+        config = data / "configs/default_gtp.cfg"
+        models = [data / "weights/b11c768nbttf.bin.gz"]
+        if not config.is_file() or not models[0].is_file():
+            return False, "缺少镜像预装配置或权重，请重新创建 KataGo 1.18.2 实例。"
+    else:
+        configs = _preinstalled_configs()
+        config = configs[0] if configs else _support_file(exe, "default_gtp.cfg")
+        models = _preinstalled_models()
+    if not models:
+        try:
+            from setup_katago import NETWORK
+            local = APP / "models" / "katago" / NETWORK
+            if local.is_file():
+                models = [local]
+        except (ImportError, OSError):
+            models = []
+    if config is None or not models:
+        return None, "贡献引擎版本可用；当前主机没有本地模型，后端将在官网下发 tiny net 后验证。"
+    override = f"homeDataDir={ROOT / 'cache'},numSearchThreads=1,ponderingEnabled=false"
+    try:
+        result = subprocess.run(
+            [str(exe), "gtp", "-config", str(config), "-model", str(models[0]),
+             "-override-config", override],
+            input=b"quit\n", stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            timeout=120, check=False)
+    except subprocess.TimeoutExpired:
+        return False, "贡献引擎后端自检超时；显卡驱动或运行库可能不可用。"
+    except OSError:
+        return False, "贡献引擎无法启动；请检查可执行权限和运行库。"
+    output = result.stdout.decode("utf-8", "replace")
+    if result.returncode == 0 and "GTP ready" in output:
+        return True, "已通过真实 GPU 后端和模型加载自检。"
+    return False, _contribution_backend_failure(output)
+
+
 def check(selection=None):
     selected = _check_selection(selection)
     if sys.version_info < (3, 10):
@@ -744,12 +1235,17 @@ def check(selection=None):
               "checked": selected, "requirements": {"python": False},
               "details": dict.fromkeys(CHECK_KEYS, detail)})
         return
+    autodl = bool(_autodl_data())
+    image_error = "请使用 AutoDL 的 lightvector/KataGo 1.18.2 镜像，检查 CUDA 引擎、配置和权重。"
     need_torch = selected["gomoku"] or selected["training"]
-    vendor = _gpu_vendor() if any(selected.values()) else ""
+    gpu_names = _nvidia_gpu_names() if any(selected.values()) else []
+    vendor = "nvidia" if gpu_names else (_gpu_vendor() if any(selected.values()) else "")
+    preinstalled = _preinstalled_profile(gpu_names) if selected["analysis"] else None
     # Probe separately so neither system nor PyTorch libraries contaminate each other.
-    analysis_backend = _isolated_system_analysis_backend() if selected["analysis"] else ""
-    managed_backend = _managed_cuda_backend() if selected["analysis"] else ""
-    opencl_gpu = _opencl_gpu_available() if selected["analysis"] else False
+    analysis_backend = ((preinstalled or {}).get("backend") or
+                        (_isolated_system_analysis_backend() if selected["analysis"] and not autodl else ""))
+    managed_backend = _managed_cuda_backend() if selected["analysis"] and not preinstalled and not autodl else ""
+    opencl_gpu = _opencl_gpu_available() if selected["analysis"] and not autodl else False
     if selected["analysis"] and not analysis_backend:
         analysis_backend = managed_backend or ("opencl" if opencl_gpu else "")
     torch_ok = cuda = False
@@ -810,58 +1306,119 @@ def check(selection=None):
     analysis_run = None
     analysis_detail = "未检查"
     analysis_active_backend = ""
+    analysis_provider = ""
+    analysis_version = ""
+    analysis_model_sha256 = ""
+    analysis_profile_id = ""
+    analysis_suggested_threads = None
+    analysis_gpu_ready = None
     if selected["analysis"]:
         from setup_katago import NETWORK, VERSION
-        net = APP / "models" / "katago" / NETWORK
-        output, running, analysis_present, exe = version("analysis")
-        analysis_active_backend = _KATAGO_VARIANTS.get(exe, "")
-        if net.is_file():
-            try:
-                with net.open("rb") as stream:
-                    model_ok = model_sha256(stream) == "7c8a84ed9ee737e9c7e741a08bf242d63db37b648e7f64942f3a8b1b5101e7c2"
-            except OSError:
-                pass
-        analysis_engine = bool(running and re.search(
-            r"(?m)^KataGo " + re.escape(VERSION) + r"(?:\s|$)", output))
-        if not analysis_engine:
-            analysis_detail = engine_problem(output, analysis_present, f"需要 KataGo {VERSION} 围棋分析引擎。")
-        elif not model_ok:
-            analysis_detail = "引擎版本已检查；默认模型待同步，尚未验证围棋推理。"
+        if preinstalled:
+            analysis_provider = "preinstalled"
+            analysis_present = analysis_engine = True
+            analysis_version = preinstalled["version"]
+            analysis_model_sha256 = preinstalled["modelSha256"]
+            analysis_profile_id = preinstalled["id"]
+            analysis_suggested_threads = preinstalled["suggestedThreads"]
+            analysis_gpu_ready = preinstalled["gpuReady"]
+            analysis_active_backend = preinstalled["backend"] or analysis_backend
+            model_ok = bool(analysis_model_sha256)
+            if not analysis_gpu_ready:
+                analysis_detail = ("已发现镜像预装的 KataGo %s，但当前没有可见的 NVIDIA GPU；"
+                                   "不会把它误判为可运行。" % (analysis_version or ""))
+            elif not model_ok:
+                analysis_detail = "预装 KataGo 的模型尚未通过哈希校验。"
+            else:
+                analysis_run, analysis_detail = _test_go_analysis(
+                    preinstalled["executable"], preinstalled["model"],
+                    config=preinstalled["config"], threads=analysis_suggested_threads)
+                analysis_ok = analysis_run
+                if analysis_run:
+                    analysis_detail = (
+                        "已通过镜像预装 KataGo %s 的简短推理；%s，建议 %d 个搜索线程。"
+                        % (analysis_version, preinstalled["gpuName"],
+                           analysis_suggested_threads))
+        elif autodl:
+            analysis_detail = image_error
         else:
-            analysis_run, analysis_detail = _test_go_analysis(exe, net)
-            analysis_ok = analysis_run
+            net = APP / "models" / "katago" / NETWORK
+            output, running, analysis_present, exe = version("analysis")
+            analysis_version = _version_text(output)
+            analysis_active_backend = _KATAGO_VARIANTS.get(exe, "")
+            analysis_provider = "managed" if analysis_present else ""
+            if net.is_file():
+                try:
+                    with net.open("rb") as stream:
+                        model_ok = model_sha256(stream) == "7c8a84ed9ee737e9c7e741a08bf242d63db37b648e7f64942f3a8b1b5101e7c2"
+                except OSError:
+                    pass
+            analysis_engine = bool(running and re.search(
+                r"(?m)^KataGo " + re.escape(VERSION) + r"(?:\s|$)", output))
+            if not analysis_engine:
+                analysis_detail = engine_problem(output, analysis_present, f"需要 KataGo {VERSION} 围棋分析引擎。")
+            elif not model_ok:
+                analysis_detail = "引擎版本已检查；默认模型待同步，尚未验证围棋推理。"
+            else:
+                analysis_run, analysis_detail = _test_go_analysis(exe, net)
+                analysis_ok = analysis_run
 
     contribution_engine = contribution_present = contribution_ok = False
+    contribution_version = contribution_backend = ""
     memfd_ok = network_ok = None
     contribution_detail = "未检查"
     if selected["contribution"]:
-        output, running, contribution_present, _ = version("contribution")
+        output, running, contribution_present, contribution_exe = version("contribution")
         match = re.search(r"(?m)^KataGo v(\d+)\.(\d+)\.(\d+)(?:\s|$)", output)
         contribution_engine = bool(running and match and tuple(map(int, match.groups())) >= (1, 18, 0)
                                    and "support contributing" in output.lower())
+        contribution_version = _version_text(output)
+        contribution_backend = _preinstalled_backend(contribution_exe, output)
         memfd_ok = memfd_available()
-        if not contribution_engine:
+        contribution_backend_ok = None
+        if autodl and not contribution_present:
+            contribution_detail = "镜像自带构建未获官网启用，请点击「补齐缺失依赖」安装官方贡献引擎。"
+        elif autodl and (not contribution_engine or contribution_version != "v1.18.2"
+                       or "Using CUDA backend" not in output):
+            contribution_engine = False
+            contribution_detail = "官方贡献引擎校验失败，请检查 CUDA 驱动和运行库。"
+        elif autodl and not gpu_names:
+            contribution_detail = "请以有卡模式启动 AutoDL 实例后重新检查。"
+        elif not contribution_engine:
             contribution_detail = engine_problem(output, contribution_present, "需要支持 contribute 的官方 KataGo 1.18.0 或更新版本。")
         elif not memfd_ok:
             contribution_detail = "服务器缺少 Linux memfd 支持。"
         else:
+            contribution_backend_ok, backend_detail = _test_contribution_backend(contribution_exe)
             network_ok = _contribution_network()
-            contribution_ok = network_ok
-            contribution_detail = ("引擎和官网网络基础检查通过；账号登录与实际贡献尚未验证。" if network_ok
-                                   else "引擎已检查，但无法连接贡献官网的 443 端口。")
+            contribution_ok = bool(network_ok and contribution_backend_ok is not False)
+            if contribution_backend_ok is False:
+                contribution_detail = backend_detail
+            elif not network_ok:
+                contribution_detail = "引擎已检查，但无法连接贡献官网的 443 端口。"
+            elif contribution_backend_ok is True:
+                contribution_detail = backend_detail + "官网连接和 memfd 检查通过；账号登录与实际贡献尚未验证。"
+            else:
+                contribution_detail = backend_detail + "官网连接和 memfd 检查通过。"
 
     gomoku_manifest = (APP / "models" / "gomoku-checkpoints" / "manifest.json").is_file() if selected["gomoku"] else False
     training_file = (APP / "training.py").is_file() if selected["training"] else False
+    if autodl and need_torch and not (cuda and gpu_names):
+        torch_run = False
     gomoku_ok = bool(selected["gomoku"] and torch_ok and torch_run and gomoku_manifest)
     training_ok = bool(selected["training"] and torch_ok and torch_run and training_file)
     torch_detail = ("已通过简短网络运算" + ("和反向传播。" if selected["training"] else "。") if torch_run
                     else "PyTorch 已导入，但计算设备的简短运算未通过。" if torch_ok
                     else "需要可导入的 PyTorch 和 NumPy。")
+    if autodl and need_torch and not gpu_names:
+        torch_detail = "请以有卡模式启动 AutoDL 实例后重新检查。"
+    elif autodl and need_torch and not cuda:
+        torch_detail = "需补齐 CUDA 版 PyTorch 和 NumPy。"
     try:
         free_bytes = shutil.disk_usage(ROOT).free
     except OSError:
         free_bytes = None
-    emit({"protocol": 1, "analysis": analysis_ok, "contribution": contribution_ok,
+    emit({"protocol": 1, "autoDL": autodl, "gpuVisible": bool(gpu_names), "analysis": analysis_ok, "contribution": contribution_ok,
           "gomoku": gomoku_ok, "training": training_ok, "cuda": cuda,
           "cudaVersion": cuda_version, "cudnnVersion": cudnn_version, "hipVersion": hip_version,
           "gpuVendor": vendor, "diskFreeBytes": free_bytes, "checked": selected,
@@ -871,11 +1428,21 @@ def check(selection=None):
               "analysisRun": analysis_run, "goModel": model_ok if selected["analysis"] else None,
               "contributionEngine": contribution_engine if selected["contribution"] else None,
               "contributionInstalled": contribution_present if selected["contribution"] else None,
+              "contributionRevision": CONTRIBUTION_REVISION if autodl and contribution_engine else None,
+              "contributionVersion": contribution_version if selected["contribution"] else None,
+              "contributionBackend": contribution_backend if selected["contribution"] else None,
+              "contributionRun": contribution_backend_ok if selected["contribution"] else None,
               "contributionNetwork": network_ok, "torch": torch_ok if need_torch else None,
               "torchRun": torch_run, "memfd": memfd_ok, "analysisBackend": analysis_backend,
               "analysisOpenclGpu": opencl_gpu if selected["analysis"] else None,
               "analysisManagedBackend": managed_backend,
-              "analysisActiveBackend": analysis_active_backend},
+              "analysisActiveBackend": analysis_active_backend,
+              "analysisProvider": analysis_provider if selected["analysis"] else None,
+              "analysisVersion": analysis_version if selected["analysis"] else None,
+              "analysisModelSha256": analysis_model_sha256 if selected["analysis"] else None,
+              "analysisSuggestedThreads": analysis_suggested_threads,
+              "analysisProfileId": analysis_profile_id if selected["analysis"] else None,
+              "analysisGpuReady": analysis_gpu_ready},
           "details": {"analysis": analysis_detail, "contribution": contribution_detail,
               "gomoku": ("缺少五子棋模型清单。" if torch_run and not gomoku_manifest else torch_detail)
                         if selected["gomoku"] else "未检查",
@@ -883,10 +1450,20 @@ def check(selection=None):
                           if selected["training"] else "未检查"}})
 
 
+def metrics():
+    from compute_metrics import instance_samples
+
+    samples = instance_samples()
+    while read_frame(32) == {}:
+        emit(next(samples))
+
+
 def main():
     modes = {"analysis": analysis, "analysis-custom": lambda: analysis(custom=True),
+             "analysis-preinstalled": analysis_preinstalled,
+             "analysis-preinstalled-custom": lambda: analysis_preinstalled(custom=True),
              "contribution": contribution, "training": training, "gomoku": gomoku,
-             "check": lambda: check(read_frame(1024)),
+             "check": lambda: check(read_frame(1024)), "metrics": metrics,
              "analysis-probe": lambda: print(_system_analysis_backend())}
     if len(sys.argv) != 2 or sys.argv[1] not in modes:
         return 2

@@ -14,7 +14,7 @@ import urllib.request
 import uuid
 import zipfile
 
-from ssh_password import (DEFAULT_GO_MODEL, PROJECT, _checked_python, _connect, _deploy, _detect_python,
+from ssh_password import (DEFAULT_GO_MODEL, PROJECT, _checked_python, _image_python, _connect, _deploy, _detect_python,
                           _mkdirs, _probe_python, _python_candidates, validate_checks)
 
 
@@ -43,6 +43,9 @@ ASSETS = {
               "7c8a84ed9ee737e9c7e741a08bf242d63db37b648e7f64942f3a8b1b5101e7c2", 87358203, ()),
     "opencl": ("lightvector/KataGo/releases/download/v1.18.1/katago-v1.18.1-opencl-linux-x64.zip",
                "81ecea81526adb412a392ec728dbdf9627e754df7cf1a7a3dbb8ef220182184a", 41325151, ()),
+    "cuda132": ("lightvector/KataGo/releases/download/v1.18.2/katago-v1.18.2-cuda13.2-cudnn9.24.0-linux-x64.zip",
+                "f75ad848543014c3ff8df6e9d378efc078c07d458c5e6def06bbb5df8accb169", 50896760,
+                (_MIRROR + "lightvector/KataGo/LatestRelease/katago-v1.18.2-cuda13.2-cudnn9.24.0-linux-x64.zip",)),
     "cuda": ("lightvector/KataGo/releases/download/v1.18.2/katago-v1.18.2-cuda12.1-cudnn9.8.0-linux-x64.zip",
              "3e30b486b7bc38287eeead350aa832ff8ca50d1f0c0a83b5409cabf8a3bc9c5d", 50893347,
              (_MIRROR + "lightvector/KataGo/LatestRelease/katago-v1.18.2-cuda12.1-cudnn9.8.0-linux-x64.zip",)),
@@ -50,11 +53,13 @@ ASSETS = {
              "599c3f121e33ac891ea1b205e7b4b41ad5f4ccf9f83421cb4fb738395718e453", 20848171, ()),
 }
 TORCH_INDEX = {
+    "cu130": "https://download.pytorch.org/whl/cu130",
     "cpu": "https://download.pytorch.org/whl/cpu",
     "cuda": "https://download.pytorch.org/whl/cu124",
     "rocm": "https://download.pytorch.org/whl/rocm6.2",
 }
 TORCH_MIRROR = {
+    "cu130": ("https://mirrors.aliyun.com/pytorch-wheels/cu130/", "2.12.1+cu130"),
     "cpu": ("https://mirrors.aliyun.com/pytorch-wheels/cpu/", "2.5.0+cpu"),
     "cuda": ("https://mirrors.aliyun.com/pytorch-wheels/cu124/", "2.5.0+cu124"),
     "rocm": ("https://mirrors.aliyun.com/pytorch-wheels/rocm6.2/", "2.5.0+rocm6.2"),
@@ -606,7 +611,8 @@ def _install_gomoku(client, target, variant, report, cancel):
         if _network_available(client, env_python, TORCH_INDEX[variant] + "/torch/", cancel):
             # The remote wrapper terminates and waits for pip before a mirror attempt.
             timed = shlex.quote(env_python) + " -u -c " + shlex.quote(_PIP_TIMEOUT) + " " + prefix
-            code, _ = _run(client, timed + "--index-url " + TORCH_INDEX[variant] + " torch==2.5.0", cancel, 930)
+            version = "2.12.1+cu130" if variant == "cu130" else "2.5.0"
+            code, _ = _run(client, timed + "--index-url " + TORCH_INDEX[variant] + " torch==" + version, cancel, 930)
         if code:
             _cancelled(cancel)
             mirror, version = TORCH_MIRROR[variant]
@@ -625,7 +631,7 @@ def _install_gomoku(client, target, variant, report, cancel):
 def install(target, component, variant, report, cancel):
     """Install only the component explicitly selected by the user."""
     choices = {"python": {""}, "model": {""}, "analysis": set(ANALYSIS_ASSETS),
-               "contribution": {"opencl", "cuda", "rocm"}, "gomoku": set(TORCH_INDEX)}
+               "contribution": {"opencl", "cuda", "rocm", "cuda132"}, "gomoku": set(TORCH_INDEX)}
     if component not in choices or variant not in choices[component]:
         raise ValueError("安装项目或显卡后端无效。")
     client = _connect(target.address, target.password, target.fingerprint)
@@ -645,10 +651,12 @@ def install(target, component, variant, report, cancel):
         else:
             python = _install_gomoku(client, target, variant, report, cancel)
             target = replace(target, python=python)
-        report("正在重新检查远程环境；OpenCL 首次调优可能需要几分钟…"
-               if not getattr(target, "checks", None) or target.checks["analysis"] else "正在重新检查远程环境…")
-        python, status = _checked_python(client, target.root, getattr(target, "checks", None),
-                                         preferred=target.python, prefer_gpu=False)
+        report("正在重新检查远程环境…")
+        if (getattr(target, "capabilities", None) or {}).get("autoDL"):
+            python, status = _image_python(client, target.root, target.checks, target.python)
+        else:
+            python, status = _checked_python(client, target.root, getattr(target, "checks", None),
+                                             preferred=target.python, prefer_gpu=False)
         target = replace(target, python=python, capabilities=status)
         return target, status
     finally:
@@ -662,6 +670,9 @@ def recheck(target, checks=None):
     client = _connect(target.address, target.password, target.fingerprint)
     try:
         target = replace(target, root=_deploy(client))
+        if (getattr(target, "capabilities", None) or {}).get("autoDL"):
+            python, status = _image_python(client, target.root, target.checks, target.python)
+            return replace(target, python=python, capabilities=status), status
         already_checked_torch = bool(previous and (previous["gomoku"] or previous["training"]))
         python, status = _checked_python(client, target.root, getattr(target, "checks", None),
                                          preferred=target.python if previous is not None else None,
@@ -680,10 +691,13 @@ class InstallJobs:
 
     def start(self, target, component, variant):
         choices = {"python": {""}, "model": {""}, "analysis": set(ANALYSIS_ASSETS),
-                   "contribution": {"opencl", "cuda", "rocm"}, "gomoku": set(TORCH_INDEX)}
+                   "contribution": {"opencl", "cuda", "rocm", "cuda132"}, "gomoku": set(TORCH_INDEX)}
         if (not isinstance(component, str) or not isinstance(variant, str)
                 or component not in choices or variant not in choices[component]):
             raise ValueError("安装项目或显卡后端无效。")
+        if (getattr(target, "capabilities", None) or {}).get("autoDL"):
+            if (component, variant) not in (("python", ""), ("gomoku", "cu130"), ("contribution", "cuda132")):
+                raise ValueError("AutoDL 仅支持补齐 Python、CUDA 版五子棋依赖和官方贡献引擎。")
         identity = (target.address.host, target.address.port, target.address.username)
         token = secrets.token_urlsafe(24)
         cancel = threading.Event()

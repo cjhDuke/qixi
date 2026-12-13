@@ -20,6 +20,12 @@ from az import Node
 from coach import Lesson, position_variations, variation_preview
 from rules import PASS, RESUME, replay
 from web_desk import WebDesk
+from tk_cleanup import close_tk
+
+
+def keep_tk(test, root, app):
+    test.root, test.app = root, app
+    test.addCleanup(close_tk, test, "app", "root")
 
 
 class VariationAnalysisTests(unittest.TestCase):
@@ -63,6 +69,33 @@ class VariationAnalysisTests(unittest.TestCase):
         query = json.loads(engine.process.stdin.getvalue())
         self.assertEqual(query["moves"], [["B", "E5"], ["W", "B9"]])
 
+    def test_preinstalled_remote_winrates_are_converted_only_for_display(self):
+        from engines import KataGo
+        engine = KataGo()
+        engine.start = Mock()
+        engine.winrates_black = False
+        engine.process = SimpleNamespace(stdin=io.StringIO(), stdout=iter([
+            json.dumps({"id": "1", "rootInfo": {"currentPlayer": "W", "winrate": 0.7},
+                        "moveInfos": [{"move": "A9", "winrate": 0.6}]})
+        ]))
+        reply = engine.analyze([40], 2, size=9)
+        self.assertAlmostEqual(reply["rootInfo"]["winrate"], 0.7)
+        self.assertAlmostEqual(reply["moveInfos"][0]["winrate"], 0.6)
+
+        remote = SimpleNamespace(winrates_black=False)
+        local = SimpleNamespace(winrates_black=True)
+        self.assertAlmostEqual(coach.black_winrate(remote, 0.7, -1), 0.3)
+        self.assertAlmostEqual(coach.black_winrate(remote, 0.7, 1), 0.7)
+        self.assertAlmostEqual(coach.black_winrate(local, 0.7, -1), 0.7)
+        self.assertAlmostEqual(coach._black_root_rate(
+            {"rootInfo": {"winrate": 0.7}}, reports_black=False, turn=-1), 0.3)
+        state = replay("go", [40], 9)[-1]
+        analysis = {"moveInfos": [{"order": 0, "move": "A9", "winrate": 0.7, "pv": ["A9"]}]}
+        remote_options = coach._go_position_variations(state, analysis, 1, reports_black=False)
+        local_options = coach._go_position_variations(state, analysis, 1, reports_black=True)
+        self.assertAlmostEqual(remote_options[0]["winrate"], 0.7)
+        self.assertAlmostEqual(local_options[0]["winrate"], 0.3)
+
     def test_go_stream_terminates_old_query_and_drains_its_final_reply(self):
         from engines import KataGo
         engine = KataGo()
@@ -85,7 +118,7 @@ class VariationAnalysisTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "模型任务已停止"):
             engine.analyze([40], 100000, size=9, cancelled=lambda: stopped["value"], progress=receive)
         query, command = [json.loads(line) for line in engine.process.stdin.getvalue().splitlines()]
-        self.assertEqual(query["reportDuringSearchEvery"], 0.5)
+        self.assertEqual(query["reportDuringSearchEvery"], 0.05)
         self.assertNotIn("overrideSettings", query)
         self.assertEqual(command, {"id": "stop-1", "action": "terminate", "terminateId": "1"})
         self.assertEqual(len(samples), 1)
@@ -120,6 +153,28 @@ class VariationAnalysisTests(unittest.TestCase):
         passed = variation_preview(state, [PASS, 9])
         self.assertEqual(passed["movePoints"], [None, 9])
         self.assertEqual(passed["sequence"], ["停着", "A8"])
+
+    def test_preview_steps_replay_captures_and_passes_without_changing_position(self):
+        state = replay("go", [1, 0], 9)[-1]
+        preview = variation_preview(state, [10, 9, 18], include_steps=True)
+        self.assertEqual(preview["steps"][0], {"changes": [[10, 1]], "movePoints": [10]})
+        self.assertEqual(preview["steps"][1], {"changes": [[9, -1]], "movePoints": [10, 9]})
+        self.assertEqual(preview["steps"][2], {
+            "changes": [[0, 0], [9, 0], [18, 1]], "movePoints": [10, None, 18],
+        })
+        board = list(state.board)
+        current = state
+        for move, step in zip([10, 9, 18], preview["steps"]):
+            current = current.play(move)
+            for point, value in step["changes"]:
+                board[point] = value
+            self.assertEqual(board, list(current.board))
+        self.assertEqual(board, preview["board"])
+        self.assertEqual(state.board[0], -1)
+        passed = variation_preview(state, [PASS, 9], include_steps=True)
+        self.assertEqual(passed["steps"][0], {"changes": [], "movePoints": [None]})
+        self.assertEqual(passed["steps"][1]["movePoints"], [None, 9])
+        self.assertNotIn("steps", variation_preview(state, [9]))
 
     def test_forced_gomoku_move_still_compares_other_legal_choices(self):
         state = replay("gomoku", [112, 0, 113, 1, 114, 2, 115, 3], 15)[-1]
@@ -179,7 +234,7 @@ class WebVariationTests(unittest.TestCase):
         self.root = desk.tk.Tk()
         self.published = []
         self.web = WebDesk(self.root, lambda: self.published.append(self.web.snapshot()))
-        self.addCleanup(self.web.close)
+        self.addCleanup(close_tk, self, "web", "root")
         self.web.record.update(game="gomoku", size=15, rules="freestyle-15", opponent=desk.HUMAN,
                                moves=[112, 113, 127])
         self.web.dispatch("review", {})
@@ -255,6 +310,8 @@ class WebVariationTests(unittest.TestCase):
         data = self.web.snapshot()["variationReview"]
         self.assertEqual(data["count"], 6)
         self.assertEqual([item["preview"]["movePoints"] for item in data["options"]], [[32, 23], [22, 21]])
+        self.assertEqual(data["options"][0]["preview"]["steps"][0],
+                         {"changes": [[32, -1]], "movePoints": [32]})
         self.assertIs(self.web.snapshot()["variationReview"]["options"][0]["preview"],
                       self.web.snapshot()["variationReview"]["options"][0]["preview"])
         self.web.dispatch("selectVariation", {"index": 1})
@@ -276,7 +333,7 @@ class WebVariationTests(unittest.TestCase):
         root = desk.tk.Tk()
         root.withdraw()
         app = desk.Desk(root, game="五子棋（9路）")
-        self.addCleanup(app.close)
+        keep_tk(self, root, app)
         app.record.update(game="gomoku", size=9, rules="freestyle-9", opponent=desk.HUMAN,
                           moves=[40, 41])
         app.mode, app.cursor = "review", 2
@@ -303,7 +360,7 @@ class WebVariationTests(unittest.TestCase):
         root = desk.tk.Tk()
         root.withdraw()
         app = desk.Desk(root, game="五子棋（9路）")
-        self.addCleanup(app.close)
+        keep_tk(self, root, app)
         app.record.update(game="gomoku", size=9, rules="freestyle-9", opponent=desk.HUMAN,
                           moves=[40, 41])
         app.mode, app.cursor = "play", 2
@@ -522,7 +579,7 @@ class TkVariationTests(unittest.TestCase):
         root = desk.tk.Tk()
         root.withdraw()
         app = desk.Desk(root, game="五子棋（9路）")
-        self.addCleanup(app.close)
+        keep_tk(self, root, app)
         app.review_curve = [{"ply": 1, "winrate": 0.5}]
         app.ticket = 7
         app.progress.put((7, [{"ply": 3, "winrate": 0.9123}, {"ply": 2, "winrate": 0.1}]))
@@ -540,7 +597,7 @@ class TkVariationTests(unittest.TestCase):
         root = desk.tk.Tk()
         root.withdraw()
         app = desk.Desk(root, game="五子棋（9路）")
-        self.addCleanup(app.close)
+        keep_tk(self, root, app)
         app.record.update(game="gomoku", size=9, rules="freestyle-9", opponent=desk.HUMAN,
                           moves=[40, 41])
         app.mode, app.cursor = "review", 2
@@ -573,7 +630,7 @@ class TkVariationTests(unittest.TestCase):
         root = desk.tk.Tk()
         root.withdraw()
         app = desk.Desk(root, game="五子棋（9路）")
-        self.addCleanup(app.close)
+        keep_tk(self, root, app)
         app.record.update(game="gomoku", size=9, rules="freestyle-9", opponent=desk.HUMAN,
                           moves=[40, 41])
         app.mode, app.cursor = "review", 2
@@ -594,7 +651,7 @@ class TkVariationTests(unittest.TestCase):
         root = desk.tk.Tk()
         root.withdraw()
         app = desk.Desk(root, game="五子棋（9路）")
-        self.addCleanup(app.close)
+        keep_tk(self, root, app)
         app.record.update(game="gomoku", size=9, rules="freestyle-9", opponent=desk.HUMAN,
                           moves=[40, 41])
         app.mode, app.cursor = "review", 2

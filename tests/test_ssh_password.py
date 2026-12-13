@@ -210,6 +210,31 @@ class LiveSSHFixture:
 
 
 class PasswordSSHTests(unittest.TestCase):
+    def test_image_reuses_verified_environment_if_miniconda_lacks_cuda(self):
+        checks = dict.fromkeys(ssh.CHECK_KEYS, True)
+        ready = {"autoDL": True, "cuda": True, "requirements": {"torchRun": True}}
+        managed = "/root/.qixi/managed/env-1234567890abcdef-12345678/bin/python"
+        with (patch.object(ssh, "_probe_python", return_value="3.12"),
+              patch.object(ssh, "_managed_pythons", return_value=[managed]),
+              patch.object(ssh, "_check_worker", side_effect=[dict(ready, cuda=False), ready]) as check):
+            self.assertEqual(ssh._image_python(Mock(), "root", checks), (managed, ready))
+            self.assertEqual(check.call_args_list[0].args[2], "/root/miniconda3/bin/python")
+            self.assertEqual(check.call_args_list[1].args[3], checks)
+
+    def test_image_missing_python_keeps_selected_checks_for_install(self):
+        with (patch.object(ssh, "_probe_python", return_value=None),
+              patch.object(ssh, "_managed_pythons", return_value=[])):
+            _, status = ssh._image_python(Mock(), "root", None)
+        self.assertTrue(status["autoDL"])
+        self.assertEqual(status["checked"], dict.fromkeys(ssh.CHECK_KEYS, True))
+        self.assertFalse(status["requirements"]["python"])
+
+    def test_image_rejects_unrelated_worker(self):
+        with (patch.object(ssh, "_probe_python", return_value="3.12"),
+              patch.object(ssh, "_check_worker", return_value={"autoDL": False}),
+              self.assertRaisesRegex(RuntimeError, "KataGo 1.18.2")):
+            ssh._image_python(Mock(), "root", None)
+
     def test_initial_deployment_excludes_large_models(self):
         _, files = ssh._manifest()
         names = [name for name, _ in files]
@@ -273,6 +298,57 @@ class PasswordSSHTests(unittest.TestCase):
         bootstrap = json.loads(process.stdin.getvalue())
         self.assertEqual(bootstrap["syncModel"], {"file": Path(ssh.DEFAULT_GO_MODEL).name,
                          "sha256": ssh.DEFAULT_GO_SHA, "kind": "go-default"})
+
+    def test_preinstalled_go_analysis_skips_model_sync_and_sends_profile(self):
+        address = ssh.SSHAddress("example.com", 22, "tester")
+        root = "/home/test/.qixi/workers/" + "a" * 20
+        profile_id, model_sha = "b" * 24, "c" * 64
+        capabilities = {
+            "analysis": True,
+            "requirements": {
+                "analysisProvider": "preinstalled", "analysisProfileId": profile_id,
+                "analysisModelSha256": model_sha, "analysisVersion": "v1.18.2",
+                "analysisSuggestedThreads": 24, "analysisActiveBackend": "cuda",
+            },
+        }
+        target = ssh.PasswordRemoteCompute(
+            address, "test-only-password", "SHA256:" + "A" * 43, root,
+            capabilities=capabilities)
+        process = Mock()
+        process.stdin = io.StringIO()
+        with patch.object(ssh.subprocess, "Popen", return_value=process):
+            target.popen("analysis", text=True)
+        bootstrap, profile = [json.loads(line) for line in process.stdin.getvalue().splitlines()]
+        self.assertEqual(bootstrap["mode"], "analysis-preinstalled")
+        self.assertIsNone(bootstrap["syncModel"])
+        self.assertEqual(profile, {"profileId": profile_id})
+
+    def test_preinstalled_go_custom_only_syncs_the_weight(self):
+        address = ssh.SSHAddress("example.com", 22, "tester")
+        root = "/home/test/.qixi/workers/" + "a" * 20
+        profile_id, model_sha = "b" * 24, "c" * 64
+        capabilities = {
+            "analysis": True,
+            "requirements": {
+                "analysisProvider": "preinstalled", "analysisProfileId": profile_id,
+                "analysisModelSha256": model_sha, "analysisVersion": "v1.18.2",
+                "analysisSuggestedThreads": 16, "analysisActiveBackend": "cuda",
+            },
+        }
+        target = ssh.PasswordRemoteCompute(
+            address, "test-only-password", "SHA256:" + "A" * 43, root,
+            capabilities=capabilities)
+        process = Mock()
+        process.stdin = io.StringIO()
+        digest = "d" * 64
+        with patch.object(ssh.subprocess, "Popen", return_value=process):
+            target.custom_analysis("custom.bin.gz", digest)
+        bootstrap, payload = [json.loads(line) for line in process.stdin.getvalue().splitlines()]
+        self.assertEqual(bootstrap["mode"], "analysis-preinstalled-custom")
+        self.assertEqual(bootstrap["syncModel"],
+                         {"file": "custom.bin.gz", "sha256": digest, "kind": "go"})
+        self.assertEqual(payload, {"file": digest + ".bin.gz", "sha256": digest,
+                                   "profileId": profile_id})
 
     def test_default_go_bridge_uploads_model_before_starting_analysis(self):
         server = LiveSSHFixture()
@@ -461,7 +537,7 @@ raise SystemExit(ssh._bridge())
             process = refreshed.training(2)
             self.assertNotIn("test-only-password", str(process.args))
             try:
-                self.assertEqual(process.stdout.readline(), b'received:{"rounds": 2}\n')
+                self.assertEqual(process.stdout.readline(), b'received:{"rounds": 2, "boardSize": 9}\n')
                 self.assertEqual(process.wait(timeout=10), 0)
             finally:
                 if process.poll() is None:
@@ -549,6 +625,35 @@ raise SystemExit(ssh._bridge())
         writes = server.fs.writes
         self.assertEqual(target._sync_model(local.name, digest, "gomoku"), name)
         self.assertEqual(server.fs.writes, writes)
+
+    def test_training_seed_is_uploaded_with_name_and_rating(self):
+        server = LiveSSHFixture()
+        self.addCleanup(server.close)
+        root = "/home/test/.qixi/workers/" + "1" * 20
+        server.fs.dirs.update({"/home/test/.qixi", "/home/test/.qixi/workers", root})
+        local = ROOT / "app" / "models" / "gomoku-checkpoints" / "round-00020.pt"
+        import hashlib
+        digest = hashlib.sha256(local.read_bytes()).hexdigest()
+        target = ssh.PasswordRemoteCompute(ssh.SSHAddress("127.0.0.1", server.port, "tester"),
+                                           "test-only-password", ssh._fingerprint(server.key), root)
+        process = target.training(1, local, "内置第 20 轮", 1500)
+        try:
+            line = process.stdout.readline()
+            payload = json.loads(line[len(b"received:"):])
+            self.assertEqual(payload["seed"], "app/models/gomoku-custom/" + digest + ".pt")
+            self.assertEqual(payload["seedName"], "内置第 20 轮")
+            self.assertEqual(payload["seedRating"], 1500)
+            uploaded = root + "/app/models/gomoku-custom/" + digest + ".pt"
+            self.assertEqual(bytes(server.fs.files[uploaded]), local.read_bytes())
+            self.assertEqual(process.wait(timeout=10), 0)
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                process.wait(timeout=5)
+            process.stdin.close()
+            process.stdout.close()
+        with self.assertRaisesRegex(ValueError, "起始模型"):
+            target.training(1, ROOT / "README.md")
 
     def test_worker_bridge_uploads_weight_and_preserves_next_frame(self):
         server = LiveSSHFixture()

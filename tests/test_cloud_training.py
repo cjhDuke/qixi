@@ -17,6 +17,21 @@ from web_desk import WebDesk
 
 
 class CloudTrainingTests(unittest.TestCase):
+    def test_metrics_follow_the_job_until_it_finishes(self):
+        manager = cloud.CloudTraining(PROJECT / "nonexistent-test-directory")
+        process = SimpleNamespace(stdout=io.BytesIO(b""), stdin=io.BytesIO(), wait=lambda: 0)
+        remote = SimpleNamespace(contribution=lambda config: process)
+        with patch.object(threading.Thread, "start"):
+            manager.start("user", "secret", 1, remote=remote)
+        metrics = manager.host_metrics
+        self.assertIs(metrics.remote, remote)
+        self.assertEqual(metrics.run_id, manager.snapshot()["runId"])
+        self.assertIsNone(metrics._worker)
+        with patch.object(manager, "_save_session"):
+            manager._read(process, "user", "secret")
+        self.assertTrue(metrics._closed.is_set())
+        self.assertIsNone(manager.host_metrics)
+
     def test_config_quotes_credentials_and_selected_gpu(self):
         value = cloud._config(' user ', 'a#"\\b ', 4, 'opencl', 2).decode('utf-8')
         self.assertIn('username = "user"\n', value)
@@ -97,6 +112,75 @@ class CloudTrainingTests(unittest.TestCase):
         manager.process, manager.phase = process, 'running'
         manager._read(process, 'user123', 'game')
         self.assertEqual(manager.snapshot()['uploaded'], 1)
+
+    def test_http_auth_failure_is_kept_as_a_readable_error(self):
+        manager = cloud.CloudTraining(PROJECT / 'nonexistent-test-directory')
+        output = b'''Error when requesting initial run parameters from server: Server returned error 401: Invalid username/password.
+---RESPONSE---------------------
+Status Code: 401
+Header: Content-Type: application/json
+Header: Nel: {"report_to":"cf-nel","success_fraction":0.0}
+Header: Server: cloudflare
+Body:
+{"detail":"Invalid username/password."}
+
+'''
+        process = SimpleNamespace(stdout=io.BytesIO(output), stdin=io.BytesIO(), wait=lambda: 1)
+        manager.process, manager.phase = process, 'starting'
+        manager._read(process, 'user', 'secret')
+        snapshot = manager.snapshot()
+        self.assertEqual(snapshot['phase'], 'error')
+        self.assertIn('用户名或密码错误', snapshot['message'])
+        self.assertIn('HTTP 401', '\n'.join(snapshot['logs']))
+        self.assertNotIn('Header:', '\n'.join(snapshot['logs']))
+        self.assertNotIn('Invalid username/password', '\n'.join(snapshot['logs']))
+        self.assertNotIn('secret', str(snapshot))
+
+    def test_version_rejected_stops_retries_and_preserves_hash(self):
+        manager = cloud.CloudTraining(PROJECT / 'nonexistent-test-directory')
+        response = (b'Status Code: 400\nBody:\nThis version of KataGo is not enabled for distributed. '
+                    b'please enable the following version hash: d91ea855110dae53\n')
+        process = SimpleNamespace(stdout=io.BytesIO(response * 3), stdin=io.BytesIO(),
+                                  wait=lambda **kwargs: 0)
+        manager.process, manager.phase = process, 'running'
+        manager._read(process, 'user', 'secret')
+        snapshot = manager.snapshot()
+        self.assertEqual(snapshot['phase'], 'error')
+        self.assertIn('d91ea855110dae53', snapshot['message'])
+        self.assertIn('未启用', snapshot['message'])
+        self.assertEqual(len(snapshot['logs']), 1)
+
+    def test_http_server_failure_keeps_the_server_detail(self):
+        manager = cloud.CloudTraining(PROJECT / 'nonexistent-test-directory')
+        output = b'''---RESPONSE---------------------
+Status Code: 503
+Header: Server: cloudflare
+Body:
+{"detail":"temporarily unavailable"}
+
+'''
+        process = SimpleNamespace(stdout=io.BytesIO(output), stdin=io.BytesIO(), wait=lambda: 1)
+        manager.process, manager.phase = process, 'starting'
+        manager._read(process, 'user', 'secret')
+        snapshot = manager.snapshot()
+        self.assertIn('HTTP 503', snapshot['message'])
+        self.assertIn('服务器说明：temporarily unavailable', snapshot['logs'])
+
+    def test_cloudflare_html_body_is_summarized_instead_of_logged_raw(self):
+        manager = cloud.CloudTraining(PROJECT / 'nonexistent-test-directory')
+        output = b'''Status Code: 403
+Header: Server: cloudflare
+Body:
+<html><title>Just a moment...</title><body>challenge</body></html>
+
+'''
+        process = SimpleNamespace(stdout=io.BytesIO(output), stdin=io.BytesIO(), wait=lambda: 1)
+        manager.process, manager.phase = process, 'starting'
+        manager._read(process, 'user', 'secret')
+        snapshot = manager.snapshot()
+        self.assertIn('HTTP 403', snapshot['message'])
+        self.assertIn('网页拦截响应', '\n'.join(snapshot['logs']))
+        self.assertNotIn('<html>', str(snapshot['logs']))
 
     def test_web_action_validates_shape_and_passes_gpu_choice(self):
         web = object.__new__(WebDesk)

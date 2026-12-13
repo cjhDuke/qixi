@@ -15,9 +15,9 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
-from training import Training
+from training import BOARD_SIZES, RATING_ANCHOR, RATING_REFERENCE, BUILTINS, Training, builtin_models
 from compute_metrics import ComputeMetrics
-from training_evaluation import TrainingEvaluation
+from training_evaluation import TrainingEvaluation, custom_checkpoint, trained_checkpoint
 from web_desk import WebDesk
 
 APP_ROOT = Path(__file__).resolve().parent
@@ -126,9 +126,8 @@ def launch(root) -> bool:
     process = None
     shutdown_lock = threading.Lock()
     closing = threading.Event()
-    training = Training()
+    training = Training(manual_submit=True)
     evaluation = TrainingEvaluation(training)
-    host_metrics = ComputeMetrics()
     training_job_lock = threading.Lock()
     from ssh_password import ConnectionTracker, PreparedSessions
     from remote_install import InstallJobs
@@ -190,17 +189,26 @@ def launch(root) -> bool:
                 if not self.valid_origin(False) or not secrets.compare_digest(self.headers.get("X-Qixi-Session", ""), token):
                     return self.send(403, b'{"error":"unauthorized"}')
                 if path == "/api/host-metrics":
-                    snapshot = host_metrics.snapshot()
+                    query = urlsplit(self.path).query
+                    if query not in ("", "mode=go", "mode=gomoku"):
+                        return self.send(400, _safe_json({"error": "监控任务无效。"}))
+                    job = training if query == "mode=gomoku" else getattr(desk, "cloud_training", None)
+                    metrics = getattr(job, "host_metrics", None)
+                    snapshot = metrics.snapshot() if metrics else {"scope": "idle", "runId": None}
                 elif path == "/api/training":
-                    snapshot = training.snapshot()
+                    snapshot = {**training.snapshot(), "builtins": builtin_models(),
+                                "models": evaluation.models(), "ratingAnchor": RATING_ANCHOR}
                 elif path == "/api/training-reports":
-                    snapshot = {"runs": training.reports()}
+                    snapshot = {"runs": evaluation.reports(best_only=True)}
                 else:
                     try:
-                        params = parse_qs(urlsplit(self.path).query, strict_parsing=True, max_num_fields=1)
-                        if set(params) != {"runId"} or not re.fullmatch(r"[a-f0-9]{12}", params["runId"][0]):
+                        params = parse_qs(urlsplit(self.path).query, strict_parsing=True, max_num_fields=2)
+                        if len(params.get("runId", [])) != 1 or set(params) - {"runId", "round"} or not re.fullmatch(r"[a-f0-9]{12}", params["runId"][0]):
                             raise ValueError("需要有效的训练任务编号。")
-                        snapshot = evaluation.snapshot(params["runId"][0])
+                        index = params.get("round", [None])[0]
+                        if index is not None and not re.fullmatch(r"[1-9]|1[0-9]|20", index):
+                            raise ValueError("无效的权重轮次。")
+                        snapshot = evaluation.snapshot(params["runId"][0], int(index) if index else None)
                     except ValueError as error:
                         return self.send(400, _safe_json({"error": str(error)}))
                 return self.send(200, _safe_json(snapshot))
@@ -307,7 +315,7 @@ def launch(root) -> bool:
                     target, capabilities = connect_and_prepare(
                         body["command"], body["password"], body["fingerprint"] or None,
                         progress=(lambda message: connection_tracker.update(progress_id, message)) if progress_id else None,
-                        cancelled=cancel_event,
+                        cancelled=cancel_event, image_only=True,
                         attach=(lambda client: connection_tracker.attach(progress_id, client)) if progress_id else None,
                         **extra)
                     token_id = remote_sessions.add(target)
@@ -361,43 +369,83 @@ def launch(root) -> bool:
                     return self.send(400, _safe_json({"error": str(error)}))
                 except Exception:
                     return self.send(400, _safe_json({"error": "重新检查失败，请检查服务器连接。"}))
-            if path == "/api/compute-check":
-                if set(body) != {"alias"} or type(body["alias"]) is not str:
-                    return self.send(400, _safe_json({"error": "需要一个 SSH 主机别名。"}))
-                from remote_compute import RemoteCompute
-
-                if not compute_checks.acquire(blocking=False):
-                    return self.send(429, _safe_json({"error": "连接测试繁忙，请稍后重试。"}))
-                try:
-                    result = RemoteCompute(body["alias"]).check()
-                    return self.send(200, _safe_json(result))
-                except (OSError, RuntimeError, ValueError) as error:
-                    return self.send(400, _safe_json({"error": str(error)}))
-                finally:
-                    compute_checks.release()
             if path == "/api/training":
                 try:
-                    if body.get("action") == "start" and set(body) == {"action", "rounds"}:
+                    if (body.get("action") == "start"
+                            and set(body) - {"boardSize"} in (
+                                {"action", "rounds"}, {"action", "rounds", "builtin"},
+                                {"action", "rounds", "runId"}, {"action", "rounds", "runId", "round"},
+                                {"action", "rounds", "custom"})):
+                        board_size = body.get("boardSize")
+                        if board_size is not None and (type(board_size) is not int
+                                                       or board_size not in BOARD_SIZES):
+                            raise ValueError("训练棋盘尺寸须为 9 或 15。")
                         with training_job_lock:
                             if evaluation.snapshot().get("status") in ("running", "stopping"):
                                 raise ValueError("请等模型评估结束，或停止评估后再训练。")
-                            snapshot = training.start(body["rounds"])
+                            seed = None
+                            rating = RATING_ANCHOR
+                            name = "从零训练 · 随机初始化"
+                            if "builtin" in body:
+                                number = body["builtin"]
+                                if (type(number) is not int or
+                                        not any(model["round"] == number for model in builtin_models())):
+                                    raise ValueError("请选择有效的内置模型。")
+                                seed = BUILTINS / f"round-{number:05}.pt"
+                                if not seed.is_file() or seed.is_symlink():
+                                    raise ValueError("缺少所选内置模型。")
+                                name = f"内置第 {number} 轮"
+                                rating = next((model["rating"] for model in builtin_models()
+                                               if model["round"] == number and model["rating"] is not None),
+                                              RATING_ANCHOR)
+                            elif "runId" in body:
+                                report, seed = trained_checkpoint(training, body["runId"], body.get("round"))
+                                number = body.get("round") or report.get("checkpointRound", report["completedRounds"])
+                                name = report.get("label") or f"自训 {report['id'][:6]} · 第 {number} 轮"
+                                rating = next((model["rating"] for model in evaluation.models()
+                                               if model.get("runId") == report["id"]
+                                               and model.get("round") == number
+                                               and model.get("rating") is not None), RATING_ANCHOR)
+                            elif "custom" in body:
+                                name = body["custom"]
+                                seed = custom_checkpoint(name)
+                                seed_name = "自选 · " + name
+                                rating = next((model["rating"] for model in evaluation.models()
+                                               if model.get("kind") == "custom" and model.get("file") == name
+                                               and model.get("rating") is not None), RATING_ANCHOR)
+                            if board_size == 15 and "builtin" in body:
+                                rating = RATING_REFERENCE
+                            snapshot = training.start(body["rounds"], seed,
+                                                      seed_name if "custom" in body else name, rating,
+                                                      board_size)
                     elif body == {"action": "stop"}:
                         snapshot = training.stop()
+                    elif ((body.get("action") == "deleteRun" and set(body) == {"action", "runId"})
+                          or (body.get("action") == "deleteModel" and set(body) == {"action", "runId", "round"}
+                              and type(body["round"]) is int)):
+                        with training_job_lock:
+                            evaluation.recycle(body["runId"], body.get("round"))
+                            snapshot = training.snapshot()
+                    elif set(body) == {"action", "runId"} and body["action"] in ("submit", "discard"):
+                        with training_job_lock:
+                            snapshot = training.resolve_draft(body["runId"], body["action"] == "submit")
                     else:
                         raise ValueError("训练操作无效。")
+                except OSError:
+                    return self.send(400, _safe_json({"error": "操作失败，请检查训练目录权限和磁盘空间。"}))
                 except ValueError as error:
                     return self.send(400, _safe_json({"error": str(error)}))
                 return self.send(200, _safe_json(snapshot))
             if path == "/api/training-evaluation":
                 try:
-                    if set(body) != {"action", "runId"} or type(body["runId"]) is not str:
+                    if (set(body) - {"round"} != {"action", "runId"} or type(body["runId"]) is not str
+                            or ("round" in body and (type(body["round"]) is not int or not 1 <= body["round"] <= 20))):
                         raise ValueError("需要指定训练任务。")
                     if body["action"] == "start":
                         with training_job_lock:
-                            snapshot = evaluation.start(body["runId"])
+                            snapshot = evaluation.start(body["runId"], body.get("round"))
                     elif body["action"] == "stop":
-                        snapshot = evaluation.stop(body["runId"])
+                        snapshot = evaluation.stop(body["runId"], body.get("round"))
                     else:
                         raise ValueError("评估操作无效。")
                 except ValueError as error:
@@ -462,7 +510,6 @@ def launch(root) -> bool:
                 return
             closing.set()
             evaluation.close()
-            host_metrics.close()
             training.close()
             install_jobs.close()
             connection_tracker.close()

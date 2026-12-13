@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 import hashlib
 import ipaddress
@@ -32,7 +33,7 @@ FINGERPRINT = re.compile(r"SHA256:[A-Za-z0-9+/]{43}\Z", re.ASCII)
 REMOTE_DIR = re.compile(r"/(?:[^\x00\r\n]*/)?\.qixi/workers/[a-f0-9]{20}(?:-[a-f0-9]{8})?\Z")
 BUNDLE_FILES = (
     "app/az.py", "app/rules.py", "app/training.py", "app/setup_katago.py",
-    "app/remote_compute.py", "app/go_analysis.cfg", "tools/remote_worker.py",
+    "app/remote_compute.py", "app/compute_metrics.py", "app/go_analysis.cfg", "tools/remote_worker.py",
     "app/models/gomoku-checkpoints/manifest.json",
 )
 DEFAULT_GO_MODEL = "app/models/katago/g170e-b20c256x2-s5303129600-d1228401921.bin.gz"
@@ -63,6 +64,28 @@ def validate_checks(value):
             or any(type(item) is not bool for item in value.values()) or not any(value.values())):
         raise ValueError("请选择需要检查的远程任务。")
     return dict(value)
+
+
+def _preinstalled_analysis_profile(capabilities):
+    """Validate a worker-discovered profile before any of it reaches the UI or argv."""
+    if not isinstance(capabilities, dict) or capabilities.get("analysis") is not True:
+        return None
+    requirements = capabilities.get("requirements")
+    if not isinstance(requirements, dict) or requirements.get("analysisProvider") != "preinstalled":
+        return None
+    profile_id = requirements.get("analysisProfileId")
+    model_sha256 = requirements.get("analysisModelSha256")
+    version = requirements.get("analysisVersion")
+    threads = requirements.get("analysisSuggestedThreads")
+    backend = requirements.get("analysisActiveBackend")
+    if (not isinstance(profile_id, str) or not re.fullmatch(r"[a-f0-9]{24}", profile_id)
+            or not isinstance(model_sha256, str) or not re.fullmatch(r"[a-f0-9]{64}", model_sha256)
+            or not isinstance(version, str) or not re.fullmatch(r"v\d+\.\d+\.\d+", version)
+            or type(threads) is not int or not 1 <= threads <= 64
+            or backend not in ("cuda", "rocm", "opencl")):
+        return None
+    return {"id": profile_id, "modelSha256": model_sha256, "version": version,
+            "suggestedThreads": threads, "backend": backend, "provider": "preinstalled"}
 
 
 @dataclass(frozen=True)
@@ -586,6 +609,38 @@ def _detect_python(client, root):
     return next(iter(_python_candidates(client, root)), None)
 
 
+def _image_python(client, root, checks, preferred=None):
+    """Use the image first, then reuse an isolated environment prepared by Qixi."""
+    checks = validate_checks(checks) or dict.fromkeys(CHECK_KEYS, True)
+    needs_torch = checks["gomoku"] or checks["training"]
+    best = None
+    seen = set()
+
+    def candidates():
+        yield preferred
+        yield "/root/miniconda3/bin/python"
+        yield from _managed_pythons(client, root)[:4]
+
+    for python in candidates():
+        if not python or python in seen:
+            continue
+        seen.add(python)
+        if not _probe_python(client, python):
+            continue
+        status = _check_worker(client, root, python, checks)
+        if not status.get("autoDL"):
+            raise RuntimeError("请使用 AutoDL 的 lightvector/KataGo 1.18.2 镜像。")
+        if not needs_torch or (status["cuda"] and status["requirements"]["torchRun"]):
+            return python, status
+        if best is None or status["requirements"]["torchRun"]:
+            best = python, status
+    if best:
+        return best
+    status = _missing_python_status()
+    status.update(autoDL=True, checked=checks)
+    return "python3", status
+
+
 def _checked_python(client, root, checks=None, *, preferred=None, prefer_gpu=True):
     """Prefer an existing working environment for the selected workloads."""
     checks = validate_checks(checks)
@@ -675,10 +730,16 @@ class PasswordRemoteCompute:
     def alias(self):
         return self.address.label
 
+    @property
+    def analysis_profile(self):
+        return _preinstalled_analysis_profile(self.capabilities)
+
     def popen(self, mode, *, stderr=subprocess.DEVNULL, text=False, sync_model=None):
         if mode not in MODES:
             raise ValueError("未知的远程算力模式")
-        if mode == "analysis" and sync_model is None:
+        profile = self.analysis_profile
+        effective_mode = "analysis-preinstalled" if mode == "analysis" and profile else mode
+        if effective_mode == "analysis" and sync_model is None:
             sync_model = {"file": Path(DEFAULT_GO_MODEL).name, "sha256": DEFAULT_GO_SHA, "kind": "go-default"}
         python = Path(sys.executable)
         if python.name.lower() == "pythonw.exe" and python.with_name("python.exe").is_file():
@@ -690,11 +751,17 @@ class PasswordRemoteCompute:
         try:
             message = json.dumps({"host": self.address.host, "port": self.address.port,
                                   "username": self.address.username, "password": self.password,
-                                  "fingerprint": self.fingerprint, "root": self.root, "python": self.python, "mode": mode,
+                                  "fingerprint": self.fingerprint, "root": self.root, "python": self.python,
+                                  "mode": effective_mode,
                                   "syncModel": sync_model},
                                  ensure_ascii=True, separators=(",", ":")) + "\n"
             process.stdin.write(message if text else message.encode("ascii"))
             process.stdin.flush()
+            if effective_mode == "analysis-preinstalled":
+                profile_message = json.dumps({"profileId": profile["id"]},
+                                             ensure_ascii=True, separators=(",", ":")) + "\n"
+                process.stdin.write(profile_message if text else profile_message.encode("ascii"))
+                process.stdin.flush()
         except BaseException:
             process.terminate()
             process.wait()
@@ -703,7 +770,7 @@ class PasswordRemoteCompute:
             raise
         return process
 
-    def _sync_model(self, filename, digest, kind):
+    def _sync_model(self, filename, digest, kind, source=None):
         import paramiko
         default_go = kind == "go-default"
         if default_go and (filename != Path(DEFAULT_GO_MODEL).name or digest != DEFAULT_GO_SHA):
@@ -719,15 +786,22 @@ class PasswordRemoteCompute:
                 dest = destdir + "/" + remote_name
                 if not _exists(sftp, dest):
                     folders = ("gomoku-checkpoints", "gomoku", "gomoku-custom") if kind == "gomoku" else ("katago/custom",)
-                    candidates = ([PROJECT / DEFAULT_GO_MODEL] if default_go else
-                                  [APP / "models" / item / filename for item in folders])
                     local = None
-                    for candidate in candidates:
+                    if source is not None:
+                        candidate = Path(source)
                         if candidate.is_file() and not candidate.is_symlink():
                             with candidate.open("rb") as stream:
                                 if hashlib.file_digest(stream, "sha256").hexdigest() == digest:
                                     local = candidate
-                                    break
+                    else:
+                        candidates = ([PROJECT / DEFAULT_GO_MODEL] if default_go else
+                                      [APP / "models" / item / filename for item in folders])
+                        for candidate in candidates:
+                            if candidate.is_file() and not candidate.is_symlink():
+                                with candidate.open("rb") as stream:
+                                    if hashlib.file_digest(stream, "sha256").hexdigest() == digest:
+                                        local = candidate
+                                        break
                     if local is None:
                         raise RuntimeError("本机找不到哈希匹配的模型；请在远程算力中准备或重新选择模型。")
                     temporary = dest + ".part-" + uuid.uuid4().hex[:8]
@@ -767,10 +841,15 @@ class PasswordRemoteCompute:
 
     def custom_analysis(self, filename, digest, *, stderr=subprocess.DEVNULL):
         remote_name = _remote_model_name(filename, digest, "go")
-        process = self.popen("analysis-custom", stderr=stderr, text=True,
+        profile = self.analysis_profile
+        mode = "analysis-preinstalled-custom" if profile else "analysis-custom"
+        process = self.popen(mode, stderr=stderr, text=True,
                              sync_model={"file": filename, "sha256": digest, "kind": "go"})
         try:
-            process.stdin.write(json.dumps({"file": remote_name, "sha256": digest}, ensure_ascii=True) + "\n")
+            payload = {"file": remote_name, "sha256": digest}
+            if profile:
+                payload["profileId"] = profile["id"]
+            process.stdin.write(json.dumps(payload, ensure_ascii=True) + "\n")
             process.stdin.flush()
         except BaseException:
             stop_process(process)
@@ -779,8 +858,53 @@ class PasswordRemoteCompute:
             raise
         return process
 
-    def training(self, rounds):
-        return RemoteCompute.training(self, rounds)
+    @contextmanager
+    def metrics_reader(self, cancelled):
+        """Reuse one pinned SSH channel, independent of the training process."""
+        import paramiko
+        client = _connect(self.address, self.password, self.fingerprint, cancelled=cancelled)
+        try:
+            command = _remote_command(self.root, "metrics", self.python)
+            stdin, stdout, _ = client.exec_command(command, timeout=7)
+
+            def read():
+                stdin.write(b"{}\n")
+                stdin.flush()
+                line = stdout.readline(1025)
+                if not line or len(line) > 1024:
+                    raise ValueError("远程采样没有返回有效数据")
+                return json.loads(line)
+
+            yield read
+        except paramiko.SSHException:
+            raise RuntimeError("远程监控连接中断") from None
+        finally:
+            client.close()
+
+    def training(self, rounds, seed=None, seed_name=None, seed_rating=None, *, draft=False, board_size=9):
+        if type(board_size) is not int or board_size not in (9, 15):
+            raise ValueError("训练棋盘尺寸须为 9 或 15")
+        if seed is None:
+            return RemoteCompute.training(self, rounds, draft=draft, board_size=board_size)
+        seed = Path(seed)
+        if (not seed.is_file() or seed.is_symlink() or seed.suffix.lower() != ".pt"
+                or seed.stat().st_size > 32 * 1024 * 1024):
+            raise ValueError("起始模型文件无效")
+        with seed.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        remote_name = _remote_model_name(seed.name, digest, "gomoku")
+        process = self.popen("training", sync_model={
+            "file": seed.name, "sha256": digest, "kind": "gomoku", "path": str(seed)})
+        try:
+            _send(process, {"rounds": rounds, "seed": "app/models/gomoku-custom/" + remote_name,
+                            "seedName": seed_name or seed.name, "seedRating": seed_rating,
+                            "boardSize": board_size, "draft": draft})
+        except BaseException:
+            stop_process(process)
+            process.stdin.close()
+            process.stdout.close()
+            raise
+        return process
 
     def contribution(self, config):
         return RemoteCompute.contribution(self, config)
@@ -796,7 +920,7 @@ def _remote_model_name(filename, digest, kind):
     return digest + suffix
 
 
-def connect_and_prepare(command, password, confirmed=None, *, replacing=None, progress=None, cancelled=None, attach=None, checks=None):
+def connect_and_prepare(command, password, confirmed=None, *, replacing=None, progress=None, cancelled=None, attach=None, checks=None, image_only=False):
     def report(message):
         if cancelled and cancelled.is_set():
             raise RuntimeError("连接已取消。")
@@ -825,10 +949,18 @@ def connect_and_prepare(command, password, confirmed=None, *, replacing=None, pr
             _remember(address, expected, replacing=replacing)
         else:
             _remember(address, expected)
+        if image_only:
+            report("正在核对 AutoDL · KataGo 1.18.2 镜像…")
+            checks = checks or dict.fromkeys(CHECK_KEYS, True)
+            with client.open_sftp() as sftp:
+                sftp.get_channel().settimeout(30)
+                for name in ("bins/CUDA", "configs/default_gtp.cfg", "weights/b11c768nbttf.bin.gz"):
+                    if not _exists(sftp, "/root/work/data/" + name):
+                        raise RuntimeError(f"缺少 {name}，请用 lightvector/KataGo 1.18.2 镜像创建实例。")
         root = _deploy(client, progress=report, cancelled=cancelled)
-        report("远程组件已准备，正在检查所选任务；首次解包或 OpenCL 调优可能需要几分钟…"
-               if checks is None or checks["analysis"] else "远程组件已准备，正在检查所选任务…")
-        python, result = _checked_python(client, root, checks)
+        report("远程组件已准备，正在验证所选任务…")
+        checker = _image_python if image_only else _checked_python
+        python, result = checker(client, root, checks)
         report("远程环境检查完成。")
         return PasswordRemoteCompute(address, password, expected, root, python, checks, result), result
     finally:
@@ -891,7 +1023,7 @@ def _bridge():
     if data.get("syncModel"):
         model = data["syncModel"]
         target = PasswordRemoteCompute(address, data["password"], data["fingerprint"], data["root"])
-        target._sync_model(model["file"], model["sha256"], model["kind"])
+        target._sync_model(model["file"], model["sha256"], model["kind"], model.get("path"))
     client = _connect(address, data["password"], data["fingerprint"])
     try:
         command = _remote_command(data["root"], data["mode"], data.get("python", "python3"))
@@ -922,7 +1054,8 @@ def _bridge():
                 return channel.recv_exit_status()
             if channel.closed and not channel.recv_ready() and not channel.recv_stderr_ready():
                 return 1
-            time.sleep(0.02)
+            if not channel.recv_ready():
+                time.sleep(0.02)
     finally:
         client.close()
 

@@ -4,6 +4,9 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
   const byId = id => document.getElementById(id);
   const panel = byId("checkpoint-eval");
   const choose = byId("checkpoint-eval-run");
+  const upload = byId("checkpoint-upload");
+  let round;
+  const train = byId("checkpoint-train");
   const start = byId("checkpoint-eval-start");
   const stop = byId("checkpoint-eval-stop");
   const play = byId("checkpoint-eval-play");
@@ -12,16 +15,18 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
   let location, saved = [], selected = "", statusData, busy = false, playing = false;
   let seq = 0, timer, error = "", optionsKey, resultKey;
   const phases = {
-    idle: "尚未评估，不影响手动选择此权重。",
+    idle: "",
     running: "正在运行换色对局…",
     stopping: "正在停止评估…",
     cancelled: "评估已停止，未保存不完整的结果。",
-    finished: "评估完成。",
+    finished: "",
     failed: "模型评估未完成。",
   };
   const labels = { win: "胜", draw: "和", loss: "负" };
   const selectedRun = () => saved.find(run => run.id === selected);
-  const canUse = run => Boolean(run?.checkpoint && run.location === "local" && run.completedRounds > 0
+  const selectedWeight = run => run?.weights?.find(w => w.round === round);
+  const archive = () => round === (selectedRun()?.checkpointRound ?? selectedRun()?.completedRounds) ? undefined : round;
+  const canUse = run => Boolean(selectedWeight(run) && run?.checkpoint && run.location === "local" && run.completedRounds > 0
     && ["finished", "cancelled"].includes(run.status));
 
   function el(tag, text) {
@@ -43,47 +48,56 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
     const host = byId("checkpoint-eval-games");
     tiles.replaceChildren();
     host.replaceChildren();
+    byId("checkpoint-details").hidden = !state?.results?.length;
     if (!state || state.status === "idle") return;
     const score = state.scoreRate == null ? "—" : (state.scoreRate * 100).toFixed(1) + "%";
+    const randomScore = state.randomScoreRate == null ? "—" : (state.randomScoreRate * 100).toFixed(1) + "%";
     for (const [label,value] of [
+      ["棋盘", (state.boardSize ?? selectedRun()?.boardSize ?? 9) + " 路"],
       ["比较基准", state.baseline], ["完成对局", state.games + " / " + state.totalGames],
-      ["新权重战绩", state.wins + " 胜 · " + state.draws + " 和 · " + state.losses + " 负"],
-      ["得分率", score], ["每手搜索访问", state.visitsPerMove], ["用时", state.elapsed + " 秒"],
+      ["对内置200", state.wins + " 胜 · " + state.draws + " 和 · " + state.losses + " 负"],
+      ["内置200得分率", score],
+      ["对随机落子", state.randomWins + " 胜 · " + state.randomDraws + " 和 · " + state.randomLosses + " 负"],
+      ["随机基准得分率", randomScore], ["评估 Elo", state.rating ?? (state.saved ? "旧版评估" : "—")],
+      ["用时", state.elapsed + " 秒"],
     ]) {
       const tile = el("div");
       tile.append(el("dt", label), el("dd", String(value)));
       tiles.append(tile);
     }
-    if (!state.results.length) return;
-    const table = el("table");
-    table.className = "report-table";
-    const header = el("tr");
-    for (const column of ["开局", "新权重执色", "结果", "对局手数"]) {
-      const th = el("th", column);
-      th.scope = "col";
-      header.append(th);
-    }
-    const head = el("thead");
-    head.append(header);
-    const body = el("tbody");
-    for (const row of state.results) {
-      const tr = el("tr");
-      for (const text of [row.opening, row.side === "black" ? "黑" : "白", labels[row.result], row.plies]) {
-        tr.append(el("td", String(text)));
+    const drawGames = (title, games) => {
+      if (!games?.length) return;
+      host.append(el("h3", title));
+      const table = el("table");
+      table.className = "report-table";
+      const header = el("tr");
+      for (const column of ["开局", "新权重执色", "结果", "对局手数"]) {
+        const th = el("th", column);
+        th.scope = "col";
+        header.append(th);
       }
-      body.append(tr);
-    }
-    table.append(head, body);
-    host.append(table);
+      const head = el("thead");
+      head.append(header);
+      const body = el("tbody");
+      for (const row of games) {
+        const tr = el("tr");
+        for (const text of [row.opening, row.side === "black" ? "黑" : "白", labels[row.result], row.plies]) {
+          tr.append(el("td", String(text)));
+        }
+        body.append(tr);
+      }
+      table.append(head, body);
+      host.append(table);
+    };
+    drawGames("对内置第 200 轮", state.results);
+    drawGames("对随机落子基准", state.randomResults);
+    if (state.ratingAdjustmentReason) setText("checkpoint-eval-status", state.ratingAdjustmentReason);
   }
 
   function render() {
     if (!location) return;
-    const choices = saved.map(run => {
-      const stamp = new Date(run.finishedAt);
-      const title = Number.isFinite(stamp.valueOf()) ? stamp.toLocaleString("zh-CN", { hour12: false }) : run.id;
-      return [run.id, title + " · " + run.completedRounds + " 轮"];
-    });
+    const choices = saved.filter(run => run.status !== "failed").flatMap(run => (run.weights || []).slice().reverse().map(w =>
+      [run.id + ":" + w.round, window.qixiWeightName(run, w.round)]));
     const key = JSON.stringify(choices);
     if (key !== optionsKey) {
       optionsKey = key;
@@ -93,30 +107,39 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
         return option;
       }));
     }
-    choose.value = selected;
+    choose.value = selected ? selected + ":" + round : "";
     choose.disabled = !choices.length || busy || playing;
     byId("checkpoint-eval-picker").hidden = location !== "room";
     const run = selectedRun();
+    upload.disabled = busy || playing;
     const state = statusData?.runId === selected ? statusData : null;
     const working = ["running", "stopping"].includes(state?.status);
     const allowed = canUse(run);
     start.disabled = !allowed || busy || playing || working;
+    train.hidden = !allowed;
+    train.disabled = start.disabled || byId("training-seed").disabled;
+    train.title = train.disabled ? "请在本机训练空闲时设置起始模型" : "";
     stop.hidden = !working;
     stop.disabled = busy || state?.status === "stopping";
     play.disabled = !allowed || busy || playing;
-    play.textContent = playing ? "正在验证并导入…" : "用此权重开新局";
+    play.textContent = playing ? "正在验证并导入…" : "用此模型对弈";
     report.hidden = location !== "room" || !run;
-    if (!run) {
-      setText("checkpoint-eval-source", "训练结束并保存本机权重后，可在这里评估或开新局。");
-    } else if (run.location === "remote") {
-      setText("checkpoint-eval-source", "权重保留在 SSH 主机，请先取回 .pt，再从对弈的「模型调试」导入。本机不会自动复制远程权重。");
-    } else if (!allowed) {
-      setText("checkpoint-eval-source", "这份训练报告没有可用的已保存权重。");
-    } else {
-      setText("checkpoint-eval-source", "权重：" + run.checkpoint + "。打开开局设置不会改动当前棋局。");
-    }
-    let message = allowed ? (state ? phases[state.status] : "正在读取评估记录…") : "";
-    if (state?.saved && allowed) message += " 结果已保存到 app/runs/local-training/" + selected + "-evaluation.json。";
+    const weight = selectedWeight(run);
+    const rating = state?.rating ?? weight?.rating;
+    const metric = run?.metrics?.[round - 1];
+    const initial = run?.metrics?.[0]?.startRating;
+    const delta = rating != null && initial != null ? rating - initial : null;
+    const summary = allowed ? [
+      location === "report" ? window.qixiWeightName(run, round) : "",
+      (run?.boardSize ?? 9) + " 路",
+      rating == null ? "待评估" : rating + " Elo",
+      delta == null ? "" : "较起点 " + (delta > 0 ? "+" : "") + delta,
+      metric?.match ? "对上一版胜率 " + (metric.winRate * 100).toFixed(0) + "%" : "",
+    ].filter(Boolean).join("　·　") : run?.location === "remote" ? "请取回 SSH 权重后导入。"
+      : run ? "所选轮次没有可用的本机权重。" : "完成训练或导入 .pt 后即可评估。";
+    setText("checkpoint-eval-source", summary);
+    start.textContent = rating == null ? "评估 Elo" : "重新评估 Elo";
+    const message = allowed && state ? phases[state.status] : "";
     setText("checkpoint-eval-status", error || (allowed && state?.error) || message || "");
     drawResult(allowed ? state : null);
   }
@@ -131,7 +154,7 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
     const revision = ++seq;
     const id = selected;
     try {
-      const data = await api(path + "?runId=" + encodeURIComponent(id));
+      const data = await api(path + "?runId=" + encodeURIComponent(id) + (archive() ? "&round=" + round : ""));
       if (seq !== revision) return;
       statusData = data;
       render();
@@ -142,8 +165,11 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
     }
   }
 
-  function select(id) {
-    if (id === selected) return;
+  function select(id, index) {
+    const run = saved.find(r => r.id === id);
+    const next = index ?? run?.weights?.at(-1)?.round;
+    if (id === selected && round === next) return;
+    round = next;
     selected = id;
     statusData = undefined;
     error = "";
@@ -156,13 +182,13 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
     ++seq;
     busy = true;
     error = "";
-    const runId = selected;
+    const runId = selected, index = round;
     render();
     try {
-      const data = await api(path, { action, runId });
-      if (selected === runId) statusData = data;
+      const data = await api(path, { action, runId, round: archive() });
+      if (selected === runId && round === index) statusData = data;
     } catch (err) {
-      if (selected === runId) error = err.message;
+      if (selected === runId && round === index) error = err.message;
     } finally {
       busy = false;
       render();
@@ -170,10 +196,37 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
     }
   }
 
+  upload.addEventListener("click", async () => {
+    if (busy || playing) return;
+    busy = true;
+    ++seq;
+    error = "";
+    render();
+    try {
+      const response = await api("/api/action", { action: "uploadTrainingWeight", args: {} });
+      if (response.uploadError) throw new Error(response.uploadError);
+      if (response.uploadedRun) {
+        const run = response.uploadedRun;
+        actions.uploaded(run);
+        select(run.id, 1);
+      }
+    } catch (err) {
+      error = err.message;
+    } finally {
+      busy = false;
+      render();
+      schedule(0);
+    }
+  });
+  train.addEventListener("click", () => actions.setSeed(selected, round, train));
   start.addEventListener("click", () => evaluate("start"));
   stop.addEventListener("click", () => evaluate("stop"));
-  choose.addEventListener("change", () => { select(choose.value); actions.selectReport?.(selected); render(); });
-  report.addEventListener("click", event => { if (selectedRun()) actions.openReport(selected, event.currentTarget); });
+  choose.addEventListener("change", () => {
+    const [id, index] = choose.value.split(":");
+    select(id, Number(index));
+    render();
+  });
+  report.addEventListener("click", event => { if (selectedRun()) actions.openReport(selected, event.currentTarget, round); });
   play.addEventListener("click", async event => {
     if (playing || busy || !canUse(selectedRun())) return;
     const trigger = event.currentTarget;
@@ -182,7 +235,7 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
     ++seq;
     render();
     try {
-      await actions.preparePlay(selected, trigger);
+      await actions.preparePlay(selected, trigger, archive());
     } catch (err) {
       error = err.message;
     } finally {
@@ -193,11 +246,17 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
   });
 
   return {
-    update(runs, runId) {
+    update(runs, runId, index) {
       saved = runs;
-      if (runId != null) select(saved.some(run => run.id === runId) ? runId : "");
-      else if (!selectedRun()) select(location === "room" ? saved[0]?.id || "" : "");
+      if (runId != null) select(saved.some(run => run.id === runId) ? runId : "", index);
+      else if (!selectedRun()) select(location === "room" ? saved.find(run => run.weights?.length)?.id || "" : "");
       render();
+    },
+    async evaluateModel(runId, index) {
+      select(runId, index);
+      render();
+      byId("checkpoint-eval-status").scrollIntoView({ block: "center" });
+      await evaluate("start");
     },
     show(next) {
       if (next === location) return;

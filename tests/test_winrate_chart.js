@@ -87,6 +87,20 @@ function visibleChart(container) {
 
 const curve = [{ ply: 1, winrate: 0.2 }, { ply: 2, winrate: 0.8 }];
 
+test("复盘切换黑白胜率，更新时保留视角且不跳转棋谱", () => {
+  const { container, render, jumps } = chartFixture("review");
+  render(curve, 1, true);
+  visibleChart(container).legend.onclick();
+  const white = visibleChart(container);
+  assert.equal(white.legend.children[0].children[1].textContent, "白 80%");
+  assert.equal(white.lines[0].attributes.stroke, "#a9583e");
+  render(curve, 2, true);
+  assert.equal(visibleChart(container).legend.children[0].children[1].textContent, "白 20%");
+  visibleChart(container).legend.onclick();
+  assert.equal(visibleChart(container).legend.children[0].children[1].textContent, "黑 80%");
+  assert.deepEqual(jumps, []);
+});
+
 test("人机执黑时只显示玩家黑方胜率、曲线和当前位置", () => {
   const { container, render } = chartFixture();
   render(curve, 1, false);
@@ -133,6 +147,18 @@ test("本地双人对局同时显示黑白双方胜率", () => {
   assert.equal(chart.lines[0].attributes.stroke, "#2e2b27");
   assert.equal(chart.lines[1].attributes.stroke, "#a9583e");
   assert.equal(chart.circles.length, 2);
+});
+
+test("本地双人复盘只显示黑方胜率", () => {
+  const { container, render } = chartFixture("review", [], true, { opponent: "本地双人" });
+  render(curve, 2, true);
+  const chart = visibleChart(container);
+  assert.equal(chart.legend.children.length, 1);
+  assert.equal(chart.legend.children[0].children[1].textContent, "黑 80%");
+  assert.equal(chart.lines.length, 1);
+  assert.equal(chart.lines[0].attributes.stroke, "#2e2b27");
+  assert.equal(chart.circles.some(item => item.attributes.fill === "#fffdfa"), false);
+  assert.equal(chart.circles.some(item => item.attributes.fill === "#2e2b27"), true);
 });
 
 const tick = () => new Promise(resolve => setImmediate(resolve));

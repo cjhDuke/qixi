@@ -185,7 +185,7 @@ class WebDesk(Desk):
             raise ValueError(f"{field} 索引无效")
         return value
 
-    def _import_training_weight(self, run_id):
+    def _import_training_weight(self, run_id, index=None):
         from training_evaluation import trained_checkpoint
 
         def failure(message):
@@ -198,7 +198,7 @@ class WebDesk(Desk):
         if self.engines.remote is not None:
             return failure("请先在「远程算力」中将对局改为本机，再导入本机训练权重。")
         try:
-            _, checkpoint = trained_checkpoint(self.training, run_id)
+            _, checkpoint = trained_checkpoint(self.training, run_id, index)
         except ValueError as error:
             return failure(str(error))
         except OSError:
@@ -258,9 +258,18 @@ class WebDesk(Desk):
                     self.side.set(old_side)
                     self.opponent.set(old_opponent)
                 raise
+        elif action == "uploadTrainingWeight":
+            self._args(args)
+            source = self.select_model_weight_file("gomoku")
+            if not source:
+                return {"uploadedRun": None}
+            try:
+                return {"uploadedRun": self.training.upload(source)}
+            except Exception:
+                return {"uploadError": "无法导入，请选择完整的棋习 9 路五子棋 .pt 权重（不超过 32 MB），并检查写入权限。"}
         elif action == "importTrainingWeight":
-            self._args(args, ("runId",))
-            return self._import_training_weight(args["runId"])
+            self._args(args, ("runId",), ("round",))
+            return self._import_training_weight(args["runId"], args.get("round"))
         elif action == "setModelDebug":
             self._args(args, ("settings",), ("weights", "analysis"))
             if "weights" in args and args["weights"] is None:
@@ -319,12 +328,10 @@ class WebDesk(Desk):
             self._args(args)
             self.import_models()
         elif action == "setRemoteCompute":
-            from remote_compute import RemoteCompute
-
             self._args(args, ("play", "training", "contribution"))
-            if any(type(value) is not str for value in args.values()):
-                raise ValueError("SSH 别名必须是字符串。")
-            targets = {role: RemoteCompute(value) if value else None for role, value in args.items()}
+            if any(value != "" for value in args.values()):
+                raise ValueError("请从远程算力窗口连接 AutoDL 镜像。")
+            targets = dict.fromkeys(args)
             if args["play"] != getattr(self.remote_compute["play"], "alias", ""):
                 if self.active:
                     raise ValueError("请等本次 AI 任务结束，再切换对局算力。")
@@ -345,7 +352,7 @@ class WebDesk(Desk):
             checks = getattr(target, "checks", None)
             if checks is not None:
                 status = getattr(target, "capabilities", None) or {}
-                if (bool(checks["analysis"] or checks["gomoku"]) != roles["play"]
+                if (checks["analysis"] != roles["play"] or checks["gomoku"] != roles["play"]
                         or checks["training"] != roles["training"]
                         or checks["contribution"] != roles["contribution"]
                         or status.get("checked") != checks
@@ -390,7 +397,8 @@ class WebDesk(Desk):
         elif action == "startCloudTraining":
             self._args(args, ("username", "password", "games"), ("backend", "device"))
             self.cloud_training.start(args["username"], args["password"], args["games"],
-                                      args.get("backend", "opencl"), args.get("device"),
+                                      "cuda" if self.remote_compute["contribution"] else args.get("backend", "opencl"),
+                                      args.get("device"),
                                       remote=self.remote_compute["contribution"])
         elif action in ("stopCloudTraining", "forceStopCloudTraining"):
             self._args(args)
@@ -627,6 +635,11 @@ class WebDesk(Desk):
         self.card, self.stage, self.lesson_index, self.practice = None, 0, None, None
         self.notes.set("")
         self.update_board()
+
+    def model_weight_label(self, game, value):
+        if game == "go" and value == "KataGo" and self.remote_compute.get("play"):
+            return "镜像 · b11c768nbttf.bin.gz"
+        return super().model_weight_label(game, value)
 
     def snapshot(self):
         s = self.state

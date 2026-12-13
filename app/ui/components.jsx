@@ -754,7 +754,8 @@ function CloudTrainingPage({ view, actions }) {
   const [password, setPassword] = useState("");
   const [games, setGames] = useState("4");
   const [backend, setBackend] = useState("opencl");
-  const [device, setDevice] = useState("");
+  const [localDevice, setLocalDevice] = useState("");
+  const [remoteDevice, setRemoteDevice] = useState("");
   const [error, setError] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const settingsTrigger = useRef(null);
@@ -762,6 +763,8 @@ function CloudTrainingPage({ view, actions }) {
   const active = ["starting", "running", "stopping"].includes(cloud.phase);
   const locked = active || cloud.phase === "installing" || view.pending;
   const remote = view.remoteCompute?.contribution;
+  const device = remote ? remoteDevice : localDevice;
+  const setDevice = remote ? setRemoteDevice : setLocalDevice;
   const closeSettings = () => { setSettingsOpen(false); setPassword(""); setError(""); };
   useEffect(() => {
     if (view.route !== "contribute") closeSettings();
@@ -773,7 +776,7 @@ function CloudTrainingPage({ view, actions }) {
     if (device && (!/^\d+$/.test(device) || Number(device) > 255)) { setError("显卡编号须为 0 到 255 的整数，或留空自动选择。"); return; }
     if (!remote && !cloud.engine) { setError("请先安装或选择训练引擎。"); return; }
     setError("");
-    const started = await actions.startCloudTraining(username, password, count, backend, device ? Number(device) : null);
+    const started = await actions.startCloudTraining(username, password, count, remote ? "cuda" : backend, device ? Number(device) : null);
     if (started) closeSettings();
     else setPassword("");
   };
@@ -835,7 +838,7 @@ function CloudTrainingPage({ view, actions }) {
       footer={<><Button onClick={closeSettings}>关闭</Button>{!active &&
         <Button variant="filled" disabled={locked} onClick={start}>开始贡献</Button>}</>}>
       <div className="cloud-content">
-        <p>用 KataGo 生成自我对弈数据并上传到官方训练。模型和任务由服务器安排。</p>
+        <p>{remote ? "请填写 katagotraining.org 的用户名和密码，账号需已验证邮箱。请勿填写 SSH 密码。" : "用 KataGo 生成自我对弈数据并上传到官方训练。模型和任务由服务器安排。"}</p>
         <div className="cloud-links"><a href="https://katagotraining.org/accounts/signup/" target="_blank" rel="noopener noreferrer">注册并验证账号 ↗</a><a href="https://katagotraining.org/contributions/" target="_blank" rel="noopener noreferrer">查看我的贡献 ↗</a></div>
         <p><strong>算力：{remote ? "远程 · " + remote : "本机"}</strong></p>
         {!remote && <div className="cloud-engine"><strong>训练引擎</strong><span className="cloud-engine-path" title={cloud.engine || ""}>{cloud.engine || "尚未安装或选择"}</span>
@@ -846,10 +849,10 @@ function CloudTrainingPage({ view, actions }) {
           <label>密码<input type="password" autoComplete="off" value={password} disabled={active} onChange={event => setPassword(event.target.value)} /></label>
           <label>同时对局数<input type="number" min="1" max="64" value={games} disabled={active} onChange={event => setGames(event.target.value)} /></label>
         </div>
-        <details className="cloud-advanced"><summary>显卡选择（可选）</summary><div className="cloud-device-fields">
-          <label>所选引擎类型<select value={backend} disabled={active} onChange={event => setBackend(event.target.value)}><option value="opencl">OpenCL</option><option value="cuda">CUDA</option><option value="rocm">ROCm</option><option value="tensorrt">TensorRT</option></select></label>
+        <details className="cloud-advanced" open={!remote}><summary>{remote ? "AutoDL · KataGo 1.18.2 CUDA · 指定显卡编号" : "显卡选择（可选）"}</summary><div className="cloud-device-fields">
+          {!remote && <label>所选引擎类型<select value={backend} disabled={active} onChange={event => setBackend(event.target.value)}><option value="opencl">OpenCL</option><option value="cuda">CUDA</option><option value="rocm">ROCm</option><option value="tensorrt">TensorRT</option></select></label>}
           <label>显卡编号<input type="number" min="0" max="255" placeholder="自动选择" value={device} disabled={active} onChange={event => setDevice(event.target.value)} /></label>
-        </div><p>留空时由 KataGo 自动选择；指定编号时请与所选引擎类型一致。</p></details>
+        </div>{!remote && <p>留空时由 KataGo 自动选择；指定编号时请与所选引擎类型一致。</p>}</details>
         <p className="cloud-note">密码不保存。关闭棋习会停止任务；未完成对局不会上传。</p>
         {error && <p className="recent-records-error" role="alert">{error}</p>}
       </div>

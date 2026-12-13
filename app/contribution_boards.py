@@ -113,14 +113,14 @@ class ContributionBoards:
 
     def accept(self, line):
         if len(line) > MAX_JSON_LINE:
-            return
+            return False
         try:
             obj = json.loads(line)
             if not isinstance(obj, dict):
-                return
+                return False
             game_id = obj.get("gameId")
             if not isinstance(game_id, str) or not GAME_ID.fullmatch(game_id):
-                return
+                return False
             game_id = game_id.lower()
             width, height = obj.get("boardXSize"), obj.get("boardYSize")
             history, setup = obj.get("moves"), obj.get("initialStones")
@@ -130,7 +130,7 @@ class ContributionBoards:
                     or not isinstance(setup, list) or len(setup) > width * height
                     or type(offset) is not int or not 0 <= offset <= MAX_INITIAL_TURN
                     or type(obj.get("turnNumber")) is not int or obj["turnNumber"] != len(history)):
-                return
+                return False
             initial = tuple(_point(stone, width, height, False) for stone in setup)
             moves = tuple(_point(move, width, height, True) for move in history)
             moves += (_point(obj.get("move"), width, height, True),)
@@ -138,7 +138,7 @@ class ContributionBoards:
             if old:
                 prev_size, prev_initial, prev_moves, view = old
                 if len(moves) <= len(prev_moves) or view["status"] != "live":
-                    return
+                    return False
             else:
                 prev_size, prev_initial, prev_moves, view = (), (), (), None
             if ((width, height) == prev_size and initial == prev_initial
@@ -189,7 +189,7 @@ class ContributionBoards:
             if rate is not None:
                 winrates = [*winrates[-(MAX_WINRATE_POINTS - 1):], [move_number, rate]]
         except (ValueError, TypeError, RecursionError):
-            return
+            return False
         self.games.pop(game_id, None)
         self.games[game_id] = ((width, height), initial, moves, {
             "id": game_id, "width": width, "height": height, "board": board,
@@ -204,6 +204,7 @@ class ContributionBoards:
             oldest = next((key for key, item in self.games.items() if item[-1]["status"] != "live"),
                           next(iter(self.games)))
             self.games.pop(oldest)
+        return True
 
     def finish_from_log(self, line, uploaded, kind=None, rows=None):
         match = SGF_ID.search(line)

@@ -19,8 +19,8 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 import torch
 
-from az import FCNNetwork, best, load_net, searches, tactical_move
-from coach import lessons, practice_commentary, practice_reply
+from az import FCNNetwork, best, load_net, searches
+from coach import black_winrate, lessons, practice_commentary, practice_reply
 from cloud_training import CloudTraining
 from engines import (CHECKPOINTS, GO_CUSTOM_PREFIX, GOMOKU_CUSTOM_PREFIX,
                      LEGACY_OPPONENTS, Engines, LEVELS, go_point, warm_gomoku)
@@ -2375,15 +2375,15 @@ class Desk:
                     options["max_time"] = settings["maxTime"]
                 if settings["policyTemperature"]:
                     options["policy_temperature"] = settings["policyTemperature"]
-                version = f"{VERSION}/{NETWORK}"
+                model_path, version = self.engines.go_model(chosen)
                 if chosen != "KataGo":
-                    options["model_path"], version = self.engines.go_model(chosen)
+                    options["model_path"] = model_path
                 r = self.engines.go.analyze(moves, settings["visits"], size=s.size, **options)
                 choice = min(r["moveInfos"], key=lambda m: m["order"])
                 root_info = r.get("rootInfo") or {}
-                # go_analysis.cfg 请求 reportAnalysisWinratesAs=BLACK。
-                before_wr = root_info.get("winrate")
-                after_wr = choice.get("winrate")
+                # 本机配置报告黑方视角，预装远程按行棋方报告，记录曲线前统一成黑方。
+                before_wr = black_winrate(self.engines.go, root_info.get("winrate"), s.turn)
+                after_wr = black_winrate(self.engines.go, choice.get("winrate"), s.turn)
                 from coach import _extract_go_candidates
                 cands = _extract_go_candidates(r, s.size)
                 point, extra = go_point(choice["move"], s.size), (before_wr, after_wr, cands)
@@ -2398,18 +2398,14 @@ class Desk:
                 if isinstance(net, FCNNetwork) and s.size == 15:
                     tier = str(chosen).split(" · ", 1)[0]
                     visits = {"初级": 48, "中级": 96, "高级": 160}.get(tier, visits)
-                point = tactical_move(s)
-                if point is not None:
-                    count = None
-                else:
-                    options = {"cancelled": cancelled}
-                    if settings["maxTime"]:
-                        options["max_time"] = settings["maxTime"]
-                    if settings["exploration"] != 1.5:
-                        options["exploration"] = settings["exploration"]
-                    root = searches(net, [s], visits, **options)[0]
-                    point = best(root)
-                    count = getattr(root, "count", None)
+                options = {"cancelled": cancelled}
+                if settings["maxTime"]:
+                    options["max_time"] = settings["maxTime"]
+                if settings["exploration"] != 1.5:
+                    options["exploration"] = settings["exploration"]
+                root = searches(net, [s], visits, **options)[0]
+                point = best(root)
+                count = getattr(root, "count", None)
                 visits = max(0, count - 1) if type(count) is int else None
                 extra = None
             info = {"game": s.game, "opponent": chosen, "move": label(point, s.size),
@@ -3357,7 +3353,7 @@ class Desk:
         for item in options:
             moves = tuple(item["pv"])
             if moves not in self._variation_preview_cache:
-                self._variation_preview_cache[moves] = variation_preview(position, moves)
+                self._variation_preview_cache[moves] = variation_preview(position, moves, include_steps=True)
             rate = item["winrate"]
             black_rate = None if rate is None else (rate if black else round(1 - rate, 3))
             entries.append({"point": item["point"], "label": label(item["point"], self.state.size),

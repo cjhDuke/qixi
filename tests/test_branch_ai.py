@@ -11,6 +11,7 @@ sys.path.insert(0, str(PROJECT / "app"))
 import desk
 from rules import PASS, rules_for
 from web_desk import WebDesk
+from tk_cleanup import close_tk
 
 
 MODEL = "a" * 64
@@ -23,7 +24,7 @@ class BranchAITests(unittest.TestCase):
         self.enterContext(patch.object(desk, "SAVES", folder / "games"))
         self.root = desk.tk.Tk()
         self.web = WebDesk(self.root)
-        self.addCleanup(self.web.close)
+        self.addCleanup(close_tk, self, "web", "root")
         self.version = self.enterContext(patch.object(self.web, "saved_model_version", return_value=MODEL))
         self.engine = self.enterContext(patch.object(self.web.engines, "gomoku", return_value=(object(), {"sha256": MODEL})))
         self.search = self.enterContext(patch.object(desk, "searches", return_value=[3]))
