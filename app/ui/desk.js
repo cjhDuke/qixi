@@ -1433,6 +1433,13 @@ function variationBlackRate(data, item) {
   return data?.color === 1 ? item.winrate : 1 - item.winrate;
 }
 
+// 棋盘选点与候选列表统一按当前行棋方视角显示。
+function variationCurrentRate(data, item) {
+  if (typeof item.winrate === "number") return item.winrate;
+  const black = variationBlackRate(data, item);
+  return black == null ? null : (data?.color === -1 ? 1 - black : black);
+}
+
 function variationRateText(data, item) {
   const black = variationBlackRate(data, item);
   if (black == null) return "胜率暂无";
@@ -1494,7 +1501,7 @@ function renderVariationBoard(style) {
   const boardStyle = style || state.boardStyle;
   // 查看任一条变化时只看当前线路，避免其他胜率点混在编号棋谱上。
   const reviewCandidates = preview ? [] : options.filter(item => Number.isInteger(item.point) && item.point >= 0)
-    .map(item => ({ point: item.point, winrate: variationBlackRate(data, item),
+    .map(item => ({ point: item.point, winrate: variationCurrentRate(data, item),
       active: item === options[activeIndex] }));
   const trialMoves = state.reviewTrial?.active ? state.reviewTrial.movePoints : [];
   const steps = hasSteps ? preview.steps.slice(0, step) : [];
