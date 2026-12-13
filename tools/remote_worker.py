@@ -744,6 +744,16 @@ def _training_seed(payload):
     return path, name, rating
 
 
+def _mixed_training():
+    """True only when this checkout ships the multi-size profile and training loop."""
+    try:
+        from training_profile import PROFILE_ID, TRAINING_SIZES
+    except ImportError:
+        return False
+    return (PROFILE_ID == "gomoku-mixed-v1"
+            and tuple(TRAINING_SIZES) == (9, 10, 11, 12, 13, 14, 15))
+
+
 def training():
     from training import BOARD_SIZES, DEFAULT_BOARD_SIZE, Training
 
@@ -751,18 +761,43 @@ def training():
     rounds = payload.get("rounds")
     if type(rounds) is not int or not 1 <= rounds <= 20:
         raise ValueError("训练轮数无效")
-    board_size = payload.get("boardSize", DEFAULT_BOARD_SIZE)
-    if type(board_size) is not int or board_size not in BOARD_SIZES:
-        raise ValueError("训练棋盘尺寸无效")
+    profile_id = payload.get("profileId")
+    sizes = None
+    if profile_id is None:
+        board_size = payload.get("boardSize", DEFAULT_BOARD_SIZE)
+        if type(board_size) is not int or board_size not in BOARD_SIZES:
+            raise ValueError("训练棋盘尺寸无效")
+    else:
+        from remote_compute import MIXED_PROFILE_ID, normalize_training_sizes
+        if profile_id != MIXED_PROFILE_ID:
+            raise ValueError("训练方案无效")
+        if not _mixed_training():
+            raise ValueError("远程工作端版本过旧，不支持多路数混训，请更新 ~/qixi 后重试")
+        sizes = normalize_training_sizes(payload.get("trainingSizes"))
+        random_seed = payload.get("randomSeed")
+        if random_seed is not None and (type(random_seed) is not int or not 0 <= random_seed < 2 ** 63):
+            raise ValueError("训练随机种子无效")
+        board_size = None
     seed, seed_name, seed_rating = _training_seed(payload)
     draft = payload.get("draft") is True
     job = Training(output=APP / "runs" / "local-training", device=compute_device(), manual_submit=draft)
-    job.start(rounds, seed, seed_name, seed_rating, board_size)
+    if profile_id is None:
+        job.start(rounds, seed, seed_name, seed_rating, board_size)
+    else:
+        job.start(rounds, seed, seed_name, seed_rating, None, profile_id=profile_id)
     reader = threading.Thread(target=_control, args=(lambda _: job.stop(), job.stop), daemon=True)
     reader.start()
     previous = None
     while True:
         state = job.snapshot()
+        if profile_id is not None:
+            size = state.get("boardSize")
+            if type(size) is not int or size not in sizes:
+                job.stop()
+                job.close()
+                raise ValueError("训练棋盘尺寸无效")
+            state = {**state, "profileId": state.get("profileId") or profile_id,
+                     "trainingSizes": state.get("trainingSizes") or list(sizes)}
         if state != previous:
             try:
                 emit(state)
@@ -1231,7 +1266,8 @@ def check(selection=None):
     if sys.version_info < (3, 10):
         detail = "Python 版本过旧，请下载安装 Python 3.12。"
         emit({"protocol": 1, "analysis": False, "gomoku": False, "training": False,
-              "contribution": False, "cuda": False, "python": ".".join(map(str, sys.version_info[:3])),
+              "contribution": False, "cuda": False, "mixedTraining": False,
+              "python": ".".join(map(str, sys.version_info[:3])),
               "checked": selected, "requirements": {"python": False},
               "details": dict.fromkeys(CHECK_KEYS, detail)})
         return
@@ -1419,7 +1455,7 @@ def check(selection=None):
     except OSError:
         free_bytes = None
     emit({"protocol": 1, "autoDL": autodl, "gpuVisible": bool(gpu_names), "analysis": analysis_ok, "contribution": contribution_ok,
-          "gomoku": gomoku_ok, "training": training_ok, "cuda": cuda,
+          "gomoku": gomoku_ok, "training": training_ok, "cuda": cuda, "mixedTraining": _mixed_training(),
           "cudaVersion": cuda_version, "cudnnVersion": cudnn_version, "hipVersion": hip_version,
           "gpuVendor": vendor, "diskFreeBytes": free_bytes, "checked": selected,
           "python": ".".join(map(str, sys.version_info[:3])),

@@ -20,7 +20,8 @@ import threading
 import time
 import uuid
 
-from remote_compute import MODES, RemoteCompute, _send, safe_model_filename, stop_process
+from remote_compute import (MODES, RemoteCompute, _send, safe_model_filename, stop_process,
+                            training_payload, validate_training_request)
 
 
 APP = Path(__file__).resolve().parent
@@ -35,6 +36,11 @@ BUNDLE_FILES = (
     "app/az.py", "app/rules.py", "app/training.py", "app/setup_katago.py",
     "app/remote_compute.py", "app/compute_metrics.py", "app/go_analysis.cfg", "tools/remote_worker.py",
     "app/models/gomoku-checkpoints/manifest.json",
+)
+# Mixed training adds modules of its own; older checkouts simply do not ship them yet.
+OPTIONAL_BUNDLE_FILES = (
+    "app/training_profile.py", "app/training_selfplay.py",
+    "app/training_update.py", "app/training_rating.py",
 )
 DEFAULT_GO_MODEL = "app/models/katago/g170e-b20c256x2-s5303129600-d1228401921.bin.gz"
 DEFAULT_GO_SHA = "7c8a84ed9ee737e9c7e741a08bf242d63db37b648e7f64942f3a8b1b5101e7c2"
@@ -367,7 +373,7 @@ def _mkdirs(sftp, base, relative):
 
 
 def _manifest(include_model=False):
-    names = list(BUNDLE_FILES)
+    names = [*BUNDLE_FILES, *(name for name in OPTIONAL_BUNDLE_FILES if (PROJECT / name).is_file())]
     if include_model and (PROJECT / DEFAULT_GO_MODEL).is_file():
         names.append(DEFAULT_GO_MODEL)
     digest = hashlib.sha256()
@@ -538,7 +544,7 @@ def _missing_python_status():
     detail = ("未找到 Python 3.10 或更新版本（已检查棋习环境、PATH 和常见 Conda 路径），"
               "请点击下载安装。")
     return {"protocol": 1, "analysis": False, "gomoku": False, "training": False,
-            "contribution": False, "cuda": False, "python": "",
+            "contribution": False, "cuda": False, "mixedTraining": False, "python": "",
             "requirements": {"python": False},
             "details": dict.fromkeys(("analysis", "gomoku", "training", "contribution"), detail)}
 
@@ -710,6 +716,9 @@ def _check_worker(client, root, python="python3", checks=None):
         if value.get("protocol") != 1 or not all(type(value.get(k)) is bool for k in
                 ("analysis", "gomoku", "training", "contribution", "cuda")):
             raise ValueError()
+        if type(value.get("mixedTraining", False)) is not bool:
+            raise ValueError()
+        value.setdefault("mixedTraining", False)
         return value
     except (OSError, EOFError, ValueError, TypeError, AttributeError, paramiko.SSHException):
         raise RuntimeError("SSH 已连接，但远程组件检查失败；请检查 Python 3.10+ 和远程运行环境。") from None
@@ -881,11 +890,15 @@ class PasswordRemoteCompute:
         finally:
             client.close()
 
-    def training(self, rounds, seed=None, seed_name=None, seed_rating=None, *, draft=False, board_size=9):
-        if type(board_size) is not int or board_size not in (9, 15):
-            raise ValueError("训练棋盘尺寸须为 9 或 15")
+    def training(self, rounds, seed=None, seed_name=None, seed_rating=None, *, draft=False,
+                 board_size=9, profile_id=None, training_sizes=None, random_seed=None):
+        sizes, random_seed = validate_training_request(
+            rounds, board_size=board_size, profile_id=profile_id,
+            training_sizes=training_sizes, random_seed=random_seed, target=self)
         if seed is None:
-            return RemoteCompute.training(self, rounds, draft=draft, board_size=board_size)
+            return RemoteCompute.training(self, rounds, draft=draft, board_size=board_size,
+                                          profile_id=profile_id, training_sizes=sizes,
+                                          random_seed=random_seed)
         seed = Path(seed)
         if (not seed.is_file() or seed.is_symlink() or seed.suffix.lower() != ".pt"
                 or seed.stat().st_size > 32 * 1024 * 1024):
@@ -896,9 +909,11 @@ class PasswordRemoteCompute:
         process = self.popen("training", sync_model={
             "file": seed.name, "sha256": digest, "kind": "gomoku", "path": str(seed)})
         try:
-            _send(process, {"rounds": rounds, "seed": "app/models/gomoku-custom/" + remote_name,
-                            "seedName": seed_name or seed.name, "seedRating": seed_rating,
-                            "boardSize": board_size, "draft": draft})
+            _send(process, training_payload(
+                rounds, seed="app/models/gomoku-custom/" + remote_name,
+                seed_name=seed_name or seed.name, seed_rating=seed_rating, draft=draft,
+                board_size=board_size, profile_id=profile_id, training_sizes=sizes,
+                random_seed=random_seed))
         except BaseException:
             stop_process(process)
             process.stdin.close()

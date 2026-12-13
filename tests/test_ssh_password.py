@@ -521,6 +521,7 @@ raise SystemExit(ssh._bridge())
             target, status = ssh.connect_and_prepare(cmd, "test-only-password", caught.exception.fingerprint,
                                                       progress=progress.append)
             self.assertTrue(status["training"])
+            self.assertFalse(status["mixedTraining"])
             self.assertTrue(any("发送远程组件" in message for message in progress))
             self.assertTrue(target.root.startswith("/home/test/.qixi/workers/"))
             self.assertNotIn("test-only-password", repr(target))
@@ -654,6 +655,35 @@ raise SystemExit(ssh._bridge())
             process.stdout.close()
         with self.assertRaisesRegex(ValueError, "起始模型"):
             target.training(1, ROOT / "README.md")
+
+    def test_mixed_training_sends_profile_and_requires_worker_marker(self):
+        server = LiveSSHFixture()
+        self.addCleanup(server.close)
+        root = "/home/test/.qixi/workers/" + "2" * 20
+        server.fs.dirs.update({"/home/test/.qixi", "/home/test/.qixi/workers", root})
+        address = ssh.SSHAddress("127.0.0.1", server.port, "tester")
+        fingerprint = ssh._fingerprint(server.key)
+        target = ssh.PasswordRemoteCompute(address, "test-only-password", fingerprint, root,
+                                           capabilities={"mixedTraining": True})
+        process = target.training(1, profile_id="gomoku-mixed-v1",
+                                  training_sizes=[9, 15], random_seed=42)
+        try:
+            line = process.stdout.readline()
+            payload = json.loads(line[len(b"received:"):])
+            self.assertEqual(payload["profileId"], "gomoku-mixed-v1")
+            self.assertEqual(payload["trainingSizes"], [9, 15])
+            self.assertEqual(payload["randomSeed"], 42)
+            self.assertNotIn("boardSize", payload)
+            self.assertEqual(process.wait(timeout=10), 0)
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                process.wait(timeout=5)
+            process.stdin.close()
+            process.stdout.close()
+        old = ssh.PasswordRemoteCompute(address, "test-only-password", fingerprint, root)
+        with self.assertRaisesRegex(ValueError, "过旧"):
+            old.training(1, profile_id="gomoku-mixed-v1", training_sizes=[9])
 
     def test_worker_bridge_uploads_weight_and_preserves_next_frame(self):
         server = LiveSSHFixture()

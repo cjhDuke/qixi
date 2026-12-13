@@ -1,8 +1,9 @@
 """Trusted OpenSSH transport. No user input is interpolated into remote commands."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import base64
 import json
 import math
+import random
 import re
 import shutil
 import subprocess
@@ -18,6 +19,10 @@ MAX_FRAME = 4_000_000
 MAX_TRAINING_GAMES = 128
 MAX_TRAINING_VISITS = 512
 MAX_TRAINING_BATCHES = 256
+MIXED_PROFILE_ID = "gomoku-mixed-v1"
+TRAINING_SIZES = (9, 10, 11, 12, 13, 14, 15)
+PLAYABLE_SIZES = (9, 15)
+MAX_TRAINING_ROUNDS = 20
 MODES = frozenset({
     "analysis", "analysis-custom", "analysis-preinstalled", "analysis-preinstalled-custom",
     "gomoku", "training", "contribution", "check", "metrics",
@@ -28,6 +33,66 @@ def safe_model_filename(filename, endings):
     return (isinstance(filename, str) and len(filename) <= 128 and not filename.startswith(".")
             and re.fullmatch(r"[\w.-]+", filename) is not None
             and filename.lower().endswith(endings))
+
+
+def normalize_training_sizes(value):
+    """Return the sizes of a mixed-training job, rejecting unknown or repeated entries."""
+    if value is None:
+        return TRAINING_SIZES
+    if not isinstance(value, (list, tuple)) or not 1 <= len(value) <= len(TRAINING_SIZES):
+        raise ValueError("训练尺寸无效")
+    sizes = []
+    for size in value:
+        if type(size) is not int or size not in TRAINING_SIZES or size in sizes:
+            raise ValueError("训练尺寸无效")
+        sizes.append(size)
+    return tuple(sorted(sizes))
+
+
+def mixed_training_supported(target):
+    capabilities = getattr(target, "capabilities", None) or {}
+    return capabilities.get("mixedTraining") is True
+
+
+def validate_training_request(rounds, *, board_size=None, profile_id=None,
+                              training_sizes=None, random_seed=None, target=None):
+    """Validate the fields shared by both transports; return (sizes, random seed)."""
+    if type(rounds) is not int or not 1 <= rounds <= MAX_TRAINING_ROUNDS:
+        raise ValueError("训练轮数须为 1–20 的整数")
+    if profile_id is None:
+        if type(board_size) is not int or board_size not in PLAYABLE_SIZES:
+            raise ValueError("训练棋盘尺寸须为 9 或 15")
+        return None, None
+    if profile_id != MIXED_PROFILE_ID:
+        raise ValueError("训练方案无效，请更新棋习后重试")
+    if target is not None and not mixed_training_supported(target):
+        raise ValueError("远程工作端版本过旧，暂不支持多路数混训，请更新 ~/qixi 后重试")
+    sizes = normalize_training_sizes(training_sizes)
+    if random_seed is None:
+        random_seed = random.randrange(1 << 31)
+    elif type(random_seed) is not int or not 0 <= random_seed < 2 ** 63:
+        raise ValueError("训练随机种子无效")
+    return sizes, random_seed
+
+
+def training_payload(rounds, *, seed=None, seed_name=None, seed_rating=None, draft=False,
+                     board_size=None, profile_id=None, training_sizes=None, random_seed=None):
+    """Build a worker payload; mixed jobs carry the profile instead of a fixed board size."""
+    payload = {"rounds": rounds}
+    if profile_id is None:
+        payload["boardSize"] = 9 if board_size is None else board_size
+    else:
+        payload["profileId"] = profile_id
+        payload["trainingSizes"] = list(training_sizes or TRAINING_SIZES)
+        if random_seed is not None:
+            payload["randomSeed"] = random_seed
+    if seed is not None:
+        payload["seed"] = seed
+        payload["seedName"] = seed_name
+        payload["seedRating"] = seed_rating
+    if draft:
+        payload["draft"] = True
+    return payload
 
 
 def _send(process, payload):
@@ -49,10 +114,13 @@ def stop_process(process, *, timeout=3):
 @dataclass(frozen=True)
 class RemoteCompute:
     alias: str
+    capabilities: dict | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self):
         if not isinstance(self.alias, str) or not ALIAS.fullmatch(self.alias):
             raise ValueError("请输入 SSH 主机别名，例如 qixi-gpu（用户名和端口写在 SSH 配置里）。")
+        if self.capabilities is not None and not isinstance(self.capabilities, dict):
+            raise ValueError("远程能力数据无效")
 
     def popen(self, mode, *, stderr=subprocess.DEVNULL, text=False):
         if mode not in MODES:
@@ -94,15 +162,17 @@ class RemoteCompute:
             raise
         return process
 
-    def training(self, rounds, seed=None, seed_name=None, seed_rating=None, *, draft=False, board_size=9):
+    def training(self, rounds, seed=None, seed_name=None, seed_rating=None, *, draft=False,
+                 board_size=9, profile_id=None, training_sizes=None, random_seed=None):
         if seed is not None:
             raise ValueError("SSH 别名不支持上传权重")
-        if type(rounds) is not int or not 1 <= rounds <= 20:
-            raise ValueError("训练轮数须为 1–20 的整数")
-        if type(board_size) is not int or board_size not in (9, 15):
-            raise ValueError("训练棋盘尺寸须为 9 或 15")
-        return self._job("training", {"rounds": rounds, "boardSize": board_size,
-                                      **({"draft": True} if draft else {})})
+        sizes, random_seed = validate_training_request(
+            rounds, board_size=board_size, profile_id=profile_id,
+            training_sizes=training_sizes, random_seed=random_seed, target=self)
+        payload = training_payload(rounds, draft=draft, board_size=board_size,
+                                   profile_id=profile_id, training_sizes=sizes,
+                                   random_seed=random_seed)
+        return self._job("training", payload)
 
     def contribution(self, config):
         if not isinstance(config, bytes) or not 1 <= len(config) <= 8192:
@@ -122,7 +192,11 @@ class RemoteCompute:
             raise RuntimeError("无法连接远程 worker，请检查主机指纹、SSH 公钥、Python 和 ~/qixi 目录")
         try:
             result = json.loads(output)
-            if result.get("protocol") == 1 and all(type(result.get(k)) is bool for k in ("analysis", "gomoku", "training", "contribution", "cuda")):
+            if (result.get("protocol") == 1
+                    and all(type(result.get(k)) is bool
+                            for k in ("analysis", "gomoku", "training", "contribution", "cuda"))
+                    and type(result.get("mixedTraining", False)) is bool):
+                result.setdefault("mixedTraining", False)
                 return result
         except (ValueError, AttributeError):
             pass
@@ -215,9 +289,10 @@ def _clean_learning(data, rounds, board, last, board_size=9):
         return None
 
 
-def _clean_learner(data, rounds, metrics, samples, board_size=9):
+def _clean_learner(data, rounds, metrics, samples, board_size=9, capacity=None):
     """Old workers can omit optional learner telemetry without failing the run."""
     cells = board_size * board_size
+    limit_cells = capacity or cells
     saved_rounds = len(metrics)
     expected_round = max((row["round"] for row in metrics if row.get("accepted") is not False), default=0)
 
@@ -238,7 +313,7 @@ def _clean_learner(data, rounds, metrics, samples, board_size=9):
         if (not integer(width, 1, 512) or not integer(blocks, 0, 32) or device not in ("cpu", "cuda", "mps")
                 or not real(lr, 0, 1) or not integer(checkpoint_round, expected_round, expected_round)
                 or not integer(updates, saved_rounds, rounds * MAX_TRAINING_BATCHES)
-                or not integer(generated, samples, rounds * MAX_TRAINING_GAMES * cells)
+                or not integer(generated, samples, rounds * MAX_TRAINING_GAMES * limit_cells)
                 or not real(seconds, 0, 7 * 86400)
                 or (rate is not None and not (generated and seconds and real(rate, 0, 1e9)))):
             return None
@@ -257,7 +332,88 @@ def _clean_learner(data, rounds, metrics, samples, board_size=9):
         return None
 
 
-def clean_training_snapshot(raw, rounds, board_size=None):
+def _valid_sizes(value):
+    return (isinstance(value, (list, tuple)) and 1 <= len(value) <= len(TRAINING_SIZES)
+            and all(type(size) is int and size in TRAINING_SIZES for size in value)
+            and len(set(value)) == len(value))
+
+
+def _valid_game_id(value):
+    return ((type(value) is int and 0 <= value <= 1_000_000)
+            or (isinstance(value, str) and 1 <= len(value) <= 24
+                and re.fullmatch(r"[A-Za-z0-9-]+", value) is not None))
+
+
+def _clean_games_by_size(value, sizes, limit):
+    if not isinstance(value, dict) or len(value) > len(sizes):
+        raise ValueError()
+    cleaned = {}
+    for key, count in value.items():
+        if type(key) not in (int, str):
+            raise ValueError()
+        try:
+            size = int(key)
+        except (TypeError, ValueError):
+            raise ValueError() from None
+        if (str(size) != str(key) or size not in sizes or size in cleaned
+                or type(count) is not int or not 0 <= count <= limit):
+            raise ValueError()
+        cleaned[size] = count
+    if sum(cleaned.values()) > limit:
+        raise ValueError()
+    return cleaned
+
+
+def complete_training_snapshot(state, *, training_sizes=None):
+    """Fill mixed-training fields for snapshots written before the profile existed."""
+    data = dict(state)
+    fallback = normalize_training_sizes(training_sizes) if training_sizes is not None else None
+    size = data.get("boardSize")
+    sizes = data.get("trainingSizes")
+    if not _valid_sizes(sizes):
+        sizes = fallback or ((size,) if size in TRAINING_SIZES else ())
+    data["trainingSizes"] = sorted(sizes)
+    profile = data.get("profileId")
+    if not isinstance(profile, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", profile):
+        profile = None
+    data["profileId"] = profile
+    playable = data.get("playableSizes")
+    data["playableSizes"] = (sorted(playable) if _valid_sizes(playable) and set(playable) == set(PLAYABLE_SIZES)
+                             else list(PLAYABLE_SIZES))
+    round_index = data.get("round")
+    if type(round_index) is not int or round_index < 0:
+        metrics = data.get("metrics")
+        saved = [row.get("round") for row in metrics if isinstance(row, dict)] if isinstance(metrics, list) else []
+        round_index = max((value for value in saved if type(value) is int), default=0)
+    data["round"] = round_index
+    completed = data.get("completedInRound")
+    data["completedInRound"] = completed if type(completed) is int and completed >= 0 else 0
+    if not _valid_game_id(data.get("gameId")):
+        data["gameId"] = None
+    ply = data.get("ply")
+    if type(ply) is not int or ply < 0:
+        board = data.get("board")
+        ply = sum(1 for point in board if point) if isinstance(board, list) else 0
+    data["ply"] = ply
+    games = data.get("gamesBySize")
+    normalized = {}
+    if isinstance(games, dict):
+        for key, count in games.items():
+            try:
+                size_key = int(key)
+            except (TypeError, ValueError):
+                normalized = None
+                break
+            if (str(size_key) != str(key) or size_key not in TRAINING_SIZES
+                    or type(count) is not int or count < 0 or size_key in normalized):
+                normalized = None
+                break
+            normalized[size_key] = count
+    data["gamesBySize"] = normalized or {}
+    return data
+
+
+def clean_training_snapshot(raw, rounds, board_size=None, training_sizes=None):
     """Validate worker output before publishing onto the local UI bridge."""
     from training import BOARD_SIZES, DEFAULT_BOARD_SIZE
 
@@ -270,18 +426,33 @@ def clean_training_snapshot(raw, rounds, board_size=None):
         state = json.loads(raw)
         if not isinstance(state, dict):
             raise ValueError()
-        size = state.get("boardSize", DEFAULT_BOARD_SIZE)
-        if (type(size) is not int or size not in BOARD_SIZES
-                or (board_size is not None and size != board_size)):
+        allowed = normalize_training_sizes(training_sizes) if training_sizes is not None else BOARD_SIZES
+        profile = state.get("profileId")
+        if profile is not None and (not isinstance(profile, str)
+                                    or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", profile)):
             raise ValueError()
+        frame_sizes = state.get("trainingSizes")
+        if frame_sizes is not None:
+            frame_sizes = normalize_training_sizes(frame_sizes)
+            if training_sizes is not None and set(frame_sizes) != set(allowed):
+                raise ValueError()
+            allowed = frame_sizes
+        legacy = training_sizes is None and frame_sizes is None and profile is None
+        size = state.get("boardSize", DEFAULT_BOARD_SIZE)
+        if type(size) is not int or size not in allowed:
+            raise ValueError()
+        if legacy and board_size is not None and size != board_size:
+            raise ValueError()
+        task_sizes = (size,) if legacy else allowed
         cells = size * size
+        capacity = cells if legacy else max(allowed) ** 2
         phase, board, last, metrics = (state[k] for k in ("phase", "board", "last", "metrics"))
         games, samples, elapsed = (state[k] for k in ("games", "samples", "elapsed"))
         checkpoint = state.get("checkpoint", "")
         if (phase not in ("running", "stopping", "finished", "cancelled", "failed")
-                or not integer(state["rounds"], 20) or state["rounds"] != rounds
+                or not integer(state["rounds"], MAX_TRAINING_ROUNDS) or state["rounds"] != rounds
                 or not integer(games, rounds * MAX_TRAINING_GAMES)
-                or not integer(samples, rounds * MAX_TRAINING_GAMES * cells)
+                or not integer(samples, rounds * MAX_TRAINING_GAMES * capacity)
                 or not integer(elapsed, 7 * 86400)
                 or not isinstance(board, list) or len(board) != cells
                 or any(type(point) is not int or point not in (-1, 0, 1) for point in board)
@@ -289,6 +460,24 @@ def clean_training_snapshot(raw, rounds, board_size=None):
                 or not isinstance(metrics, list) or len(metrics) > rounds
                 or not isinstance(checkpoint, str)):
             raise ValueError()
+        playable = state.get("playableSizes")
+        if playable is not None and (not _valid_sizes(playable) or set(playable) != set(PLAYABLE_SIZES)):
+            raise ValueError()
+        current_round = state.get("round", 0)
+        if not integer(current_round, rounds):
+            raise ValueError()
+        completed = state.get("completedInRound", 0)
+        if not integer(completed, MAX_TRAINING_GAMES):
+            raise ValueError()
+        game_id = state.get("gameId")
+        if game_id is not None and not _valid_game_id(game_id):
+            raise ValueError()
+        ply = state.get("ply")
+        if ply is not None and not integer(ply, cells):
+            raise ValueError()
+        games_by_size = state.get("gamesBySize")
+        if games_by_size is not None:
+            games_by_size = _clean_games_by_size(games_by_size, allowed, rounds * MAX_TRAINING_GAMES)
         cleaned = []
         for i, metric in enumerate(metrics, 1):
             if not isinstance(metric, dict) or type(metric.get("round")) is not int or metric["round"] != i:
@@ -302,12 +491,18 @@ def clean_training_snapshot(raw, rounds, board_size=None):
         name = checkpoint.rsplit("/", 1)[-1]
         if name and not CHECKPOINT.fullmatch(name):
             raise ValueError()
-        return {"phase": phase, "rounds": rounds, "boardSize": size,
-                "games": games, "samples": samples, "elapsed": elapsed,
-                "board": board, "last": last, "metrics": cleaned,
-                "learning": _clean_learning(state.get("learning"), rounds, board, last, size),
-                "learner": _clean_learner(state.get("learner"), rounds, cleaned, samples, size), "checkpoint":
-                ("远程：app/runs/local-training/" + name) if name else ""}
+        snapshot = {"phase": phase, "rounds": rounds, "boardSize": size,
+                    "games": games, "samples": samples, "elapsed": elapsed,
+                    "board": board, "last": last, "metrics": cleaned,
+                    "learning": _clean_learning(state.get("learning"), rounds, board, last, size),
+                    "learner": _clean_learner(state.get("learner"), rounds, cleaned, samples, size,
+                                              capacity), "checkpoint":
+                    ("远程：app/runs/local-training/" + name) if name else "",
+                    "profileId": profile, "trainingSizes": list(task_sizes),
+                    "playableSizes": sorted(playable) if playable is not None else list(PLAYABLE_SIZES),
+                    "round": current_round, "completedInRound": completed,
+                    "gameId": game_id, "ply": ply, "gamesBySize": games_by_size}
+        return complete_training_snapshot(snapshot)
     except (ValueError, TypeError, KeyError, RecursionError, OverflowError):
         raise ValueError("远程训练返回了无效的进度数据") from None
 

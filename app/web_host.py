@@ -17,6 +17,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 from training import BOARD_SIZES, RATING_ANCHOR, RATING_REFERENCE, BUILTINS, Training, builtin_models
 from compute_metrics import ComputeMetrics
+from remote_compute import (MIXED_PROFILE_ID, complete_training_snapshot,
+                            mixed_training_supported)
 from training_evaluation import TrainingEvaluation, custom_checkpoint, trained_checkpoint
 from web_desk import WebDesk
 
@@ -31,6 +33,46 @@ REPORT_FILES = {"metrics.csv", "evaluation-1.html", "evaluation-1.json", "gpu-sa
 CHECKPOINT_REPORT_FILES = {"head-to-head-50-125-200.json", "head-to-head-15x15-50-125-200.json"}
 MAX_BODY = 64 * 1024
 POLL_MS = 40
+TRAINING_START_KEYS = (
+    frozenset({"action", "rounds"}),
+    frozenset({"action", "rounds", "builtin"}),
+    frozenset({"action", "rounds", "runId"}),
+    frozenset({"action", "rounds", "runId", "round"}),
+    frozenset({"action", "rounds", "custom"}),
+)
+
+
+def training_start_options(body):
+    """Return (profileId, boardSize); boardSize stays a legacy-only compatibility field."""
+    profile = body.get("profileId")
+    if profile is not None and profile != MIXED_PROFILE_ID:
+        raise ValueError("训练方案无效，请更新棋习后重试。")
+    board_size = body.get("boardSize")
+    if board_size is not None and (type(board_size) is not int or board_size not in BOARD_SIZES):
+        raise ValueError("训练棋盘尺寸须为 9 或 15。")
+    return profile, board_size
+
+
+def training_snapshot(snapshot):
+    """Expose mixed-training fields with defaults that older jobs never wrote."""
+    return complete_training_snapshot(snapshot)
+
+
+def begin_training(training, rounds, seed, seed_name, rating, board_size, profile_id=None):
+    """Start a job, passing the profile keyword only when a mixed task was requested."""
+    if profile_id is None:
+        return training.start(rounds, seed, seed_name, rating, board_size)
+    return training.start(rounds, seed, seed_name, rating, board_size, profile_id=profile_id)
+
+
+def training_remote_error(training, profile_id):
+    """Return a readable error when the selected remote cannot run mixed training."""
+    if profile_id is None:
+        return None
+    remote = getattr(training, "remote", None)
+    if remote is not None and not mixed_training_supported(remote):
+        return "远端工作端版本过旧，暂不支持多路数混训，请更新 ~/qixi 后重试。"
+    return None
 
 
 def _edge_candidates():
@@ -196,7 +238,7 @@ def launch(root) -> bool:
                     metrics = getattr(job, "host_metrics", None)
                     snapshot = metrics.snapshot() if metrics else {"scope": "idle", "runId": None}
                 elif path == "/api/training":
-                    snapshot = {**training.snapshot(), "builtins": builtin_models(),
+                    snapshot = {**training_snapshot(training.snapshot()), "builtins": builtin_models(),
                                 "models": evaluation.models(), "ratingAnchor": RATING_ANCHOR}
                 elif path == "/api/training-reports":
                     snapshot = {"runs": evaluation.reports(best_only=True)}
@@ -372,14 +414,12 @@ def launch(root) -> bool:
             if path == "/api/training":
                 try:
                     if (body.get("action") == "start"
-                            and set(body) - {"boardSize"} in (
-                                {"action", "rounds"}, {"action", "rounds", "builtin"},
-                                {"action", "rounds", "runId"}, {"action", "rounds", "runId", "round"},
-                                {"action", "rounds", "custom"})):
-                        board_size = body.get("boardSize")
-                        if board_size is not None and (type(board_size) is not int
-                                                       or board_size not in BOARD_SIZES):
-                            raise ValueError("训练棋盘尺寸须为 9 或 15。")
+                            and set(body) - {"boardSize", "profileId"} in TRAINING_START_KEYS):
+                        profile_id, requested_size = training_start_options(body)
+                        board_size = requested_size if profile_id is None else None
+                        remote_error = training_remote_error(training, profile_id)
+                        if remote_error:
+                            raise ValueError(remote_error)
                         with training_job_lock:
                             if evaluation.snapshot().get("status") in ("running", "stopping"):
                                 raise ValueError("请等模型评估结束，或停止评估后再训练。")
@@ -415,9 +455,11 @@ def launch(root) -> bool:
                                                and model.get("rating") is not None), RATING_ANCHOR)
                             if board_size == 15 and "builtin" in body:
                                 rating = RATING_REFERENCE
-                            snapshot = training.start(body["rounds"], seed,
-                                                      seed_name if "custom" in body else name, rating,
-                                                      board_size)
+                            elif profile_id is not None:
+                                rating = RATING_REFERENCE
+                            label = seed_name if "custom" in body else name
+                            snapshot = begin_training(training, body["rounds"], seed, label,
+                                                      rating, board_size, profile_id)
                     elif body == {"action": "stop"}:
                         snapshot = training.stop()
                     elif ((body.get("action") == "deleteRun" and set(body) == {"action", "runId"})
@@ -435,7 +477,7 @@ def launch(root) -> bool:
                     return self.send(400, _safe_json({"error": "操作失败，请检查训练目录权限和磁盘空间。"}))
                 except ValueError as error:
                     return self.send(400, _safe_json({"error": str(error)}))
-                return self.send(200, _safe_json(snapshot))
+                return self.send(200, _safe_json(training_snapshot(snapshot)))
             if path == "/api/training-evaluation":
                 try:
                     if (set(body) - {"round"} != {"action", "runId"} or type(body["runId"]) is not str
