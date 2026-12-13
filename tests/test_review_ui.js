@@ -137,6 +137,48 @@ function boardState() {
   };
 }
 
+test("五子棋落子先即时显示，服务端失败时回滚", async () => {
+  const script = source("desk.js");
+  const start = script.indexOf("function boardPointLabel(");
+  const end = script.indexOf("\nlet variationHover", start);
+  assert.ok(start >= 0 && end > start, "找不到五子棋即时落子逻辑");
+  const base = {
+    game: "gomoku15", size: 15, board: Array(225).fill(0), mode: "play", side: "执黑",
+    turn: 1, moves: 0, total: 0, ended: false,
+  };
+  let finish;
+  let renders = 0;
+  const context = vm.createContext({
+    boardColumns: "ABCDEFGHJKLMNOPQRST",
+    state: base,
+    pending: false,
+    session: "test-session",
+    render: () => { renders += 1; },
+    runAction: () => new Promise(resolve => { finish = resolve; }),
+    window: { QixiSound: { playStone() {} } },
+  });
+  vm.runInContext(script.slice(start, end), context);
+  const pendingMove = context.placePoint(112);
+  assert.equal(context.state.board[112], 1);
+  assert.equal(context.state.moves, 1);
+  assert.equal(context.state.last, 112);
+  assert.equal(context.state.lastLabel, "H8");
+  assert.equal(context.state.turn, -1);
+  assert.equal(renders, 1);
+  finish(false);
+  await pendingMove;
+  assert.equal(context.state.board[112], 0);
+  assert.equal(context.state.moves, 0);
+  assert.equal(context.state.turn, 1);
+  assert.equal(renders, 2);
+  const local = vm.createContext({ boardColumns: "ABCDEFGHJKLMNOPQRST" });
+  vm.runInContext(script.slice(start, end), local);
+  const whiteTurn = local.optimisticGomokuState({
+    ...base, opponent: "本地双人", turn: -1,
+  }, 113);
+  assert.equal(whiteTurn.board[113], -1);
+});
+
 function coordinates(point) {
   const step = (1184 - 99 * 2) / 8;
   return { clientX: 99 + point % 9 * step, clientY: 99 + Math.floor(point / 9) * step };
@@ -401,8 +443,8 @@ test("固定变化不被悬停修改，离开后恢复；列表支持停着与�
   assert.equal(ui.last().reviewCandidates.length, 0);
   assert.equal(ui.byId("variation-reset").hidden, false);
   const list = ui.byId("variation-list");
-  assert.equal(list.children[0].children[1].textContent, "黑胜率 40.0%");
-  assert.equal(list.children[1].children[1].textContent, "黑胜率 100.0%");
+  assert.equal(list.children[0].children[1].textContent, "白胜率 60.0%");
+  assert.equal(list.children[1].children[1].textContent, "白胜率 0.0%");
   assert.equal(list.children[2].children[1].textContent, "胜率暂无");
   const pass = list.children[3];
   pass.focusVisible = true;
@@ -584,6 +626,7 @@ test("复盘点击候选点也会直接试下", () => {
   vm.runInContext(`let state = { mode: "review", variationReview: { options: [{ point: 2 }] } };
     function clearVariationView() {}
     function setVariationHover() {}
+    function placePoint(point) { return runAction("place", { point }); }
     function runAction(action, args) { calls.push({ action, args }); }
     ${controller.slice(0, end)}`, context);
   click(2);
@@ -617,5 +660,16 @@ test("持续采样更新胜率时保留相同选点的按钮", () => {
   next.variationReview.options[0].preview.sequence = ["A", "B", "C"];
   ui.apply(next);
   assert.equal(ui.byId("variation-list").children[0], row);
-  assert.equal(row.children[1].textContent, "黑胜率 73.0%");
+  assert.equal(row.children[1].textContent, "白胜率 27.0%");
+});
+
+test("推荐变化只显示当前落子一方的胜率", () => {
+  const ui = reviewFixture();
+  const state = reviewState();
+  ui.apply(state);
+  assert.equal(ui.byId("variation-list").children[0].children[1].textContent, "白胜率 60.0%");
+  const black = structuredClone(state);
+  black.variationReview.color = 1;
+  ui.apply(black);
+  assert.equal(ui.byId("variation-list").children[0].children[1].textContent, "黑胜率 40.0%");
 });

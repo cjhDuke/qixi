@@ -290,7 +290,7 @@ def variation_preview(state, moves, *, include_steps=False):
     return preview
 
 
-def _go_position_variations(state, analysis, top_k):
+def _go_position_variations(state, analysis, top_k, *, reports_black=True):
     """从 KataGo 的一次采样中提取候选和合法变化。"""
     infos = analysis.get("moveInfos") or []
     infos = sorted(infos, key=lambda item: (item.get("order", 9999), -item.get("visits", 0)))
@@ -319,7 +319,7 @@ def _go_position_variations(state, analysis, top_k):
             winrate = info.get("winrate")
             if type(winrate) not in (int, float) or not isfinite(winrate) or not 0 <= winrate <= 1:
                 winrate = None
-            elif state.turn == -1:
+            elif reports_black and state.turn == -1:
                 winrate = 1 - winrate
             if pv and point not in seen:
                 result.append({"point": point, "winrate": None if winrate is None else round(winrate, 3), "pv": pv})
@@ -331,9 +331,20 @@ def _go_position_variations(state, analysis, top_k):
     return result
 
 
-def _black_root_rate(analysis):
+def black_winrate(engine, rate, turn):
+    """把引擎报告的胜率换算成黑方视角，供胜率图和候选列表显示。"""
+    if type(rate) not in (int, float) or not isfinite(rate) or not 0 <= rate <= 1:
+        return None
+    if getattr(engine, "winrates_black", True) or turn == 1:
+        return float(rate)
+    return 1 - float(rate)
+
+
+def _black_root_rate(analysis, *, reports_black=True, turn=1):
     rate = (analysis.get("rootInfo") or {}).get("winrate")
-    return float(rate) if type(rate) in (int, float) and isfinite(rate) and 0 <= rate <= 1 else None
+    if type(rate) not in (int, float) or not isfinite(rate) or not 0 <= rate <= 1:
+        return None
+    return float(rate) if reports_black or turn == 1 else 1 - float(rate)
 
 
 def position_variations(engines, state, history, *, net=None, go_model_path=None, cancelled=None,
@@ -346,9 +357,11 @@ def position_variations(engines, state, history, *, net=None, go_model_path=None
         if go_model_path is not None:
             options["model_path"] = go_model_path
         analysis = engines.go.analyze(history, 160, size=state.size, **options)
-        result = _go_position_variations(state, analysis, top_k)
+        result = _go_position_variations(state, analysis, top_k,
+                                         reports_black=engines.go.winrates_black)
         if report is not None:
-            report(result, _black_root_rate(analysis))
+            report(result, _black_root_rate(analysis, reports_black=engines.go.winrates_black,
+                                            turn=state.turn))
         return result
 
     if net is None:
@@ -414,7 +427,10 @@ def stream_position_variations(engines, state, history, *, net=None, go_model_pa
     if state.game == "go":
         def publish(analysis):
             if not stopped():
-                report(_go_position_variations(state, analysis, top_k), _black_root_rate(analysis))
+                report(_go_position_variations(state, analysis, top_k,
+                                               reports_black=engines.go.winrates_black),
+                       _black_root_rate(analysis, reports_black=engines.go.winrates_black,
+                                        turn=state.turn))
 
         while not stopped():
             options = {"size": state.size, "cancelled": stopped, "progress": publish}
@@ -608,11 +624,10 @@ def analyze_review(engines, game, moves, player, *, trial=None, cancelled=None, 
         info = cache.get(ply, {})
         root_info = info.get("rootInfo", {})
         if "winrate" in root_info:
-            try:
-                wr = max(0.0, min(1.0, float(root_info["winrate"])))
-            except (TypeError, ValueError):
+            wr = black_winrate(engines.go, root_info["winrate"], states[ply].turn)
+            if wr is None:
                 return None
-            # go_analysis.cfg 请求 reportAnalysisWinratesAs=BLACK。
+            # 本机 go_analysis.cfg 报告黑方视角，预装远程按行棋方报告，这里统一成黑方。
             return {"ply": move_numbers[ply], "winrate": round(wr, 3)}
         if states[ply].ended:
             wr = 1.0 if states[ply].result == 1 else (0.0 if states[ply].result == -1 else 0.5)

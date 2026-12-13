@@ -20,7 +20,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 import torch
 
 from az import FCNNetwork, best, load_net, searches
-from coach import lessons, practice_commentary, practice_reply
+from coach import black_winrate, lessons, practice_commentary, practice_reply
 from cloud_training import CloudTraining
 from engines import (CHECKPOINTS, GO_CUSTOM_PREFIX, GOMOKU_CUSTOM_PREFIX,
                      LEGACY_OPPONENTS, Engines, LEVELS, go_point, warm_gomoku)
@@ -2381,9 +2381,9 @@ class Desk:
                 r = self.engines.go.analyze(moves, settings["visits"], size=s.size, **options)
                 choice = min(r["moveInfos"], key=lambda m: m["order"])
                 root_info = r.get("rootInfo") or {}
-                # go_analysis.cfg 请求 reportAnalysisWinratesAs=BLACK。
-                before_wr = root_info.get("winrate")
-                after_wr = choice.get("winrate")
+                # 本机配置报告黑方视角，预装远程按行棋方报告，记录曲线前统一成黑方。
+                before_wr = black_winrate(self.engines.go, root_info.get("winrate"), s.turn)
+                after_wr = black_winrate(self.engines.go, choice.get("winrate"), s.turn)
                 from coach import _extract_go_candidates
                 cands = _extract_go_candidates(r, s.size)
                 point, extra = go_point(choice["move"], s.size), (before_wr, after_wr, cands)

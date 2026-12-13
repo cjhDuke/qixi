@@ -4,10 +4,11 @@ const byId = id => document.getElementById(id);
 const session = document.querySelector('meta[name="qixi-session"]')?.content;
 const boardView = window.createQixiBoard(byId("board"), point => {
   if (state?.mode === "review") clearVariationView();
-  runAction("place", { point });
+  placePoint(point);
 }, point => setVariationHover("board", point));
 const gameNames = { go19: "围棋", go9: "围棋", gomoku: "9 路五子棋", gomoku15: "15 路五子棋" };
 const gameLabels = { go19: "19 路围棋", go9: "9 路围棋", gomoku: "9 路五子棋", gomoku15: "15 路五子棋" };
+const boardColumns = "ABCDEFGHJKLMNOPQRST";
 const gameRules = {
   go19: "面积计分 · 白贴 7.5 点",
   go9: "面积计分 · 白贴 7.5 点",
@@ -123,6 +124,50 @@ loadLiveWinrateVisibility();
 byId("winrate-visibility-toggle")?.addEventListener("click", () => {
   setLiveWinrateVisible(!showLiveWinrate);
 });
+
+function boardPointLabel(point, size) {
+  return boardColumns[point % size] + (size - Math.floor(point / size));
+}
+
+// 五子棋落子先在本机显示，避免等待 HTTP、存档和胜率推理完成才出现棋子。
+function optimisticGomokuState(current, point) {
+  if (!current || current.mode !== "play" || !["gomoku", "gomoku15"].includes(current.game)
+      || current.ended || !Array.isArray(current.board)
+      || !Number.isInteger(point) || point < 0 || point >= current.board.length
+      || current.board[point] !== 0
+      || (current.opponent !== "本地双人"
+          && current.turn !== (current.side === "执白" ? -1 : 1))) return null;
+  const board = current.board.slice();
+  board[point] = current.turn;
+  const moves = (current.moves || 0) + 1;
+  return {
+    ...current,
+    board,
+    moves,
+    total: (current.total || 0) + 1,
+    last: point,
+    lastLabel: boardPointLabel(point, current.size),
+    turn: -current.turn,
+    status: "轮到" + (current.turn === 1 ? "白" : "黑") + "方落子",
+  };
+}
+
+async function placePoint(point) {
+  if (!state || pending || !session) return false;
+  const before = state;
+  const optimistic = optimisticGomokuState(state, point);
+  if (optimistic) {
+    state = optimistic;
+    window.QixiSound?.playStone();
+    render();
+  }
+  const ok = await runAction("place", { point });
+  if (!ok && optimistic) {
+    state = before;
+    render();
+  }
+  return ok;
+}
 
 let variationHover = null;
 let variationPinned = null;
@@ -268,7 +313,7 @@ async function refresh() {
       updateText(byId("turn-label"), "正在连接本机对局服务…");
     }
   } finally {
-    setTimeout(refresh, state?.busy ? 190 : 650);
+    setTimeout(refresh, state?.busy || state?.continuousAnalysis?.enabled ? 80 : 650);
   }
 }
 
@@ -1388,6 +1433,14 @@ function variationBlackRate(data, item) {
   return data?.color === 1 ? item.winrate : 1 - item.winrate;
 }
 
+function variationRateText(data, item) {
+  const black = variationBlackRate(data, item);
+  if (black == null) return "胜率暂无";
+  const white = data?.color === -1;
+  const rate = white ? 1 - black : black;
+  return `${white ? "白" : "黑"}胜率 ${(rate * 100).toFixed(1)}%`;
+}
+
 function setVariationHover(source, point) {
   if (point == null && variationHover?.source !== source) return;
   const data = state?.mode === "review" && mainView === "play" ? state.variationReview : null;
@@ -1530,8 +1583,7 @@ function renderVariations() {
       const name = document.createElement("span");
       name.textContent = item.label;
       const value = document.createElement("span");
-      const rate = variationBlackRate(data, item);
-      value.textContent = rate == null ? "胜率暂无" : `黑胜率 ${(rate * 100).toFixed(1)}%`;
+      value.textContent = variationRateText(data, item);
       row.append(name, value);
       row.addEventListener("pointerenter", event => {
         if (event.pointerType !== "touch") setVariationHover("list", item.point);
@@ -1571,8 +1623,7 @@ function renderVariations() {
   }
   for (const row of variationList.children) {
     const index = Number(row.dataset.index);
-    const rate = variationBlackRate(data, data.options[index]);
-    row.children[1].textContent = rate == null ? "胜率暂无" : `黑胜率 ${(rate * 100).toFixed(1)}%`;
+    row.children[1].textContent = variationRateText(data, data.options[index]);
     row.disabled = pending || (state.busy && !data.busy);
     row.setAttribute("aria-pressed", String(index === data.selected));
   }

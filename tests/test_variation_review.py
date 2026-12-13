@@ -69,6 +69,33 @@ class VariationAnalysisTests(unittest.TestCase):
         query = json.loads(engine.process.stdin.getvalue())
         self.assertEqual(query["moves"], [["B", "E5"], ["W", "B9"]])
 
+    def test_preinstalled_remote_winrates_are_converted_only_for_display(self):
+        from engines import KataGo
+        engine = KataGo()
+        engine.start = Mock()
+        engine.winrates_black = False
+        engine.process = SimpleNamespace(stdin=io.StringIO(), stdout=iter([
+            json.dumps({"id": "1", "rootInfo": {"currentPlayer": "W", "winrate": 0.7},
+                        "moveInfos": [{"move": "A9", "winrate": 0.6}]})
+        ]))
+        reply = engine.analyze([40], 2, size=9)
+        self.assertAlmostEqual(reply["rootInfo"]["winrate"], 0.7)
+        self.assertAlmostEqual(reply["moveInfos"][0]["winrate"], 0.6)
+
+        remote = SimpleNamespace(winrates_black=False)
+        local = SimpleNamespace(winrates_black=True)
+        self.assertAlmostEqual(coach.black_winrate(remote, 0.7, -1), 0.3)
+        self.assertAlmostEqual(coach.black_winrate(remote, 0.7, 1), 0.7)
+        self.assertAlmostEqual(coach.black_winrate(local, 0.7, -1), 0.7)
+        self.assertAlmostEqual(coach._black_root_rate(
+            {"rootInfo": {"winrate": 0.7}}, reports_black=False, turn=-1), 0.3)
+        state = replay("go", [40], 9)[-1]
+        analysis = {"moveInfos": [{"order": 0, "move": "A9", "winrate": 0.7, "pv": ["A9"]}]}
+        remote_options = coach._go_position_variations(state, analysis, 1, reports_black=False)
+        local_options = coach._go_position_variations(state, analysis, 1, reports_black=True)
+        self.assertAlmostEqual(remote_options[0]["winrate"], 0.7)
+        self.assertAlmostEqual(local_options[0]["winrate"], 0.3)
+
     def test_go_stream_terminates_old_query_and_drains_its_final_reply(self):
         from engines import KataGo
         engine = KataGo()
@@ -91,7 +118,7 @@ class VariationAnalysisTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "模型任务已停止"):
             engine.analyze([40], 100000, size=9, cancelled=lambda: stopped["value"], progress=receive)
         query, command = [json.loads(line) for line in engine.process.stdin.getvalue().splitlines()]
-        self.assertEqual(query["reportDuringSearchEvery"], 0.5)
+        self.assertEqual(query["reportDuringSearchEvery"], 0.05)
         self.assertNotIn("overrideSettings", query)
         self.assertEqual(command, {"id": "stop-1", "action": "terminate", "terminateId": "1"})
         self.assertEqual(len(samples), 1)
