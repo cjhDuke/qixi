@@ -19,6 +19,7 @@ from remote_compute import clean_training_snapshot
 from rules import Position
 from training import REPORT_LIMIT, Training
 from training_evaluation import TrainingEvaluation
+import training_profile
 import web_host
 
 
@@ -37,7 +38,8 @@ class TrainingTests(unittest.TestCase):
             service = Training(Path(output))
             self.addCleanup(service.close)
             with patch("training.GAMES", 1), patch("training.VISITS", 2), \
-                    patch("training.GATE_MIN_RATE", 0):
+                    patch("training.GATE_MIN_RATE", 0), \
+                    patch.object(training_profile, "sample_sizes", return_value=[9]):
                 service.start(1)
                 state = self.until_terminal(service)
             self.assertEqual(state["phase"], "finished")
@@ -46,22 +48,21 @@ class TrainingTests(unittest.TestCase):
             self.assertEqual([m["round"] for m in state["metrics"]], [1])
             self.assertGreater(state["metrics"][0]["policy"], 0)
             self.assertEqual(len(state["board"]), 81)
+            self.assertEqual(state["boardSize"], 9)
             self.assertIsNotNone(state["last"])
+            self.assertEqual(state["gameId"], "1-0")
+            self.assertGreater(state["ply"], 0)
+            self.assertEqual(state["round"], 1)
+            self.assertEqual(state["completedInRound"], 1)
+            self.assertEqual(state["trainingSizes"], [9, 10, 11, 12, 13, 14, 15])
+            self.assertEqual(state["gamesBySize"][9], 1)
             learning = state["learning"]
             self.assertEqual((learning["stage"], learning["round"], learning["games"]), ("complete", 1, 1))
             self.assertEqual(learning["batch"], learning["batches"])
             self.assertEqual(learning["positions"], state["samples"])
             self.assertEqual(sum(learning["targets"]), state["samples"])
-            trace = learning["example"]
-            self.assertEqual((trace["move"], trace["visits"]), (state["last"], 2))
-            self.assertEqual(trace["ply"], sum(point != 0 for point in state["board"]))
-            self.assertEqual(trace["ply"] - state["samples"], 4)
-            self.assertIn(trace["target"], (-1, 0, 1))
-            chosen = next(row for row in trace["candidates"] if row["move"] == trace["move"])
-            self.assertGreater(chosen["visits"], 0)
-            self.assertEqual(state["board"][trace["move"]], trace["turn"])
             learner = state["learner"]
-            self.assertEqual(learner["architecture"], {"width": 32, "blocks": 2})
+            self.assertEqual(learner["architecture"], {"arch": "fcn", "width": 32, "blocks": 2})
             self.assertEqual(learner["device"], "cpu")
             self.assertEqual(learner["learningRate"], 0.002)
             self.assertEqual(learner["checkpointRound"], 1)
@@ -74,8 +75,17 @@ class TrainingTests(unittest.TestCase):
             self.assertGreater(learner["latestBatch"]["policy"], 0)
             paths = list(Path(output).glob("*.pt"))
             self.assertEqual(len(paths), 1)
-            _, checkpoint_round = load_net(paths[0])
+            saved, checkpoint_round = load_net(paths[0])
             self.assertEqual(checkpoint_round, 1)
+            self.assertIsNone(saved.board_size)
+            payload = torch.load(paths[0], weights_only=True)
+            self.assertEqual(payload["formatVersion"], 2)
+            self.assertEqual(payload["rules"], "freestyle")
+            self.assertEqual(payload["profileId"], "gomoku-mixed-v1")
+            self.assertEqual(payload["config"]["arch"], "fcn")
+            self.assertEqual(payload["trainedSizes"], [9])
+            self.assertEqual(payload["gamesBySize"]["9"], 1)
+            self.assertNotIn("boardSize", payload)
             self.assertFalse(list(Path(output).glob("*.tmp")))
             restored = Training(Path(output)).reports()
             self.assertEqual(len(restored), 1)
@@ -86,6 +96,10 @@ class TrainingTests(unittest.TestCase):
             self.assertEqual(report["metrics"], state["metrics"])
             self.assertEqual(report["checkpoint"], state["checkpoint"])
             self.assertEqual(report["location"], "local")
+            self.assertEqual(report["profileId"], "gomoku-mixed-v1")
+            self.assertEqual(report["trainingSizes"], [9, 10, 11, 12, 13, 14, 15])
+            self.assertEqual(report["gamesBySize"]["9"], 1)
+            self.assertNotIn("boardSize", report)
             self.assertTrue((Path(output) / Path(report["manifest"]).name).is_file())
 
     def test_remote_snapshots_flow_into_training_view(self):
@@ -119,7 +133,8 @@ class TrainingTests(unittest.TestCase):
             with patch("training.GAMES", 1), patch("training.VISITS", 1), \
                     patch("training.gate_match", return_value="W" * 12), \
                     patch("training.benchmark_games", return_value="D" * 12), \
-                    patch("training.random_benchmark_games", return_value="W" * 12):
+                    patch("training.random_benchmark_games", return_value="W" * 12), \
+                    patch.object(training_profile, "sample_sizes", return_value=[15]):
                 service.start(1, board_size=15)
                 state = self.until_terminal(service)
             self.assertEqual((state["phase"], state["boardSize"]), ("finished", 15))
@@ -128,15 +143,19 @@ class TrainingTests(unittest.TestCase):
             checkpoint = Path(output) / f"{state['runId']}-latest.pt"
             saved, checkpoint_round = load_net(checkpoint)
             self.assertEqual(checkpoint_round, 1)
-            self.assertEqual((saved.board_size, torch.load(checkpoint, weights_only=True)["rules"]),
-                             (15, "freestyle-15"))
+            payload = torch.load(checkpoint, weights_only=True)
+            self.assertEqual((saved.board_size, payload["rules"]), (None, "freestyle"))
+            self.assertEqual(payload["formatVersion"], 2)
+            self.assertNotIn("boardSize", payload)
             report, = Training(Path(output)).reports()
-            self.assertEqual(report["boardSize"], 15)
+            self.assertNotIn("boardSize", report)
+            self.assertEqual(report["trainingSizes"], [9, 10, 11, 12, 13, 14, 15])
+            self.assertEqual(report["gamesBySize"]["15"], 1)
             self.assertEqual(report["architecture"]["arch"], "fcn")
             evaluation = TrainingEvaluation(service)
             self.addCleanup(evaluation.close)
             model = next(item for item in evaluation.models() if item.get("runId") == report["id"])
-            self.assertEqual((model["boardSize"], tuple(model["sizes"])), (15, (9, 15)))
+            self.assertEqual((model["boardSize"], tuple(model["sizes"])), (9, (9, 15)))
 
     def test_optional_remote_learning_validation(self):
         payload = {"phase": "running", "rounds": 1, "games": 0, "samples": 0,

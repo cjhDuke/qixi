@@ -1,5 +1,6 @@
 """Bounded local self-play training, independent of the active game and its models."""
 from collections import deque
+from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
 from heapq import nlargest
@@ -23,6 +24,10 @@ from torch.nn import functional as F
 from az import FCNNetwork, Network, best, encode, load_net, searches
 from compute_metrics import ComputeMetrics
 from rules import Position, RULES, rules_for
+import training_profile
+import training_rating
+import training_selfplay
+import training_update
 
 
 MAX_ROUNDS = 20
@@ -69,6 +74,10 @@ RATING_VERSION = 2
 BUILTINS = Path(__file__).resolve().parent / "models" / "gomoku-checkpoints"
 REFERENCE = BUILTINS / "round-00200.pt"
 BUILTIN_OPPONENTS = {20: "初级 · 第20轮", 80: "中级 · 第80轮", 200: "高级 · 第200轮"}
+PROFILE_ID = training_profile.PROFILE_ID
+TRAINING_SIZES = training_profile.TRAINING_SIZES
+PLAYABLE_SIZES = training_profile.PLAYABLE_SIZES
+BATCH_SIZE = training_update.BATCH_SIZE
 
 
 def _board(size):
@@ -116,6 +125,29 @@ def move_temperature(plies, board_size):
     return 1.0 if plies < TEMPERATURE_PLIES[board_size] else 0.0
 
 
+@contextmanager
+def _visit_budget():
+    """Let tests and low-budget callers override the frozen mixed-training visits."""
+    original_profile = training_profile.search_visits
+    original_rating = training_rating.RATING_VISITS
+    changed_profile = VISITS != training_profile.CPU_VISITS
+    changed_rating = VISITS < original_rating
+    if changed_profile:
+        def profile_visits(net, size):
+            parameter = next(iter(net.parameters()), None) if net is not None else None
+            if getattr(getattr(parameter, "device", None), "type", None) == "cuda":
+                return original_profile(net, size)
+            return int(VISITS)
+        training_profile.search_visits = profile_visits
+    if changed_rating:
+        training_rating.RATING_VISITS = int(VISITS)
+    try:
+        yield
+    finally:
+        training_profile.search_visits = original_profile
+        training_rating.RATING_VISITS = original_rating
+
+
 def _score_rate(results):
     return (results.count("W") + results.count("D") / 2) / len(results) if results else None
 
@@ -146,7 +178,7 @@ def paired_games(candidate, baseline, openings, visits, cancelled, board_size=DE
                "plies": sum(stone != 0 for stone in position.board)}
 
 
-def gate_match(candidate, previous, cancel, board_size=DEFAULT_BOARD_SIZE):
+def _legacy_gate_match(candidate, previous, cancel, board_size=DEFAULT_BOARD_SIZE):
     outcomes = {"win": "W", "draw": "D", "loss": "L"}
     results = ""
     rated, extra = openings_for(board_size)
@@ -160,6 +192,18 @@ def gate_match(candidate, previous, cancel, board_size=DEFAULT_BOARD_SIZE):
         if GATE_MIN_RATE == 0 or abs(points - len(results) / 2) > 2:
             break
     return results
+
+
+def _mixed_net(net):
+    """New mixed-training networks have no single fixed board size."""
+    return isinstance(net, FCNNetwork) and getattr(net, "board_size", None) is None
+
+
+def gate_match(candidate, previous, cancel, board_size=DEFAULT_BOARD_SIZE):
+    """Use the mixed-size gate for FCN candidates; keep legacy callers working."""
+    if _mixed_net(candidate):
+        return training_rating.gate_match(candidate, previous, cancel)
+    return _legacy_gate_match(candidate, previous, cancel, board_size)
 
 
 def _selfplay_health(positions, board_size):
@@ -185,6 +229,9 @@ def performance(results, anchor=RATING_REFERENCE):
 
 
 def benchmark_games(net, reference, cancel, board_size=DEFAULT_BOARD_SIZE):
+    """Benchmark a mixed-size FCN, retaining the archived 9/15 calibration path."""
+    if _mixed_net(net):
+        return training_rating.benchmark_games(net, reference, cancel)
     games = paired_games(net, reference, openings_for(board_size)[0], RATING_VISITS, cancel, board_size)
     return "".join(game["result"][0].upper() for game in games)
 
@@ -229,12 +276,17 @@ def random_games(net, cancel, openings=None, visits=RATING_VISITS, board_size=DE
 
 def random_benchmark_games(net, cancel, openings=None, visits=RATING_VISITS,
                            board_size=DEFAULT_BOARD_SIZE):
+    if _mixed_net(net) and openings is None and board_size == DEFAULT_BOARD_SIZE:
+        games = training_rating.random_games(net, cancel)
+        return "".join(game["result"][0].upper() for game in games)
     games = random_games(net, cancel, openings, visits, board_size)
     return "".join(game["result"][0].upper() for game in games)
 
 
 def replay_sample(data, replay, rng):
     """Sample across the entire window of self-play by incumbent models."""
+    if isinstance(data, dict):
+        return training_update.replay_sample(data, replay, rng)
     recent = [sample for older in replay for sample in older]
     if not recent:
         return data, 0
@@ -497,10 +549,39 @@ def _clean_report(data, name):
     stamp, run_id = REPORT_NAME.fullmatch(name).groups()
     if not isinstance(data, dict) or data.get("id") != run_id:
         raise ValueError("Invalid report ID")
-    board_size = data.get("boardSize", DEFAULT_BOARD_SIZE)
-    if type(board_size) is not int or board_size not in BOARD_SIZES:
-        raise ValueError("Invalid board size")
-    cells = board_size * board_size
+    board_size = data.get("boardSize")
+    raw_sizes = data.get("trainingSizes")
+    if raw_sizes is None:
+        board_size = DEFAULT_BOARD_SIZE if board_size is None else board_size
+        if type(board_size) is not int or board_size not in BOARD_SIZES:
+            raise ValueError("Invalid board size")
+        training_sizes = [board_size]
+    else:
+        if (not isinstance(raw_sizes, list) or not 1 <= len(raw_sizes) <= len(TRAINING_SIZES)
+                or any(type(size) is not int or size not in TRAINING_SIZES for size in raw_sizes)
+                or len(set(raw_sizes)) != len(raw_sizes)):
+            raise ValueError("Invalid training sizes")
+        training_sizes = sorted(raw_sizes)
+        if board_size is not None and (type(board_size) is not int or board_size not in BOARD_SIZES):
+            raise ValueError("Invalid board size")
+    cells = max(training_sizes) ** 2
+    profile_id = data.get("profileId")
+    if profile_id is not None and (not isinstance(profile_id, str) or not profile_id.isprintable()
+                                   or not 1 <= len(profile_id) <= 64):
+        raise ValueError("Invalid training profile")
+    raw_games_by_size = data.get("gamesBySize")
+    games_by_size = {}
+    if raw_games_by_size is not None:
+        if not isinstance(raw_games_by_size, dict) or len(raw_games_by_size) > len(TRAINING_SIZES):
+            raise ValueError("Invalid games by size")
+        for key, value in raw_games_by_size.items():
+            if isinstance(key, str) and key.isdigit():
+                key = int(key)
+            if type(key) is not int or key not in TRAINING_SIZES:
+                raise ValueError("Invalid games by size")
+            if type(value) is not int or value < 0:
+                raise ValueError("Invalid games by size")
+            games_by_size[str(key)] = value
     architecture = None
     raw_architecture = data.get("architecture")
     if raw_architecture is not None:
@@ -529,12 +610,18 @@ def _clean_report(data, name):
         if (not isinstance(label, str) or not label.lower().endswith(".pt")
                 or Path(label).name != label or len(label) > 255 or not label.isprintable()):
             raise ValueError("Invalid weight name")
-        return {"kind": "upload", "id": run_id, "label": label, "status": "finished",
-                "startedAt": data["startedAt"], "finishedAt": data["finishedAt"],
-                "sourceRound": bounded(data["sourceRound"], 0, 10**9), "location": "local",
-                "boardSize": board_size, **({"architecture": architecture} if architecture else {}),
-                "compute": "本机", "checkpoint": f"{OUTPUT_RELATIVE}{run_id}-latest.pt",
-                "manifest": f"{OUTPUT_RELATIVE}{name}", "metrics": [], "completedRounds": 1}
+        report = {"kind": "upload", "id": run_id, "label": label, "status": "finished",
+                  "startedAt": data["startedAt"], "finishedAt": data["finishedAt"],
+                  "sourceRound": bounded(data["sourceRound"], 0, 10**9), "location": "local",
+                  **({"boardSize": board_size} if board_size is not None else {}),
+                  **({"architecture": architecture} if architecture else {}),
+                  "compute": "本机", "checkpoint": f"{OUTPUT_RELATIVE}{run_id}-latest.pt",
+                  "manifest": f"{OUTPUT_RELATIVE}{name}", "metrics": [], "completedRounds": 1}
+        if profile_id is not None:
+            report["profileId"] = profile_id
+        if raw_sizes is not None:
+            report["trainingSizes"] = training_sizes
+        return report
 
     status = data["status"]
     if status not in ("finished", "cancelled", "failed"):
@@ -586,19 +673,69 @@ def _clean_report(data, name):
     best_only = data.get("bestOnly") is True
     selected = best_round(metrics) if best_only else max(
         (row["round"] for row in cleaned if row.get("accepted") is not False), default=0)
-    return {**({"retrieved": True} if location == "local" and compute != "本机" else {}),
-            **({"bestOnly": True} if best_only else {}),
-            **({"seed": seed} if seed else {}), **({"seedName": label} if label else {}),
-            **({"seedRating": seed_rating} if seed_rating is not None else {}),
-            "id": run_id, "startedAt": data["startedAt"],
-            "finishedAt": data["finishedAt"], "status": status,
-            "boardSize": board_size, **({"architecture": architecture} if architecture else {}),
-            "rounds": rounds, "completedRounds": count,
-            "checkpointRound": selected if checkpoint else 0,
-            "games": bounded(data["games"], 0, count * GAMES),
-            "samples": bounded(data["samples"], 0, count * GAMES * cells), "metrics": metrics,
-            "elapsed": elapsed, "compute": compute, "location": location, "checkpoint": checkpoint,
-            "manifest": f"{OUTPUT_RELATIVE}{name}"}
+    games = bounded(data["games"], 0, count * GAMES)
+    if raw_games_by_size is None:
+        games_by_size = {str(training_sizes[0]): games}
+    report = {**({"retrieved": True} if location == "local" and compute != "本机" else {}),
+              **({"bestOnly": True} if best_only else {}),
+              **({"seed": seed} if seed else {}), **({"seedName": label} if label else {}),
+              **({"seedRating": seed_rating} if seed_rating is not None else {}),
+              "id": run_id, "startedAt": data["startedAt"],
+              "finishedAt": data["finishedAt"], "status": status,
+              **({"boardSize": board_size} if board_size is not None else {}),
+              **({"architecture": architecture} if architecture else {}),
+              "rounds": rounds, "completedRounds": count,
+              "checkpointRound": selected if checkpoint else 0,
+              "trainingSizes": training_sizes, "gamesBySize": games_by_size,
+              "games": games,
+              "samples": bounded(data["samples"], 0, count * GAMES * cells), "metrics": metrics,
+              "elapsed": elapsed, "compute": compute, "location": location, "checkpoint": checkpoint,
+              "manifest": f"{OUTPUT_RELATIVE}{name}"}
+    if profile_id is not None:
+        report["profileId"] = profile_id
+    return report
+
+
+def _sample_size(planes):
+    array = np.asarray(planes)
+    if array.ndim == 3 and array.shape[-1] == array.shape[-2]:
+        return int(array.shape[-1])
+    return DEFAULT_BOARD_SIZE
+
+
+def _bucket_samples(samples):
+    """Normalize a per-size sample mapping or a legacy flat sample list."""
+    if isinstance(samples, dict):
+        return {int(size): list(items) for size, items in samples.items() if items}
+    buckets = {}
+    for planes, policy, value in samples or ():
+        buckets.setdefault(_sample_size(planes), []).append((planes, policy, value))
+    return buckets
+
+
+def _normalize_round_data(result):
+    """Accept the mixed round tuple or a legacy ``(samples, health)`` patch."""
+    if result is None:
+        return None
+    if not isinstance(result, (tuple, list)):
+        raise ValueError("训练轮次数据格式无效")
+    if len(result) == 3:
+        samples, health, counts = result
+    elif len(result) == 2:
+        samples, health = result
+        counts = {}
+    else:
+        raise ValueError("训练轮次数据格式无效")
+    samples = _bucket_samples(samples)
+    counts = {int(size): int(count or 0) for size, count in (counts or {}).items()}
+    if not counts:
+        total = (int((health or {}).get("blackWins", 0)) +
+                 int((health or {}).get("whiteWins", 0)) +
+                 int((health or {}).get("draws", 0)))
+        if samples:
+            counts[next(iter(samples))] = total
+    counts = {size: counts.get(size, 0) for size in TRAINING_SIZES}
+    return samples, health or {}, counts
 
 
 class Training:
@@ -637,16 +774,16 @@ class Training:
         if type(rounds) is not int or not 1 <= rounds <= MAX_ROUNDS:
             raise ValueError("训练轮数须为 1–20 的整数。")
         loaded = load_net(seed)[0] if seed else None
+        if loaded is not None and not isinstance(loaded, FCNNetwork):
+            raise ValueError("混训只接受全卷积（FCN）起始权重，请改选新版自训模型或从零训练。")
         if board_size is None:
-            board_size = getattr(loaded, "board_size", DEFAULT_BOARD_SIZE) if loaded else DEFAULT_BOARD_SIZE
+            board_size = DEFAULT_BOARD_SIZE
         if type(board_size) is not int or board_size not in BOARD_SIZES:
             raise ValueError("训练棋盘尺寸须为 9 或 15。")
-        if board_size == 15 and loaded is not None and not isinstance(loaded, FCNNetwork):
-            raise ValueError("15 路训练需要全卷积权重，请改选内置或 15 路自训模型。")
         if seed_rating is None:
-            seed_rating = (RATING_REFERENCE if board_size == 15 else
-                           next((model["rating"] for model in builtin_models()
-                                 if seed is not None and seed == BUILTINS / model["file"]), RATING_ANCHOR))
+            seed_rating = next((model["rating"] for model in builtin_models()
+                                if seed is not None and seed == BUILTINS / model["file"]),
+                               RATING_ANCHOR)
         if type(seed_rating) is not int or not RATING_MIN <= seed_rating <= RATING_MAX:
             raise ValueError("无效的起始 Elo。")
         with self.lock:
@@ -663,9 +800,14 @@ class Training:
                 self.draft = tempfile.TemporaryDirectory(dir=self.output, prefix=".draft-")
                 self.work_dir = Path(self.draft.name)
             self.cancel.clear()
-            self.state = {"phase": "running", "rounds": rounds, "games": 0, "samples": 0,
-                          "metrics": [], "board": [0] * (board_size * board_size),
-                          "boardSize": board_size, "last": None,
+            self.state = {"phase": "running", "profileId": PROFILE_ID,
+                          "trainingSizes": list(TRAINING_SIZES),
+                          "playableSizes": list(PLAYABLE_SIZES), "rounds": rounds,
+                          "round": 1, "completedInRound": 0,
+                          "games": 0, "samples": 0, "metrics": [],
+                          "board": [0] * (board_size * board_size),
+                          "boardSize": board_size, "gameId": "", "ply": 0, "last": None,
+                          "gamesBySize": {size: 0 for size in TRAINING_SIZES},
                           "checkpoint": "", "elapsed": 0,
                           "ratingAnchor": RATING_ANCHOR, "seedRating": seed_rating,
                           "learning": {"stage": "prepare", "round": 1}, "learner": None}
@@ -691,9 +833,13 @@ class Training:
         return self.snapshot()
 
     def _reset_state(self):
-        self.state = {"phase": "idle", "rounds": 0, "games": 0, "samples": 0,
-                      "metrics": [], "board": [], "boardSize": 0, "last": None, "checkpoint": "",
-                      "elapsed": 0, "learning": None, "learner": None}
+        self.state = {"phase": "idle", "profileId": PROFILE_ID,
+                      "trainingSizes": [], "playableSizes": list(PLAYABLE_SIZES),
+                      "rounds": 0, "round": 0, "completedInRound": 0,
+                      "games": 0, "samples": 0, "metrics": [], "board": [],
+                      "boardSize": 0, "gameId": "", "ply": 0, "last": None,
+                      "gamesBySize": {}, "checkpoint": "", "elapsed": 0,
+                      "learning": None, "learner": None}
 
     def forget_saved(self, run_id, whole_run):
         with self.lock:
@@ -739,12 +885,15 @@ class Training:
             if not all(torch.isfinite(item).all() for item in outputs):
                 raise ValueError("Invalid model output")
         board_size = getattr(model, "board_size", DEFAULT_BOARD_SIZE)
+        training_sizes = list(TRAINING_SIZES) if board_size is None else [board_size]
         run_id = uuid4().hex[:12]
         now = datetime.now(timezone.utc)
         stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
         name = f"{now:%Y%m%d%H%M%S}-{run_id}-result.json"
         report = _clean_report(dict(kind="upload", label=source.name, sourceRound=index,
                                     boardSize=board_size, architecture=dict(model.config),
+                                    trainingSizes=training_sizes,
+                                    profileId=PROFILE_ID if board_size is None else None,
                                     id=run_id, startedAt=stamp, finishedAt=stamp), name)
         self.output.mkdir(parents=True, exist_ok=True)
         with (self.output / f"{run_id}-latest.pt").open("xb") as file:
@@ -795,7 +944,10 @@ class Training:
         temporary = path.with_suffix(".tmp")
         checkpoint = self.state["checkpoint"].removeprefix("远程：")
         report = {key: self.state[key] for key in ("rounds", "games", "samples", "metrics", "elapsed", "compute")}
-        report["boardSize"] = self.state.get("boardSize", DEFAULT_BOARD_SIZE)
+        report["profileId"] = self.state.get("profileId", PROFILE_ID)
+        report["trainingSizes"] = list(self.state.get("trainingSizes") or TRAINING_SIZES)
+        report["gamesBySize"] = {str(size): int(count) for size, count in
+                                 (self.state.get("gamesBySize") or {}).items()}
         learner = self.state.get("learner")
         if learner and isinstance(learner.get("architecture"), dict):
             report["architecture"] = dict(learner["architecture"])
@@ -967,95 +1119,77 @@ class Training:
             raise ValueError("远端训练结果不完整")
         return latest
 
-    def _round_data(self, net, rng, started, board_size=DEFAULT_BOARD_SIZE):
-        cells = board_size * board_size
-        openings = selfplay_openings(board_size)
-        positions = []
-        opening_plies = []
-        for index in range(GAMES):
-            if index % len(openings) == 0:
-                opening_order = rng.permutation(len(openings))
-            opening = _transform_opening(openings[opening_order[index % len(openings)]], board_size,
-                                         int(rng.integers(8)))
-            opening_plies.append(len(opening))
-            position = Position(board=_board(board_size))
-            for point in opening:
-                position = position.play(point)
-            positions.append(position)
-        histories = [[] for _ in positions]
-        example = None
+    def _round_data(self, net, rng, started, round_index=1):
+        """Plan and play one mixed-size round, returning per-size samples."""
         with self.lock:
-            previous = self.state["learner"]
+            base_games = {int(key): int(value) for key, value in
+                          (self.state.get("gamesBySize") or {}).items()}
+            base_learning = dict(self.state.get("learning") or {})
+            learner = self.state.get("learner")
+            base_learner = dict(learner or {})
         round_started = time.monotonic()
-        net.eval()
-        while not all(position.ended for position in positions):
-            if self.cancel.is_set():
-                return None
-            active = [i for i, position in enumerate(positions) if not position.ended]
-            # 每手都加根噪声；温度只控制前若干手的落子采样。
-            roots = searches(net, [positions[i] for i in active], _search_visits(net, board_size),
-                             rng, prior_temperature=SELF_PLAY_PRIOR_TEMPERATURE,
-                             noise_total=SELF_PLAY_NOISE_TOTAL)
-            for i, root in zip(active, roots):
-                position = positions[i]
-                policy = np.zeros(cells, dtype=np.float32)
-                for move, child in root.children.items():
-                    policy[move] = child.count
-                policy /= policy.sum()
-                temperature = move_temperature(opening_plies[i] + len(histories[i]), board_size)
-                if temperature == 0:
-                    move = best(root)
-                else:
-                    weights = policy if temperature == 1 else policy ** (1.0 / temperature)
-                    weights = weights / weights.sum()
-                    move = int(rng.choice(cells, p=weights))
-                histories[i].append((encode(position), policy, position.turn))
-                positions[i] = position.play(move)
-                if i == 0:
-                    ordered = sorted(root.children, key=lambda p: (-root.children[p].count,
-                                                                    -root.children[p].prior, p))
-                    top = ordered[:5]
-                    if move not in top:
-                        top = [*top[:4], move]
-                    example = {
-                        "move": move, "ply": sum(stone != 0 for stone in positions[0].board),
-                        "turn": position.turn,
-                        "value": float(root.value), "visits": sum(child.count for child in root.children.values()),
-                        "target": position.turn * positions[0].result if positions[0].ended else None,
-                        "candidates": [{"move": p, "prior": float(root.children[p].prior),
-                                        "visits": root.children[p].count} for p in top],
-                    }
+        plan = training_selfplay.plan_round(rng, round_index, count=GAMES)
+
+        def publish(partial):
+            counts = {size: int((partial.get("gamesBySize") or {}).get(size, 0) or 0)
+                      for size in TRAINING_SIZES}
+            cumulative = {size: base_games.get(size, 0) + counts[size]
+                          for size in TRAINING_SIZES}
+            state_learning = partial.get("learning") or {}
+            positions = int(state_learning.get("positions", 0) or 0)
             now = time.monotonic()
-            produced = sum(map(len, histories))
-            selfplay_seconds = previous["selfPlaySeconds"] + (now - round_started)
-            generated = previous["generatedPositions"] + produced
+            generated = int(base_learner.get("generatedPositions", 0) or 0) + positions
+            seconds = float(base_learner.get("selfPlaySeconds", 0) or 0) + (now - round_started)
             with self.lock:
-                self.state.update(board=list(positions[0].board), last=example["move"],
-                                  elapsed=int(now - started),
-                                  learning={**self.state["learning"], "example": example,
-                                            "games": sum(position.ended for position in positions),
-                                            "positions": produced},
-                                  learner={**self.state["learner"], "generatedPositions": generated,
-                                           "selfPlaySeconds": selfplay_seconds,
-                                           "positionsPerSecond": generated / selfplay_seconds if selfplay_seconds else None})
+                self.state.update(
+                    board=list(partial.get("board") or self.state.get("board") or []),
+                    boardSize=partial.get("boardSize", self.state.get("boardSize", 0)),
+                    gameId=str(partial.get("gameId", "")),
+                    ply=int(partial.get("ply", 0) or 0),
+                    last=partial.get("last"),
+                    gamesBySize=cumulative,
+                    completedInRound=sum(counts.values()),
+                    games=sum(cumulative.values()),
+                    elapsed=int(now - started),
+                    learning={**base_learning, "stage": "selfplay", "round": round_index,
+                              "games": sum(counts.values()), "gameTotal": GAMES,
+                              "positions": positions, "gamesBySize": counts},
+                )
+                if learner is not None:
+                    self.state["learner"] = {
+                        **base_learner, "generatedPositions": generated,
+                        "selfPlaySeconds": seconds,
+                        "positionsPerSecond": generated / seconds if seconds else None,
+                    }
+
+        with _visit_budget():
+            result = training_selfplay.play_round(net, plan, rng, self.cancel, publish)
+        if result is None:
+            return None
         self._learning(stage="samples")
-        samples = [(board, policy, turn * final.result)
-                   for final, history in zip(positions, histories)
-                   for board, policy, turn in history]
-        return samples, _selfplay_health(positions, board_size)
+        samples = {int(size): list(items) for size, items in
+                   (result.get("samples") or {}).items() if items}
+        counts = {int(size): int(count or 0) for size, count in
+                  (result.get("gamesBySize") or {}).items()}
+        health = result.get("health") or {
+            "blackWins": 0, "whiteWins": 0, "draws": 0,
+            "averagePlies": 0.0, "healthy": False,
+        }
+        return samples, health, counts
 
     def _run(self, rounds, seed=None, board_size=DEFAULT_BOARD_SIZE):
         started = time.monotonic()
         phase = "finished"
-        cells = board_size * board_size
         try:
             rng = np.random.default_rng()
             net = (load_net(seed, self.device)[0] if seed else
-                   (FCNNetwork(width=32, blocks=2) if board_size == 15 else Network(width=32, blocks=2)).to(self.device))
+                   FCNNetwork(width=32, blocks=2).to(self.device))
+            if not isinstance(net, FCNNetwork):
+                raise ValueError("混训只接受全卷积（FCN）网络")
+            net.board_size = None
             reference = load_net(REFERENCE, self.device)[0] if REFERENCE.is_file() else None
-            reference_rating = (RATING_REFERENCE if board_size == 15 else
-                                next((model["rating"] for model in builtin_models() if model["round"] == 200),
-                                     RATING_REFERENCE))
+            reference_rating = next((model["rating"] for model in builtin_models()
+                                     if model["round"] == 200), RATING_REFERENCE)
             with self.lock:
                 seed_rating = self.state["seedRating"]
             learning_rate = FINE_TUNE_LR if seed else SCRATCH_LR
@@ -1072,163 +1206,177 @@ class Training:
             metrics = []
             sample_count = updates = accepted_round = 0
             replay = deque(maxlen=REPLAY_ROUNDS)
+            games_by_size = {size: 0 for size in TRAINING_SIZES}
+            trained_sizes = set()
             # A candidate that already swept the random baseline keeps that result; the gate
             # still prevents a weaker model from being promoted.
             random_baseline = None
-            for index in range(1, rounds + 1):
-                self._update(board=[0] * cells, last=None, learning={
-                    "stage": "selfplay", "round": index, "games": 0, "gameTotal": GAMES,
-                    "positions": 0, "batches": 0, "batch": 0, "example": None,
-                })
-                round_data = self._round_data(previous, rng, started, board_size)
-                if round_data is None or self.cancel.is_set():
-                    break
-                data, selfplay = round_data
-                net.train()
-                if seed:
-                    freeze_batch_norm(net)
-                training_data, replay_count = replay_sample(data, replay, rng)
-                replay.append(data)
-                policy_total, value_total = 0.0, 0.0
-                groups = np.array_split(rng.permutation(len(training_data)),
-                                        (len(training_data) + 63) // 64)
-                endings = [result for _, _, result in data]
-                targets = [endings.count(result) for result in (-1, 0, 1)]
-                self._learning(stage="update", batches=len(groups), targets=targets, replay=replay_count)
-                for batch, group in enumerate(groups, 1):
+            with _visit_budget():
+                for index in range(1, rounds + 1):
+                    self._update(round=index, completedInRound=0, gameId="", ply=0,
+                                 gamesBySize=dict(games_by_size), learning={
+                                     "stage": "selfplay", "round": index, "games": 0,
+                                     "gameTotal": GAMES, "positions": 0, "batches": 0,
+                                     "batch": 0, "example": None,
+                                 })
+                    round_data = self._round_data(previous, rng, started, index)
+                    normalized = _normalize_round_data(round_data)
+                    if normalized is None or self.cancel.is_set():
+                        break
+                    data, selfplay, round_counts = normalized
+                    for size, count in round_counts.items():
+                        games_by_size[size] = games_by_size.get(size, 0) + count
+                    trained_sizes.update(size for size, items in data.items() if items)
+                    net.train()
+                    if seed:
+                        freeze_batch_norm(net)
+                    training_data, replay_count = replay_sample(data, replay, rng)
+                    training_data = _bucket_samples(training_data)
+                    replay.append(data)
+                    batches = training_update.make_batches(training_data, rng, batch_size=BATCH_SIZE)
+                    sample_total = sum(len(items) for _, items in batches)
+                    endings = [value for items in data.values() for _, _, value in items]
+                    targets = [sum(1 for value in endings if value < 0),
+                               sum(1 for value in endings if value == 0),
+                               sum(1 for value in endings if value > 0)]
+                    self._learning(stage="update", batches=len(batches), targets=targets,
+                                   replay=replay_count)
+                    policy_total = value_total = 0.0
+
+                    def on_batch(batch, total, policy_loss, value_loss):
+                        nonlocal updates
+                        updates += 1
+                        with self.lock:
+                            self.state.update(
+                                learning={**self.state["learning"], "batch": batch},
+                                learner={**self.state["learner"], "updates": updates,
+                                         "latestBatch": {"round": index, "batch": batch,
+                                                         "policy": policy_loss,
+                                                         "value": value_loss}})
+
+                    policy_total, value_total = training_update.train_batches(
+                        net, optimizer, batches, rng, on_batch=on_batch, cancel=self.cancel)
                     if self.cancel.is_set():
                         break
-                    boards, policies, results = zip(*(training_data[i] for i in group))
-                    planes, targets_policy = augment_batch(boards, policies, rng)
-                    logits, values = net(torch.from_numpy(planes).to(self.device))
-                    policy_loss = -(torch.from_numpy(targets_policy).to(self.device) * logits.log_softmax(1)).sum(1).mean()
-                    value_loss = F.mse_loss(values, torch.tensor(results, dtype=torch.float32, device=self.device))
-                    loss = policy_loss + value_loss
-                    if not torch.isfinite(loss).item():
-                        raise ValueError("Non-finite training loss")
-                    optimizer.zero_grad()
-                    loss.backward()
-                    optimizer.step()
-                    policy_batch, value_batch = policy_loss.item(), value_loss.item()
-                    policy_total += policy_batch * len(group)
-                    value_total += value_batch * len(group)
-                    updates += 1
+                    self._learning(stage="evaluate")
+                    gate = gate_match(net.eval(), previous, self.cancel)
+                    gate_rate = None
+                    gate_black = gate_white = None
+                    accepted = True
+                    if gate is not None and not self.cancel.is_set():
+                        gate_rate = _score_rate(gate)
+                        gate_black = _score_rate(gate[0::2])
+                        gate_white = _score_rate(gate[1::2])
+                        accepted = GATE_MIN_RATE == 0 or gate_rate >= GATE_MIN_RATE
+                    cancelled = self.cancel.is_set() or gate is None
+                    if cancelled and self.manual_submit:
+                        break
+                    save_candidate = accepted or cancelled
+                    if accepted and not cancelled:
+                        previous = deepcopy(net).eval()
+                        accepted_state = _snapshot_training_state(net, optimizer)
+                    self._learning(stage="save")
+                    checkpoint = self.work_dir / f"{self.run_id}-latest.pt"
+                    checkpoint_value = self.state["checkpoint"]
+                    if save_candidate:
+                        self.output.mkdir(parents=True, exist_ok=True)
+                        if _is_link(self.output):
+                            raise OSError("Invalid training output")
+                        temporary = checkpoint.with_suffix(".tmp")
+                        try:
+                            torch.save({
+                                "formatVersion": 2, "rules": "freestyle",
+                                "config": dict(net.config), "round": index,
+                                "profileId": PROFILE_ID,
+                                "trainedSizes": sorted(trained_sizes),
+                                "gamesBySize": {str(size): int(games_by_size.get(size, 0))
+                                                for size in TRAINING_SIZES},
+                                "weights": {name: tensor.cpu() for name, tensor
+                                            in net.state_dict().items()},
+                            }, temporary)
+                            if accepted_round:
+                                archive = self.work_dir / f"{self.run_id}-r{accepted_round}.pt"
+                                with checkpoint.open("rb") as source, archive.open("xb") as dest:
+                                    shutil.copyfileobj(source, dest)
+                            temporary.replace(checkpoint)
+                        finally:
+                            temporary.unlink(missing_ok=True)
+                        accepted_round = index
+                        checkpoint_value = f"{OUTPUT_RELATIVE}{checkpoint.name}"
+                    row = {"round": index,
+                           "policy": policy_total / sample_total if sample_total else 0.0,
+                           "value": value_total / sample_total if sample_total else 0.0,
+                           "replay": replay_count, "selfPlay": selfplay}
+                    if gate is not None:
+                        row.update(match=gate, accepted=accepted, gateScoreRate=gate_rate,
+                                   gateBlackRate=gate_black, gateWhiteRate=gate_white)
+                    metrics = [*metrics, row]
+                    sample_count += len(endings)
                     with self.lock:
                         self.state.update(
-                            learning={**self.state["learning"], "batch": batch},
-                            learner={**self.state["learner"], "updates": updates,
-                                     "latestBatch": {"round": index, "batch": batch,
-                                                     "policy": policy_batch, "value": value_batch}})
-                if self.cancel.is_set():
-                    break
-                outcomes = {"win": "W", "draw": "D", "loss": "L"}
-                self._learning(stage="evaluate")
-                gate = gate_match(net.eval(), previous, self.cancel, board_size)
-                gate_rate = None
-                gate_black = gate_white = None
-                accepted = True
-                if gate is not None and not self.cancel.is_set():
-                    gate_rate = _score_rate(gate)
-                    gate_black = _score_rate(gate[0::2])
-                    gate_white = _score_rate(gate[1::2])
-                    accepted = GATE_MIN_RATE == 0 or gate_rate >= GATE_MIN_RATE
-                cancelled = self.cancel.is_set() or gate is None
-                if cancelled and self.manual_submit:
-                    break
-                save_candidate = accepted or cancelled
-                if accepted and not cancelled:
-                    previous = deepcopy(net).eval()
-                    accepted_state = _snapshot_training_state(net, optimizer)
-                self._learning(stage="save")
-                checkpoint = self.work_dir / f"{self.run_id}-latest.pt"
-                checkpoint_value = self.state["checkpoint"]
-                if save_candidate:
-                    self.output.mkdir(parents=True, exist_ok=True)
-                    if _is_link(self.output):
-                        raise OSError("Invalid training output")
-                    temporary = checkpoint.with_suffix(".tmp")
+                            metrics=metrics, games=sum(games_by_size.values()),
+                            samples=sample_count, checkpoint=checkpoint_value,
+                            completedInRound=sum(round_counts.values()),
+                            gamesBySize=dict(games_by_size),
+                            elapsed=int(time.monotonic() - started),
+                            learning={**self.state["learning"],
+                                      "stage": "complete" if cancelled or not accepted else "evaluate"},
+                            learner={**self.state["learner"], "checkpointRound": accepted_round,
+                                     "replaySamples": replay_count})
+                    if cancelled:
+                        break
+                    if not accepted:
+                        _restore_training_state(net, optimizer, accepted_state)
+                        metrics = rated_metrics_v2(metrics, seed_rating, reference_rating)
+                        self._update(metrics=metrics, elapsed=int(time.monotonic() - started))
+                        self._learning(stage="complete")
+                        continue
+                    evaluation = {"match": gate}
+                    if index == 1:
+                        # 首轮的上一版就是起始模型，直接复用门禁首批结果。
+                        evaluation["vsSeed"] = gate[:12]
+                    elif not self.cancel.is_set():
+                        seed_games = training_rating.mixed_games(
+                            net, initial_net, training_rating.gate_openings()[0],
+                            lambda size: training_rating.RATING_VISITS, self.cancel)
+                        if seed_games and len(seed_games) == 12:
+                            evaluation["vsSeed"] = "".join(
+                                {"win": "W", "draw": "D", "loss": "L"}[game["result"]]
+                                for game in seed_games)
                     try:
-                        torch.save({"rules": rules_for("gomoku", board_size), "config": net.config,
-                                    "boardSize": board_size,
-                                    "weights": {name: tensor.cpu() for name, tensor in net.state_dict().items()},
-                                    "round": index}, temporary)
-                        if accepted_round:
-                            archive = self.work_dir / f"{self.run_id}-r{accepted_round}.pt"
-                            with checkpoint.open("rb") as source, archive.open("xb") as dest:
-                                shutil.copyfileobj(source, dest)
-                        temporary.replace(checkpoint)
-                    finally:
-                        temporary.unlink(missing_ok=True)
-                    accepted_round = index
-                    checkpoint_value = f"{OUTPUT_RELATIVE}{checkpoint.name}"
-                row = {"round": index, "policy": policy_total / len(training_data),
-                       "value": value_total / len(training_data), "replay": replay_count,
-                       "selfPlay": selfplay}
-                if gate is not None:
-                    row.update(match=gate, accepted=accepted, gateScoreRate=gate_rate,
-                               gateBlackRate=gate_black, gateWhiteRate=gate_white)
-                metrics = [*metrics, row]
-                sample_count += len(data)
-                with self.lock:
-                    self.state.update(metrics=metrics, games=index * GAMES, samples=sample_count,
-                                      checkpoint=checkpoint_value,
-                                      elapsed=int(time.monotonic() - started),
-                                      learning={**self.state["learning"],
-                                                "stage": "complete" if cancelled or not accepted else "evaluate"},
-                                      learner={**self.state["learner"], "checkpointRound": accepted_round,
-                                               "replaySamples": replay_count})
-                if cancelled:
-                    break
-                if not accepted:
-                    _restore_training_state(net, optimizer, accepted_state)
-                    metrics = rated_metrics_v2(metrics, seed_rating, reference_rating)
+                        net.eval()
+                        if not self.cancel.is_set():
+                            if random_baseline is None:
+                                random_results = random_benchmark_games(net, self.cancel)
+                                if random_results:
+                                    evaluation["random"] = random_results
+                                    if set(random_results) == {"W"}:
+                                        random_baseline = random_results
+                            else:
+                                evaluation["random"] = random_baseline
+                        if reference is not None and not self.cancel.is_set():
+                            if index == 1:
+                                initial_results = benchmark_games(initial_net, reference, self.cancel)
+                                if initial_results:
+                                    evaluation["initial"] = initial_results
+                            if not self.cancel.is_set():
+                                # Rate the saved file, not a potentially different in-memory network.
+                                candidate, saved_round = load_net(checkpoint, self.device)
+                                if saved_round != index:
+                                    raise ValueError("Unexpected checkpoint round")
+                                reference_results = benchmark_games(candidate, reference, self.cancel)
+                                if reference_results:
+                                    evaluation["reference"] = reference_results
+                    except RuntimeError:
+                        if not self.cancel.is_set():
+                            raise
+                        break
+                    if self.cancel.is_set():
+                        break
+                    metrics = rated_metrics_v2([*metrics[:-1], {**metrics[-1], **evaluation}],
+                                               seed_rating, reference_rating)
                     self._update(metrics=metrics, elapsed=int(time.monotonic() - started))
                     self._learning(stage="complete")
-                    continue
-                evaluation = {"match": gate, "vsSeed": gate[:2 * len(RATING_OPENINGS)]}
-                try:
-                    net.eval()
-                    if index > 1 and not self.cancel.is_set():
-                        initial_games = paired_games(net, initial_net, openings_for(board_size)[0],
-                                                     _search_visits(net, board_size), self.cancel, board_size)
-                        if initial_games is not None:
-                            evaluation["vsSeed"] = "".join(outcomes[game["result"]] for game in initial_games)
-                    if not self.cancel.is_set():
-                        if random_baseline is None:
-                            random_results = random_benchmark_games(net, self.cancel, None,
-                                                                    RATING_VISITS, board_size)
-                            if random_results:
-                                evaluation["random"] = random_results
-                                if set(random_results) == {"W"}:
-                                    random_baseline = random_results
-                        else:
-                            evaluation["random"] = random_baseline
-                    if reference is not None and not self.cancel.is_set():
-                        if index == 1:
-                            builtin = (next((n for n in BUILTIN_RESULTS
-                                             if board_size == 9 and seed == BUILTINS / f"round-{n:05}.pt"), None))
-                            initial_results = (BUILTIN_RESULTS[builtin] if builtin else
-                                               benchmark_games(initial_net, reference, self.cancel, board_size))
-                            if initial_results:
-                                evaluation["initial"] = initial_results
-                        if not self.cancel.is_set():
-                            # Rate the saved file, not a potentially different in-memory network.
-                            candidate, saved_round = load_net(checkpoint, self.device)
-                            if saved_round != index:
-                                raise ValueError("Unexpected checkpoint round")
-                            reference_results = benchmark_games(candidate, reference, self.cancel, board_size)
-                            if reference_results:
-                                evaluation["reference"] = reference_results
-                except RuntimeError:
-                    if not self.cancel.is_set():
-                        raise
-                    break
-                if self.cancel.is_set():
-                    break
-                metrics = rated_metrics_v2([*metrics[:-1], {**metrics[-1], **evaluation}],
-                                           seed_rating, reference_rating)
-                self._update(metrics=metrics, elapsed=int(time.monotonic() - started))
-                self._learning(stage="complete")
         except Exception:
             phase = "failed"
         finally:
