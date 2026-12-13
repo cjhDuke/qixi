@@ -139,6 +139,44 @@ def _clean_learning(data, rounds, board, last, board_size=9):
     def real(value, lo, hi):
         return type(value) in (int, float) and lo <= value <= hi
 
+    def clean_example(trace):
+        """Keep the snapshot usable even when the worker counts plies differently."""
+        if not isinstance(trace, dict):
+            return None
+        try:
+            selected, value, target, visits, candidates = (
+                trace[key] for key in ("move", "value", "target", "visits", "candidates"))
+            if (not integer(selected, 0, cells - 1) or selected != last
+                    or not real(value, -1, 1)
+                    or (target is not None and not integer(target, -1, 1))
+                    or not integer(visits, 1, MAX_TRAINING_VISITS)
+                    or not isinstance(candidates, list) or not 1 <= len(candidates) <= 5):
+                return None
+            turn = board[selected]
+            if turn not in (-1, 1):
+                return None
+            ply = sum(point != 0 for point in board)
+            if not integer(ply, 1, cells):
+                return None
+            seen, entries = set(), []
+            for candidate in candidates:
+                if not isinstance(candidate, dict):
+                    return None
+                move, prior, count = candidate["move"], candidate["prior"], candidate["visits"]
+                if (not integer(move, 0, cells - 1) or move in seen
+                        or (move != selected and board[move])
+                        or not real(prior, 0, 1) or not integer(count, 0, visits)):
+                    return None
+                seen.add(move)
+                entries.append({"move": move, "prior": prior, "visits": count})
+            if (not any(row["move"] == selected and row["visits"] > 0 for row in entries)
+                    or sum(row["visits"] for row in entries) > visits):
+                return None
+            return {"move": selected, "ply": ply, "turn": turn, "value": value,
+                    "target": target, "visits": visits, "candidates": entries}
+        except (KeyError, TypeError, IndexError):
+            return None
+
     if not isinstance(data, dict):
         return None
     try:
@@ -162,42 +200,16 @@ def _clean_learning(data, rounds, board, last, board_size=9):
                 0 <= cleaned["batch"] <= cleaned["batches"]):
             return None
         replay = data.get("replay")
-        if replay is not None:
-            if not integer(replay, 0, cleaned["positions"]):
-                return None
+        if integer(replay, 0, cleaned["positions"]):
             cleaned["replay"] = replay
         targets = data.get("targets")
-        if targets is not None:
-            if (not isinstance(targets, list) or len(targets) != 3
-                    or not all(integer(x, 0, cleaned["positions"]) for x in targets)
-                    or sum(targets) != cleaned["positions"]):
-                return None
+        if (isinstance(targets, list) and len(targets) == 3
+                and all(integer(x, 0, cleaned["positions"]) for x in targets)
+                and sum(targets) == cleaned["positions"]):
             cleaned["targets"] = targets
-        trace = data.get("example")
-        if trace is None:
-            return cleaned
-        selected, ply, turn, value, target, visits, candidates = (
-            trace[key] for key in ("move", "ply", "turn", "value", "target", "visits", "candidates"))
-        if (not integer(selected, 0, cells - 1) or selected != last or not integer(ply, 1, cells)
-                or ply != sum(point != 0 for point in board)
-                or not integer(turn, -1, 1) or not turn or board[selected] != turn
-                or not real(value, -1, 1) or (target is not None and not integer(target, -1, 1))
-                or not integer(visits, 1, MAX_TRAINING_VISITS)
-                or not isinstance(candidates, list) or not 1 <= len(candidates) <= 5):
-            return None
-        seen, entries = set(), []
-        for candidate in candidates:
-            move, prior, count = candidate["move"], candidate["prior"], candidate["visits"]
-            if (not integer(move, 0, cells - 1) or move in seen or (move != selected and board[move])
-                    or not real(prior, 0, 1) or not integer(count, 0, visits)):
-                return None
-            seen.add(move)
-            entries.append({"move": move, "prior": prior, "visits": count})
-        if (not any(row["move"] == selected and row["visits"] > 0 for row in entries)
-                or sum(row["visits"] for row in entries) > visits):
-            return None
-        cleaned["example"] = {"move": selected, "ply": ply, "turn": turn, "value": value,
-                              "target": target, "visits": visits, "candidates": entries}
+        example = clean_example(data.get("example"))
+        if example is not None:
+            cleaned["example"] = example
         return cleaned
     except (TypeError, KeyError):
         return None

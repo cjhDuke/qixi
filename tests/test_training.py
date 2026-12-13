@@ -53,8 +53,9 @@ class TrainingTests(unittest.TestCase):
             self.assertEqual(learning["positions"], state["samples"])
             self.assertEqual(sum(learning["targets"]), state["samples"])
             trace = learning["example"]
-            self.assertEqual((trace["move"], trace["ply"], trace["visits"]),
-                             (state["last"], state["samples"], 2))
+            self.assertEqual((trace["move"], trace["visits"]), (state["last"], 2))
+            self.assertEqual(trace["ply"], sum(point != 0 for point in state["board"]))
+            self.assertEqual(trace["ply"] - state["samples"], 4)
             self.assertIn(trace["target"], (-1, 0, 1))
             chosen = next(row for row in trace["candidates"] if row["move"] == trace["move"])
             self.assertGreater(chosen["visits"], 0)
@@ -153,14 +154,29 @@ class TrainingTests(unittest.TestCase):
         self.assertEqual(cleaned()["learning"], learning)
         example["visits"] = 320
         self.assertEqual(cleaned()["learning"], learning)
+        example["ply"] = 5
+        example["turn"] = -1
+        result = cleaned()["learning"]
+        self.assertEqual((result["example"]["ply"], result["example"]["turn"]), (1, 1))
+        example["ply"] = 1
+        example["turn"] = 1
         for invalid_visits in (True, 0, 513):
             example["visits"] = invalid_visits
-            self.assertIsNone(cleaned()["learning"])
+            result = cleaned()["learning"]
+            self.assertIsNotNone(result)
+            self.assertNotIn("example", result)
         example["visits"] = 8
         example["candidates"][0]["prior"] = float("nan")
         result = cleaned()
         self.assertEqual(result["board"], payload["board"])
-        self.assertIsNone(result["learning"])
+        self.assertNotIn("example", result["learning"])
+        example["candidates"][0]["prior"] = 0.2
+        learning["replay"] = -1
+        learning["targets"] = [1, 1, 1]
+        result = cleaned()["learning"]
+        self.assertIsNotNone(result)
+        self.assertNotIn("replay", result)
+        self.assertNotIn("targets", result)
 
     def test_remote_learner_uses_only_optional_valid_fields(self):
         learner = {"architecture": {"width": 32, "blocks": 2}, "device": "cuda", "learningRate": 0.002,

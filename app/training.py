@@ -1018,7 +1018,8 @@ class Training:
                     if move not in top:
                         top = [*top[:4], move]
                     example = {
-                        "move": move, "ply": len(histories[0]), "turn": position.turn,
+                        "move": move, "ply": sum(stone != 0 for stone in positions[0].board),
+                        "turn": position.turn,
                         "value": float(root.value), "visits": sum(child.count for child in root.children.values()),
                         "target": position.turn * positions[0].result if positions[0].ended else None,
                         "candidates": [{"move": p, "prior": float(root.children[p].prior),
@@ -1051,7 +1052,7 @@ class Training:
             rng = np.random.default_rng()
             net = (load_net(seed, self.device)[0] if seed else
                    (FCNNetwork(width=32, blocks=2) if board_size == 15 else Network(width=32, blocks=2)).to(self.device))
-            reference = load_net(REFERENCE)[0] if REFERENCE.is_file() else None
+            reference = load_net(REFERENCE, self.device)[0] if REFERENCE.is_file() else None
             reference_rating = (RATING_REFERENCE if board_size == 15 else
                                 next((model["rating"] for model in builtin_models() if model["round"] == 200),
                                      RATING_REFERENCE))
@@ -1071,6 +1072,9 @@ class Training:
             metrics = []
             sample_count = updates = accepted_round = 0
             replay = deque(maxlen=REPLAY_ROUNDS)
+            # A candidate that already swept the random baseline keeps that result; the gate
+            # still prevents a weaker model from being promoted.
+            random_baseline = None
             for index in range(1, rounds + 1):
                 self._update(board=[0] * cells, last=None, learning={
                     "stage": "selfplay", "round": index, "games": 0, "gameTotal": GAMES,
@@ -1183,28 +1187,33 @@ class Training:
                     continue
                 evaluation = {"match": gate, "vsSeed": gate[:2 * len(RATING_OPENINGS)]}
                 try:
+                    net.eval()
                     if index > 1 and not self.cancel.is_set():
                         initial_games = paired_games(net, initial_net, openings_for(board_size)[0],
                                                      _search_visits(net, board_size), self.cancel, board_size)
                         if initial_games is not None:
                             evaluation["vsSeed"] = "".join(outcomes[game["result"]] for game in initial_games)
                     if not self.cancel.is_set():
-                        random_results = random_benchmark_games(deepcopy(net).cpu(), self.cancel,
-                                                                None, RATING_VISITS, board_size)
-                        if random_results:
-                            evaluation["random"] = random_results
+                        if random_baseline is None:
+                            random_results = random_benchmark_games(net, self.cancel, None,
+                                                                    RATING_VISITS, board_size)
+                            if random_results:
+                                evaluation["random"] = random_results
+                                if set(random_results) == {"W"}:
+                                    random_baseline = random_results
+                        else:
+                            evaluation["random"] = random_baseline
                     if reference is not None and not self.cancel.is_set():
                         if index == 1:
                             builtin = (next((n for n in BUILTIN_RESULTS
                                              if board_size == 9 and seed == BUILTINS / f"round-{n:05}.pt"), None))
                             initial_results = (BUILTIN_RESULTS[builtin] if builtin else
-                                               benchmark_games(deepcopy(initial_net).cpu(), reference,
-                                                               self.cancel, board_size))
+                                               benchmark_games(initial_net, reference, self.cancel, board_size))
                             if initial_results:
                                 evaluation["initial"] = initial_results
                         if not self.cancel.is_set():
                             # Rate the saved file, not a potentially different in-memory network.
-                            candidate, saved_round = load_net(checkpoint)
+                            candidate, saved_round = load_net(checkpoint, self.device)
                             if saved_round != index:
                                 raise ValueError("Unexpected checkpoint round")
                             reference_results = benchmark_games(candidate, reference, self.cancel, board_size)

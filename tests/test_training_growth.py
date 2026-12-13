@@ -77,10 +77,11 @@ class GrowthTests(unittest.TestCase):
         with patch("training.GAMES", 1), patch("training.VISITS", 1), \
                 patch("training.gate_match", return_value="W" * 12), \
                 patch("training.benchmark_games", side_effect=["D" * 12, "W" * 12, "L" * 12]), \
-                patch("training.random_benchmark_games", return_value="W" * 12):
+                patch("training.random_benchmark_games", return_value="W" * 12) as random_games:
             run = service.start(2, seed_rating=1500)["runId"]
             state = self.finish(service)
         self.assertGreater(state["metrics"][0]["elo"], state["metrics"][1]["elo"])
+        self.assertEqual(random_games.call_count, 1)
         self.assertEqual(state["checkpointRound"], 1)
         service.resolve_draft(run, True)
         self.assertEqual(len(list(self.root.glob("*.pt"))), 1)

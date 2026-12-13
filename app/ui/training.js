@@ -166,7 +166,12 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
     update.replaceChildren(make("h2", "样本与网络更新", "report-panel-title"));
     search.replaceChildren(make("h2", "本轮搜索快照", "report-panel-title"));
     if (!run?.batches) update.append(make("p", "自对弈生成样本后，这里显示实际批次进度和价值目标。", "dashboard-note"));
-    if (!run?.example) search.append(make("p", "开始自对弈后，这里显示第一局的真实候选点。", "dashboard-note"));
+    if (!run?.example) {
+      const finished = data?.phase === "running" && ["samples", "update", "save", "evaluate"].includes(run?.stage);
+      search.append(make("p", finished
+        ? "本轮自对弈已完成，正在训练与评估；下一轮开始后会显示新的搜索快照。"
+        : "开始自对弈后，这里显示第一局的真实候选点。", "dashboard-note"));
+    }
     if (!run) return;
     if (run.batches) {
       const batchText = `已更新 ${run.batch} / ${run.batches} 批`;
@@ -886,10 +891,16 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
     renderSeeds();
     renderCatalog();
     if (screen === "report") renderReport();
-    const comparing = data?.phase === "running" && data.learning?.stage === "evaluate";
+    const stageMessages = {
+      samples: "自对弈已完成，正在生成训练样本",
+      update: "自对弈已完成，正在更新网络",
+      save: "正在保存检查点",
+      evaluate: "自对弈已完成，正在评估模型并保存检查点",
+    };
     const message = actionError || data?.error || data?.reportError || (data?.pending ? "训练结果待提交" :
       data?.learning?.stage === "transfer" ? "正在接收远程权重" :
-      comparing ? "正在评估上一版战绩与 Elo" : phases[data?.phase]) || "正在连接训练服务…";
+      data?.phase === "running" && stageMessages[data?.learning?.stage] ? stageMessages[data.learning.stage] :
+      phases[data?.phase]) || "正在连接训练服务…";
     if (status.textContent !== message) status.textContent = message;
     if (!data) return;
     const completed = data.metrics.length;
