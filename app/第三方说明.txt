@@ -4,5 +4,9 @@ PyTorch 2.5.0+cpu，https://pytorch.org/。NumPy 与其余 Python 组件的版�
 远端按需安装的 Python 使用 Astral Python Build Standalone，https://github.com/astral-sh/python-build-standalone/；CPython 和其内含组件的许可证见下载包。
 KataGo v1.16.3（CPU / Eigen） https://github.com/lightvector/KataGo/releases/download/v1.16.3/katago-v1.16.3-eigen-windows-x64.zip
 围棋预训练模型 https://github.com/lightvector/KataGo/releases/tag/v1.4.5
-五子棋三个权重来自本项目 9×9 自我对弈训练，实测成绩见训练报告。
+五子棋三个内置权重为第 20、80、200 轮全卷积模型，可用于 9 路和 15 路。原有训练报告保留历史实验结果。
 离线界面使用 Glisse、React、React DOM 与 Scheduler。随包许可证见 ui/THIRD-PARTY-NOTICES.txt。新版界面使用系统已有 Microsoft Edge 作为窗口宿主。
+围棋“每周一题”来自 Go Game Guru 的 An Younggil 和 David Ormerod。
+原题 https://github.com/gogameguru/go-problems/tree/eee12b2e39d59dbe81a8b9eaa7d4f103978d9224
+改编内容包括中文题名、难度显示、SGF 转 JSON 及截取可回放的正解。保留非商业、署名、相同方式共享许可 CC BY-NC-SA 4.0。
+题库许可证见 puzzles/collections/go-game-guru-LICENSE.txt 及 https://creativecommons.org/licenses/by-nc-sa/4.0/ 。

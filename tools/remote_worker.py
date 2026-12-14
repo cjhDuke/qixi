@@ -646,10 +646,12 @@ def analysis(custom=False):
         os.execve(exe, args, env)
 
 
-def _control(callback, disconnected):
+def _control(callback, disconnected, heartbeat=None):
     try:
         for line in iter(lambda: sys.stdin.buffer.readline(80), b""):
-            if line.strip() in (b"quit", b"forcequit"):
+            if heartbeat is not None and line.strip() == b"ping":
+                heartbeat.set()
+            elif line.strip() in (b"quit", b"forcequit"):
                 callback(line.strip())
     finally:
         disconnected()
@@ -754,6 +756,16 @@ def _mixed_training():
             and tuple(TRAINING_SIZES) == (9, 10, 11, 12, 13, 14, 15))
 
 
+def _watch_training_connection(heartbeat, expired, timeout=90):
+    # 旧客户端不发心跳。首次收到 ping 后才启用超时保护。
+    heartbeat.wait()
+    while True:
+        heartbeat.clear()
+        if not heartbeat.wait(timeout):
+            expired()
+            return
+
+
 def training():
     from training import BOARD_SIZES, DEFAULT_BOARD_SIZE, Training
 
@@ -763,6 +775,7 @@ def training():
         raise ValueError("训练轮数无效")
     profile_id = payload.get("profileId")
     sizes = None
+    random_seed = None
     if profile_id is None:
         board_size = payload.get("boardSize", DEFAULT_BOARD_SIZE)
         if type(board_size) is not int or board_size not in BOARD_SIZES:
@@ -780,12 +793,17 @@ def training():
         board_size = None
     seed, seed_name, seed_rating = _training_seed(payload)
     draft = payload.get("draft") is True
-    job = Training(output=APP / "runs" / "local-training", device=compute_device(), manual_submit=draft)
+    job = Training(output=APP / "runs" / "local-training", device=compute_device(),
+                   manual_submit=draft, rng_seed=random_seed)
     if profile_id is None:
         job.start(rounds, seed, seed_name, seed_rating, board_size)
     else:
         job.start(rounds, seed, seed_name, seed_rating, None, profile_id=profile_id)
-    reader = threading.Thread(target=_control, args=(lambda _: job.stop(), job.stop), daemon=True)
+    heartbeat = threading.Event()
+    # 即使工作线程卡在已断开的 SSH 输出管道上，也能释放本进程的 GPU 资源。
+    threading.Thread(target=_watch_training_connection,
+                     args=(heartbeat, lambda: os._exit(1)), daemon=True).start()
+    reader = threading.Thread(target=_control, args=(lambda _: job.stop(), job.stop, heartbeat), daemon=True)
     reader.start()
     previous = None
     while True:

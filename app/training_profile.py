@@ -6,9 +6,16 @@ PROFILE_ID = "gomoku-mixed-v1"
 TRAINING_SIZES = (9, 10, 11, 12, 13, 14, 15)
 PLAYABLE_SIZES = (9, 15)
 SIZE_WEIGHTS = {9: 20, 10: 3, 11: 4, 12: 5, 13: 7, 14: 11, 15: 50}
+ROUND_QUOTAS = {size: int(SIZE_WEIGHTS[size] * 2) for size in TRAINING_SIZES}
 CPU_VISITS = 32
 GPU_VISITS = {9: 192, 15: 320}
-TEMPERATURE_PLIES = {9: 4, 15: 8}
+TEMPERATURE_PLIES = {9: 6, 15: 12}
+EARLY_SELECTION_TEMPERATURE = 0.75
+BASE_SELECTION_TEMPERATURE = 0.15
+OPENING_SIGNATURE_PLIES = 6
+SIDE_POSITION_PROB = 0.02
+SIDE_POLICY_TEMPERATURE_1_PROB = 0.70
+SIDE_POLICY_TEMPERATURE_2_PROB = 0.25
 
 
 OPENINGS = ((40, 41, 31, 49), (40, 30, 42, 38))
@@ -40,6 +47,24 @@ def sample_sizes(rng, count=100):
     return [int(size) for size in rng.choice(sizes, size=count, replace=True, p=probabilities)]
 
 
+def quota_sizes(count):
+    """Split a game count across all sizes with deterministic largest remainders."""
+    if isinstance(count, bool) or not isinstance(count, (int, np.integer)) or count < 0:
+        raise ValueError("配额局数须为非负整数。")
+    count = int(count)
+    weight_total = sum(SIZE_WEIGHTS.values())
+    values = {size: count * SIZE_WEIGHTS[size] / weight_total for size in TRAINING_SIZES}
+    result = {size: int(values[size]) for size in TRAINING_SIZES}
+    remaining = count - sum(result.values())
+    remainder_order = sorted(
+        TRAINING_SIZES,
+        key=lambda size: (-(values[size] - result[size]), size),
+    )
+    for size in remainder_order[:remaining]:
+        result[size] += 1
+    return result
+
+
 def search_visits(net, size):
     """Return the per-move search budget for the current device and board."""
     size = _size(size)
@@ -55,13 +80,29 @@ def search_visits(net, size):
     return int(round(low + (size - low_size) * (high - low) / (high_size - low_size)))
 
 
-def move_temperature(plies, size):
-    """Return the opening sampling temperature for the current move."""
+def _interpolate(size, limits):
     size = _size(size)
     low_size, high_size = PLAYABLE_SIZES
-    low, high = TEMPERATURE_PLIES[low_size], TEMPERATURE_PLIES[high_size]
+    low, high = limits[low_size], limits[high_size]
     limit = int(round(low + (size - low_size) * (high - low) / (high_size - low_size)))
-    return 1.0 if plies < limit else 0.0
+    return limit
+
+
+def move_temperature(plies, size):
+    """Return a continuous early-to-late selection temperature."""
+    limit = _interpolate(size, TEMPERATURE_PLIES)
+    if plies <= 0:
+        return EARLY_SELECTION_TEMPERATURE
+    if plies >= limit:
+        return BASE_SELECTION_TEMPERATURE
+    progress = plies / limit
+    return (EARLY_SELECTION_TEMPERATURE
+            - (EARLY_SELECTION_TEMPERATURE - BASE_SELECTION_TEMPERATURE) * progress)
+
+
+def root_noise_enabled(plies, size):
+    """Root noise is strongest during the diverse opening and then switched off."""
+    return plies < _interpolate(size, TEMPERATURE_PLIES)
 
 
 def make_board(size):

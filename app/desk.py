@@ -157,7 +157,8 @@ class Desk:
         self.review_curve = []
         self.review_candidates = {}
         self.mistake_book = MistakeBook(TRAINING)
-        self.puzzle_bank = PuzzleBank(PUZZLES, TRAINING)
+        self.puzzle_bank = PuzzleBank(PUZZLES, TRAINING,
+                                      collections=sorted((PUZZLES / "collections").glob("*.json")))
         self.last_mistake_notice = ""
         self._mistake_return = None
         self._policy_cache = (None, [])
@@ -1152,10 +1153,10 @@ class Desk:
 
     def import_puzzles_from_path(self, path: str | Path) -> dict:
         target = Path(path)
-        text = target.read_text(encoding="utf-8-sig")
         if target.suffix.lower() == ".sgf":
+            text = decode_sgf(target.read_bytes())
             return self.puzzle_bank.import_sgf_text(text, default_title=target.stem or "导入死活题")
-        return self.puzzle_bank.import_json_text(text)
+        return self.puzzle_bank.import_json_text(target.read_text(encoding="utf-8-sig"))
 
     def select_puzzles_open_file(self, *, parent=None):
         return filedialog.askopenfilename(
@@ -2802,6 +2803,8 @@ class Desk:
             outcome = ev.get("outcome")
             if outcome == "solved":
                 self.practice.puzzle_moves.append(point)
+                if ev.get("reply") is not None:
+                    self.practice.puzzle_moves.append(ev["reply"])
                 self.practice.puzzle_status = "solved"
                 self.puzzle_bank.record_attempt(self.practice.puzzle_id, True)
                 self.practice.puzzle_next_id = self.puzzle_bank.next_puzzle_id(self.practice.puzzle_id)

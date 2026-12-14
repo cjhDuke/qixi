@@ -2,6 +2,7 @@
 import json
 import sys
 import unittest
+from unittest.mock import patch
 import tempfile
 from pathlib import Path
 
@@ -169,6 +170,79 @@ class TestPuzzles(unittest.TestCase):
 
     def tearDown(self):
         self.tmp_dir.cleanup()
+
+    def test_ranked_sgf_collection_keeps_variations_and_source(self):
+        text = ("(;GM[1]SZ[9]GN[角部 12K+]SO[练习来源]AB[ee]AW[ef]"
+                "(;B[aa];W[bb];B[ab])(;B[cc];W[dd];B[cd])(;B[ff]BM[1]))"
+                "(;GM[1]SZ[19]GN[1D 练习]PL[W];W[dc])")
+        result = self.bank.import_sgf_text(text)
+        self.assertEqual(result["imported"], 2)
+        bank = PuzzleBank(self.puzzles_dir, self.progress_dir)
+        first, second = (bank.get_puzzle(pid) for pid in result["ids"])
+        self.assertEqual((first["difficulty"], first["source"]), ("12K+", "练习来源"))
+        self.assertEqual([s["moves"] for s in first["solutions"]], [[0, 10, 9], [20, 30, 29]])
+        self.assertEqual(bank.evaluate_move(first, [], 20)["reply"], 30)
+        self.assertEqual((second["difficulty"], second["turn"]), ("1D", -1))
+        self.assertEqual(bank.evaluate_move(second, [], 41)["outcome"], "solved")
+        exported = json.loads(bank.export_json_text(custom_only=True))
+        self.assertEqual([p["difficulty"] for p in exported["puzzles"]], ["12K+", "1D"])
+
+    def test_ranked_puzzle_excludes_refutations_and_finishes_on_reply(self):
+        text = ("\ufeff(;GM[1]SZ[9]GN[101围棋 5k+]PL[W]"
+                "(;W[cc]TE[1];B[cd])(;W[ee]C[错误])(;W[ff]))")
+        record = self.bank.import_sgf_text(text)
+        item = self.bank.get_puzzle(record["ids"][0])
+        self.assertEqual((item["source"], item["difficulty"]), ("101 围棋", "5K+"))
+        self.assertEqual([s["moves"] for s in item["solutions"]], [[20, 29]])
+        result = self.bank.evaluate_move(item, [], 20)
+        self.assertEqual((result["outcome"], result["reply"]), ("solved", 29))
+        self.assertEqual(self.bank.evaluate_move(item, [], 40)["outcome"], "wrong")
+
+    def test_sgf_import_preserves_existing_bank_on_error(self):
+        original = self.bank.list_puzzles()
+        with patch.object(self.bank, "_atomic_write", side_effect=OSError("full")):
+            with self.assertRaises(OSError):
+                self.bank.import_sgf_text("(;SZ[9];B[ab])")
+        self.assertEqual(self.bank.list_puzzles(), original)
+        self.bank.custom_path.write_text("{", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "取消导入"):
+            self.bank.import_sgf_text("(;SZ[9];B[ab])")
+        self.assertEqual(self.bank.custom_path.read_text(encoding="utf-8"), "{")
+
+    def test_sgf_rank_in_problem_precedes_pack_filename(self):
+        record = self.bank.import_sgf_text("(;SZ[9]GN[题一]C[3D+];B[ab])", "101围棋 5K")
+        item = self.bank.get_puzzle(record["ids"][0])
+        self.assertEqual((item["source"], item["difficulty"]), ("101 围棋", "3D+"))
+        with self.assertRaises(ValueError):
+            self.bank.import_sgf_text("(;SZ[9];B[aa][bb])")
+
+    def test_offline_weekly_collection(self):
+        packs = sorted((self.puzzles_dir / "collections").glob("*.json"))
+        bank = PuzzleBank(self.puzzles_dir, self.progress_dir, collections=packs)
+        self.assertEqual(bank.warning, "")
+        all_items = bank.list_puzzles()
+        self.assertEqual(len(all_items), 444)
+        items = [p for p in all_items if p["id"].startswith("ggg_")]
+        self.assertEqual(len(items), 420)
+        self.assertEqual(len({(tuple(sorted(p["black"])), tuple(sorted(p["white"]))) for p in items}), 420)
+        for level in ("beginner", "intermediate", "advanced"):
+            self.assertEqual(sum(p["difficulty"] == level for p in items), 140)
+        for item in items:
+            self.assertEqual(item["attribution"]["license"], "CC BY-NC-SA 4.0")
+            self.assertEqual((item["size"], item["turn"]), (19, 1))
+            moves = []
+            # 按桌面端选中的应手逐步答题，所有题目都必须能够通关。
+            for _ in range(181):
+                choice = next(s["moves"] for s in item["solutions"]
+                              if s["moves"][:len(moves)] == moves)
+                move = choice[len(moves)]
+                result = bank.evaluate_move(item, moves, move)
+                if result["outcome"] == "solved":
+                    break
+                self.assertEqual(result["outcome"], "continue", item["id"])
+                moves.extend([move, result["reply"]])
+            else:
+                self.fail(item["id"])
 
     def test_id_validation(self):
         self.assertTrue(is_puzzle_id("gomoku_9_1"))
@@ -643,6 +717,7 @@ class TestPuzzles(unittest.TestCase):
         self.assertEqual(sgf_puzzle["size"], 9)
         self.assertEqual(sgf_puzzle["turn"], 1)
         self.assertEqual(sgf_puzzle["title"], "提吃白子练习")
+        self.assertEqual(sgf_puzzle["difficulty"], "unrated")
         self.assertEqual(sgf_puzzle["goal"], "黑先提吃中间白一子")
         ev = PuzzleBank.evaluate_move(sgf_puzzle, [], sgf_puzzle["solutions"][0]["moves"][0])
         self.assertEqual(ev["outcome"], "solved")

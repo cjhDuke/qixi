@@ -43,6 +43,8 @@ class ModelUpgradeTests(unittest.TestCase):
         self.addCleanup(close_tk, self, "desk", "root")
         self.desk = WebDesk(self.root)
         self.desk.engines.folder = Path(self.temp.name) / "imported-models"
+        self.desk.engines.custom_gomoku = Path(self.temp.name) / "gomoku-custom"
+        self.desk.engines.custom_go = Path(self.temp.name) / "go-custom"
         self.desk.trial_path = Path(self.temp.name) / "trial.pt"
 
     def _record_file(self, opponent=OLD_LEVELS[0], moves=(0, 1)):

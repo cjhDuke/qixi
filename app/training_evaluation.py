@@ -458,9 +458,16 @@ class TrainingEvaluation:
         """Return one validated catalog of every locally selectable Gomoku model."""
         reports = self.reports(best_only=True)
 
-        def sizes(architecture):
-            return list(BOARD_SIZES) if (isinstance(architecture, dict)
-                                         and architecture.get("arch") == "fcn") else [DEFAULT_BOARD_SIZE]
+        def sizes(report):
+            architecture = report.get("architecture")
+            if isinstance(architecture, dict) and architecture.get("arch") == "fcn":
+                return list(BOARD_SIZES)
+            reported = report.get("trainingSizes")
+            if isinstance(reported, list):
+                values = sorted({size for size in reported if type(size) is int and 9 <= size <= 15})
+                if values:
+                    return values
+            return [DEFAULT_BOARD_SIZE]
 
         catalog = []
         catalog.append(({
@@ -494,7 +501,7 @@ class TrainingEvaluation:
                     "reference": weight.get("reference"), "random": weight.get("random"),
                     "runId": report["id"], "round": weight["round"], "file": weight["filename"],
                     "boardSize": report.get("boardSize", DEFAULT_BOARD_SIZE),
-                    "sizes": sizes(report.get("architecture")),
+                    "sizes": sizes(report),
                     "seedable": True, "playable": True, "evaluable": True,
                 }, root / weight["filename"] if root is not None else None))
         try:
@@ -569,7 +576,7 @@ class TrainingEvaluation:
 
     def _matches(self, candidate, baseline):
         rating = self._rating_module()
-        pairs, _ = rating.gate_openings()
+        pairs = rating.evaluation_openings()
         return rating.mixed_games(candidate, baseline, pairs, lambda size: VISITS, self.cancelled)
 
     def _run(self, candidate_path, result_path, run_id, rounds):

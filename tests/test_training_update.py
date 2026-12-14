@@ -48,6 +48,20 @@ class CountingOptimizer:
 
 
 class TrainingUpdateTests(unittest.TestCase):
+    def test_require_terminal_targets_and_measure_actual_play(self):
+        net = UniformNet()
+        opt = CountingOptimizer(net.parameters())
+        rng = np.random.default_rng(741)
+        stats = {}
+        with self.assertRaisesRegex(ValueError, "终局"):
+            update.train_batches(net, opt, [(9, [sample(9, None), sample(9, 1.0)])], rng)
+        self.assertEqual(opt.steps, 0)
+        _, value = update.train_batches(net, opt, [(9, [sample(9, 0), sample(9, 1)])],
+                                        rng, stats=stats)
+        self.assertEqual(value, 1.0)
+        self.assertAlmostEqual(stats["policyEntropy"], np.log(81), places=5)
+        self.assertEqual(stats["gradNorm"], 0)
+
     def test_replay_sample_keeps_size_buckets(self):
         current = {9: [sample(9, 0, i) for i in range(3)],
                    15: [sample(15, 0, i) for i in range(2)]}
@@ -64,11 +78,15 @@ class TrainingUpdateTests(unittest.TestCase):
         self.assertEqual(len(current[9]), 3)
         self.assertEqual(len(current[15]), 2)
 
-    def test_replay_sample_caps_at_4096(self):
+    def test_replay_sample_caps_at_8192(self):
         current = {9: [object()] * 5000}
         history = [{9: [object()] * 6000}]
         _, count = update.replay_sample(current, history, np.random.default_rng(0))
-        self.assertEqual(count, 4096)
+        self.assertEqual(count, 5000)
+        current = {9: [object()] * 9000}
+        history = [{9: [object()] * 12000}]
+        _, count = update.replay_sample(current, history, np.random.default_rng(0))
+        self.assertEqual(count, 8192)
 
     def test_replay_sample_without_history(self):
         current = {9: [sample(9)]}
@@ -129,6 +147,17 @@ class TrainingUpdateTests(unittest.TestCase):
         self.assertAlmostEqual(policy_total, expected_policy, places=6)
         self.assertAlmostEqual(value_total, expected_value, places=6)
         self.assertGreater(value_total, 0)
+
+    def test_train_batches_clips_gradients_before_optimizer_step(self):
+        net = UniformNet()
+        optimizer = CountingOptimizer(net.parameters())
+        stats = {}
+        update.train_batches(
+            net, optimizer, [(9, [sample(9, 1.0)])], np.random.default_rng(1),
+            stats=stats, max_grad_norm=0.01)
+        self.assertEqual(optimizer.steps, 1)
+        self.assertIn("clippedGradNorm", stats)
+        self.assertLessEqual(stats["clippedGradNorm"], 0.011)
 
     def test_train_batches_cancel_stops_after_current_batch(self):
         net = UniformNet()

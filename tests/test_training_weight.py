@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from copy import deepcopy
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import torch
@@ -110,7 +111,7 @@ class TrainingWeightTests(unittest.TestCase):
         self.assertIn("SSH", result["trainingWeightError"])
         self.assertFalse(self.web.engines.custom_gomoku.exists())
 
-    def test_active_or_remote_play_does_not_try_to_import(self):
+    def test_active_or_unsupported_remote_play_does_not_try_to_import(self):
         self.write_run()
         with patch.object(self.web.engines, "import_weight") as importer:
             with patch.object(self.web, "active", True):
@@ -120,6 +121,12 @@ class TrainingWeightTests(unittest.TestCase):
                 result = self.web.dispatch("importTrainingWeight", {"runId": RUN})
                 self.assertIn("改为本机", result["trainingWeightError"])
             importer.assert_not_called()
+        with patch.object(self.web.engines, "remote", SimpleNamespace(kind="password")), \
+                patch.object(self.web.engines, "import_weight", return_value="自选 · test.pt") as importer:
+            result = self.web.dispatch("importTrainingWeight", {"runId": RUN})
+            self.assertEqual(result["trainingWeight"], "自选 · test.pt")
+            self.assertNotIn("trainingWeightError", result)
+            importer.assert_called_once()
 
     def test_invalid_checkpoint_returns_clean_message_and_never_selects(self):
         self.write_run(corrupt=True)

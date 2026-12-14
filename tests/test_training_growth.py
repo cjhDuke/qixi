@@ -16,9 +16,10 @@ from az import load_net, searches
 from rules import Position, from_stones
 from remote_compute import clean_training_snapshot
 from training import (
-    BUILTINS, BUILTIN_RANDOM_RESULTS, BUILTIN_RESULTS, FINE_TUNE_LR, RATING_ANCHOR, Training,
+    BUILTINS, BUILTIN_RANDOM_RESULTS, BUILTIN_RESULTS, FINE_TUNE_LR, FINE_TUNE_MIN_LR,
+    RATING_ANCHOR, SCRATCH_LR, SCRATCH_MIN_LR, Training,
     benchmark_games, best_round, builtin_models, freeze_batch_norm, performance, random_benchmark_games,
-    random_sanity_adjustment, rated_metrics, gate_match, replay_sample, elo_update,
+    random_sanity_adjustment, rated_metrics, gate_match, replay_sample, scheduled_learning_rate, elo_update,
     augment_batch,
 )
 from az import FCNNetwork, Network
@@ -38,7 +39,8 @@ class GrowthTests(unittest.TestCase):
         self.addCleanup(self.evaluation.close)
 
     def finish(self, service):
-        deadline = time.monotonic() + 120
+        # Four update epochs and the held-out evaluation runs after self-play.
+        deadline = time.monotonic() + 180
         while time.monotonic() < deadline:
             state = service.snapshot()
             if state.get("phase", state.get("status")) not in ("running", "stopping"):
@@ -76,13 +78,15 @@ class GrowthTests(unittest.TestCase):
         service = Training(self.root, manual_submit=True)
         self.addCleanup(service.close)
         with patch("training.GAMES", 1), patch("training.VISITS", 1), \
-                patch("training.gate_match", return_value="W" * 12), \
+                patch("training.gate_match", side_effect=["W" * 12, "L" * 12]), \
                 patch("training.benchmark_games", side_effect=["D" * 12, "W" * 12, "L" * 12]), \
                 patch("training.random_benchmark_games", return_value="W" * 12) as random_games:
             run = service.start(2, seed_rating=1500)["runId"]
             state = self.finish(service)
-        self.assertGreater(state["metrics"][0]["elo"], state["metrics"][1]["elo"])
-        self.assertEqual(random_games.call_count, 1)
+        self.assertTrue(state["metrics"][0]["accepted"])
+        self.assertFalse(state["metrics"][1]["accepted"])
+        self.assertEqual(state["metrics"][0]["elo"], state["metrics"][1]["elo"])
+        self.assertEqual(random_games.call_count, 2)
         self.assertEqual(state["checkpointRound"], 1)
         service.resolve_draft(run, True)
         self.assertEqual(len(list(self.root.glob("*.pt"))), 1)
@@ -175,11 +179,14 @@ class GrowthTests(unittest.TestCase):
 
     def test_builtin_start_name_and_rating_survive_restart(self):
         with patch("training.GAMES", 1), patch("training.VISITS", 2), \
-                patch("training.GATE_MIN_RATE", 0):
+                patch("training.GATE_MIN_RATE", 0), \
+                patch("training_rating.GATE_VISITS", 1), \
+                patch("training_rating.RATING_VISITS", 1):
             self.training.start(1, BASELINE, "内置第 200 轮")
             state = self.finish(self.training)
             self.assertEqual(state["phase"], "finished")
             self.assertEqual(state["learner"]["learningRate"], FINE_TUNE_LR)
+            self.assertEqual(state["learner"]["backboneLearningRate"], 1e-5)
         report, = TrainingEvaluation(Training(self.root)).reports()
         self.assertEqual(report["seedName"], "内置第 200 轮")
         self.assertEqual(report["seedRating"], 1500)
@@ -189,8 +196,9 @@ class GrowthTests(unittest.TestCase):
         self.assertEqual(metric["delta"], metric["elo"] - 1500)
         self.assertEqual(metric["ratingVersion"], 3)
         self.assertEqual(len(metric["random"]), 12)
-        self.assertIn(len(metric["match"]), (12, 36))
-        self.assertEqual(metric["vsSeed"], metric["match"][:12])
+        self.assertIn(len(metric["match"]), (24, 36))
+        self.assertEqual(metric["vsSeed"], metric["reference"])
+        self.assertEqual(len(metric["vsSeed"]), 12)
 
     def test_round_archive_evaluation_restart_and_seed(self):
         with patch("training.GAMES", 1), patch("training.VISITS", 2), \
@@ -206,7 +214,7 @@ class GrowthTests(unittest.TestCase):
                 _, path = trained_checkpoint(self.training, run, i)
                 self.assertEqual(load_net(path)[1], i)
                 row = report["metrics"][i - 1]
-                self.assertIn(len(row["match"]), (12, 36))
+                self.assertIn(len(row["match"]), (24, 36))
                 self.assertEqual(len(row["vsSeed"]), 12)
                 self.assertEqual(row["ratingVersion"], 3)
                 self.assertEqual(len(row["random"]), 12)
@@ -294,6 +302,33 @@ class GrowthTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             rated_metrics(rows)
 
+    def test_ratings_accept_expanded_first_gate(self):
+        row = {"round": 1, "policy": 1, "value": 0.5, "match": "W" * 24,
+               "accepted": True}
+        rated, = rated_metrics([row])
+        self.assertEqual(rated["match"], "W" * 24)
+        self.assertEqual(rated["scoreRate"], 1.0)
+        self.assertGreater(rated["elo"], RATING_ANCHOR)
+
+    def test_reference_is_diagnostic_when_promotion_gate_exists(self):
+        for first in ("DWDDWLLWWLLL", "LWWDWLWWWLWL"):
+            match = first + "WL" * 12
+            row = dict(round=1, policy=1.0, value=0.5, ratingVersion=3, startRating=1500,
+                       referenceRating=1500, accepted=True, match=match, reference=first)
+            expected = 1500 + elo_update(1500, match, 1500)
+            result = rated_metrics([row])[0]
+            self.assertEqual(result["elo"], expected)
+            self.assertEqual(result["reference"], first)
+            self.assertEqual(rated_metrics([result]), [result])
+            row["reference"] = "W" * 12
+            self.assertEqual(rated_metrics([row])[0]["elo"], expected)
+
+    def test_reference_is_the_fallback_without_a_promotion_gate(self):
+        row = dict(round=1, policy=1.0, value=0.5, ratingVersion=3, startRating=1500,
+                   referenceRating=1500, accepted=True, reference="W" * 12)
+        result = rated_metrics([row])[0]
+        self.assertEqual(result["elo"], 1500 + elo_update(1500, "W" * 12, 1500))
+
     def test_v2_metrics_keep_promoted_round_after_rating_version_bump(self):
         rows = [
             {"round": 1, "policy": 1.0, "value": 0.5, "match": "W" * 12,
@@ -358,7 +393,7 @@ class GrowthTests(unittest.TestCase):
     def test_replay_samples_whole_window(self):
         history = [[index] * 4200 for index in range(8)]
         samples, count = replay_sample([-1] * 4500, history, np.random.default_rng(42))
-        self.assertEqual(count, 4096)
+        self.assertEqual(count, 4500)
         self.assertEqual(set(samples[4500:]), set(range(8)))
 
     def test_self_play_search_has_no_forced_moves(self):
@@ -380,6 +415,17 @@ class GrowthTests(unittest.TestCase):
         np.testing.assert_array_equal(planes[:, 0].reshape(64, 81), policies)
         self.assertEqual(len(set(policies.argmax(axis=1))), 8)
 
+    def test_learning_rate_schedule_applies_to_scratch_and_fine_tune(self):
+        for base, floor in ((SCRATCH_LR, SCRATCH_MIN_LR),
+                            (FINE_TUNE_LR, FINE_TUNE_MIN_LR)):
+            first = scheduled_learning_rate(base, floor, 1)
+            second = scheduled_learning_rate(base, floor, 2)
+            self.assertEqual(first, base)
+            self.assertLess(second, first)
+            self.assertGreaterEqual(scheduled_learning_rate(base, floor, 100), floor)
+        with self.assertRaises(ValueError):
+            scheduled_learning_rate(SCRATCH_LR, SCRATCH_MIN_LR, 0)
+
     def test_exploration_stops_after_opening(self):
         from training import TEMPERATURE_PLIES, move_temperature
 
@@ -387,26 +433,35 @@ class GrowthTests(unittest.TestCase):
                               learning={})
         rng = np.random.default_rng(7)
         with patch("training.GAMES", 2), patch("training.VISITS", 2), \
-                patch.object(training_profile, "sample_sizes", return_value=[9, 9]), \
+                patch.object(
+                    training_profile,
+                    "quota_sizes",
+                    side_effect=lambda count: {
+                        size: count if size == 9 else 0
+                        for size in training_profile.TRAINING_SIZES
+                    },
+                ), \
                 patch("training_selfplay.searches", wraps=searches) as search:
             samples, health, counts = self.training._round_data(
                 FCNNetwork(width=4, blocks=1).eval(), rng, time.monotonic(), 1)
         self.assertTrue(search.call_args_list)
         for call in search.call_args_list:
             if call.args[3] is None:
-                continue  # Next-move preview search, intentionally without the round RNG.
+                continue  # 探索期结束后不再向根先验注入噪声。
             self.assertIs(call.args[3], rng)
         for size, items in samples.items():
             for board, policy, result in items:
                 self.assertEqual(size, 9)
                 self.assertAlmostEqual(float(policy.sum()), 1)
                 self.assertFalse(np.any(policy * board[:2].sum(axis=0).flatten()))
-                self.assertIn(result, (-1, 0, 1))
+                self.assertGreaterEqual(result, -1)
+                self.assertLessEqual(result, 1)
         self.assertEqual(sum(health[key] for key in ("blackWins", "whiteWins", "draws")), 2)
         self.assertEqual(counts[9], 2)
         for size, limit in TEMPERATURE_PLIES.items():
-            self.assertEqual(move_temperature(limit - 1, size), 1.0)
-            self.assertEqual(move_temperature(limit, size), 0.0)
+            self.assertEqual(move_temperature(0, size), 0.75)
+            self.assertEqual(move_temperature(limit, size), 0.15)
+            self.assertGreater(move_temperature(1, size), move_temperature(limit - 1, size))
 
     def test_rejection_restores_learner_and_optimizer_but_not_candidate_for_play(self):
         learners, incumbents, optimizers = [], [], []
@@ -435,7 +490,7 @@ class GrowthTests(unittest.TestCase):
         self.assertFalse(torch.equal(*learners))
         self.assertEqual(state["checkpoint"], "")
 
-    def test_replay_keeps_incumbent_data_after_rollback(self):
+    def test_replay_rejects_failed_candidate_data_after_rollback(self):
         with patch("training.GAMES", 1), patch("training.VISITS", 2), \
                 patch.object(training_profile, "sample_sizes", return_value=[9]), \
                 patch("training.gate_match", return_value="L" * 12):
@@ -443,7 +498,7 @@ class GrowthTests(unittest.TestCase):
             state = self.finish(self.training)
         self.assertEqual(state["phase"], "finished")
         self.assertFalse(state["metrics"][0]["accepted"])
-        self.assertGreater(state["metrics"][1]["replay"], 0)
+        self.assertEqual(state["metrics"][1]["replay"], 0)
         self.assertEqual(state["checkpoint"], "")
 
     def test_replay_mixes_accepted_rounds(self):

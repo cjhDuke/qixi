@@ -35,6 +35,10 @@ APP_FILES = (
     "remote_compute.py",
     "training.py",
     "training_evaluation.py",
+    "training_profile.py",
+    "training_rating.py",
+    "training_selfplay.py",
+    "training_update.py",
     "compute_metrics.py",
     "web_desk.py",
     "web_host.py",
@@ -56,7 +60,8 @@ UI_FILES = (
     "component-template.html",
     "THIRD-PARTY-NOTICES.txt",
 )
-PUZZLE_FILES = ("gomoku_9.json", "gomoku_15.json", "go_9.json", "go_19.json")
+PUZZLE_FILES = ("gomoku_9.json", "gomoku_15.json", "go_9.json", "go_19.json",
+                "collections/go-game-guru.json", "collections/go-game-guru-LICENSE.txt")
 LEGACY_REPORT_FILES = (
     "training-summary.html",
     "metrics.csv",
