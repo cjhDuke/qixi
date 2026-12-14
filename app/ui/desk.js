@@ -757,7 +757,18 @@ const evaluationView = window.createQixiTrainingEvaluation(api, {
     byId("report-open-training").focus({ preventScroll: true });
   },
 });
+let localTrainingDevice = "CPU";
+function updateTrainingDevice() {
+  const host = state?.remoteCompute?.training;
+  updateText(byId("training-compute"), host
+    ? `下次训练：远程 · ${host} · 设备启动后核对`
+    : `下次训练：本机 ${localTrainingDevice === "CUDA" ? "GPU · CUDA" : localTrainingDevice}`);
+}
 const trainingView = window.createQixiTraining(api, snapshot => {
+  if (snapshot?.localDevice) {
+    localTrainingDevice = snapshot.localDevice.toUpperCase();
+    updateTrainingDevice();
+  }
   trainingRoom.gomoku(snapshot);
   if (mainView === "training") trainingRoom.render("gomoku", roomSelection.gomoku);
 }, (runs, id, round) => evaluationView.update(runs, id, round), {
@@ -1865,7 +1876,7 @@ function render(origin) {
   }
   const trainHost = state?.remoteCompute?.training;
   trainingView.setRemote(Boolean(trainHost), state?.remoteComputeType?.training);
-  updateText(byId("training-compute"), trainHost ? `下次训练：远程 · ${trainHost}` : "下次训练：本机 CPU");
+  updateTrainingDevice();
   const playHost = state?.remoteCompute?.play;
   updateText(byId("compute-open"), playHost && mainView === "play" ? `远程算力 · ${playHost}` : "远程算力");
 

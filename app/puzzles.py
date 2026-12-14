@@ -6,6 +6,7 @@ import re
 import tempfile
 from pathlib import Path
 
+from sgf import _first, _parse_point, _parse_size, _parse_tree
 from rules import (
     from_stones as _from_stones_base,
     replay_from,
@@ -86,6 +87,74 @@ def puzzle_threat_marks(state: Position, attacker: int = 1) -> list[int]:
     return sorted(marks)
 
 
+_GO_RANK = re.compile(r"(?<![A-Za-z0-9])(?:[1-9][0-9]?K|[1-9]D)\+?(?![A-Za-z0-9])", re.IGNORECASE)
+
+
+def _sgf_problem(tree, default_title):
+    nodes, _ = tree
+    if not nodes or _first(nodes[0], "GM") not in ("", "1"):
+        raise ValueError("请导入围棋 SGF 题目")
+    root = nodes[0]
+    size = _parse_size(_first(root, "SZ"), "go")
+    title = _first(root, "GN").strip() or default_title
+    description = []
+    for node in nodes:
+        if "B" in node or "W" in node:
+            break
+        description.extend(node.get("C", []))
+    goal = " ".join(description).strip() or "完成死活题训练。"
+    rank = _GO_RANK.search(" ".join([_first(root, "GR"), title, goal, default_title]))
+    player = _first(root, "PL").upper()
+    if player not in ("", "B", "W"):
+        raise ValueError("SGF 的 PL 应标注 B 或 W")
+    solutions = []
+    marked = []
+
+    def collect(branch, prefix, positive=False):
+        nonlocal player
+        sequence, children = branch
+        moves = prefix.copy()
+        for node in sequence:
+            comment = _first(node, "C").strip()
+            if "BM" in node or "DO" in node or re.match(
+                    r"^(?:wrong\b|incorrect\b|失败|错误|误着|错解)", comment, re.I):
+                return
+            positive |= "TE" in node or bool(re.match(
+                r"^(?:(?:also )?correct\b|right\b|正解|正确)", comment, re.I))
+            color = "B" if "B" in node else "W" if "W" in node else None
+            if not color:
+                continue
+            if not player:
+                player = color
+            expected = player if len(moves) % 2 == 0 else ("W" if player == "B" else "B")
+            if color != expected or len(node[color]) != 1 or ("B" in node and "W" in node):
+                raise ValueError("SGF 解法行棋顺序错误")
+            moves.append(_parse_point(_first(node, color), size, "go"))
+        if children:
+            for child in children:
+                collect(child, moves, positive)
+        elif moves and sequence:
+            target = marked if positive else solutions
+            target.append({"moves": moves, "comment": _first(sequence[-1], "C") or "SGF 导入正解。"})
+
+    collect(tree, [])
+    if marked:
+        solutions = marked
+    if not solutions:
+        raise ValueError("SGF 中未找到解法")
+    source = _first(root, "SO").strip()
+    if not source and re.search(r"101\s*(?:围棋|weiqi)", f"{title} {default_title} {goal}", re.I):
+        source = "101 围棋"
+    return {
+        "title": title[:40], "game": "go", "size": size, "rules": "chinese-ogs",
+        "difficulty": rank.group().upper() if rank else "unrated",
+        "category": "自定义死活", "goal": goal[:120], "turn": 1 if player == "B" else -1,
+        "black": [_parse_point(pt, size, "go") for pt in root.get("AB", [])],
+        "white": [_parse_point(pt, size, "go") for pt in root.get("AW", [])],
+        "source": source, "hint": "", "solutions": solutions,
+    }
+
+
 def is_puzzle_id(value) -> bool:
     """校验残局 ID：非空字符串，仅允许字母、数字、连字符、下划线，长度 1..64。"""
     if not isinstance(value, str) or not value:
@@ -114,8 +183,10 @@ def _validate_puzzle_entry(item: dict) -> bool:
     rules = item.get("rules")
     if not isinstance(rules, str):
         return False
-    if item.get("difficulty") not in ("beginner", "intermediate", "advanced"):
-        return False
+    difficulty = item.get("difficulty")
+    if difficulty not in ("beginner", "intermediate", "advanced", "unrated"):
+        if item["game"] != "go" or not isinstance(difficulty, str) or not _GO_RANK.fullmatch(difficulty):
+            return False
     if not isinstance(item.get("category"), str) or not item["category"]:
         return False
     if not isinstance(item.get("goal"), str) or not item["goal"]:
@@ -186,8 +257,9 @@ def _validate_puzzle_entry(item: dict) -> bool:
 class PuzzleBank:
     """残局题库与进度管理类。"""
 
-    def __init__(self, puzzles_dir: Path, progress_dir: Path):
+    def __init__(self, puzzles_dir: Path, progress_dir: Path, *, collections=()):
         self.puzzles_dir = Path(puzzles_dir)
+        self.collections = tuple(collections)
         self.progress_dir = Path(progress_dir)
         self.progress_path = self.progress_dir / "puzzle_progress.json"
         self.custom_path = self.progress_dir / "custom_puzzles.json"
@@ -261,7 +333,7 @@ class PuzzleBank:
 
         # 1. 加载内置题库
         if self.puzzles_dir.exists():
-            json_files = sorted(self.puzzles_dir.glob("*.json"))
+            json_files = sorted(self.puzzles_dir.glob("*.json")) + list(self.collections)
             for jf in json_files:
                 try:
                     content = jf.read_text(encoding="utf-8")
@@ -285,6 +357,11 @@ class PuzzleBank:
                             continue
                         seen_ids.add(pid)
                         item_copy = dict(item)
+                        if jf in self.collections and isinstance(data, dict):
+                            item_copy["attribution"] = {
+                                key: data[key] for key in ("author", "source", "license", "changes")
+                                if key in data
+                            }
                         item_copy["builtin"] = True
                         self._puzzle_map[pid] = item_copy
                         self._puzzles.append(item_copy)
@@ -509,6 +586,8 @@ class PuzzleBank:
                     }
             sol = matching_sols[0]
             reply = sol["moves"][len(target_prefix)]
+            if len(sol["moves"]) == len(target_prefix) + 1:
+                return {"outcome": "solved", "reply": reply, "comment": sol["comment"]}
             return {
                 "outcome": "continue",
                 "reply": reply,
@@ -599,16 +678,18 @@ class PuzzleBank:
 
         existing_ids = set(self._puzzle_map.keys())
 
-        # 读取现有的 custom_puzzles.json 内容以做追加
+        # 旧题库无法读取时禁止用本次导入覆盖。
         custom_items = []
         if self.custom_path.exists():
             try:
                 cdata = json.loads(self.custom_path.read_text(encoding="utf-8"))
-                if isinstance(cdata, dict) and isinstance(cdata.get("puzzles"), list):
-                    custom_items = cdata["puzzles"]
-            except Exception:
-                pass
+            except (OSError, ValueError) as exc:
+                raise ValueError("无法读取已有自定义题库，已取消导入") from exc
+            if not isinstance(cdata, dict) or not isinstance(cdata.get("puzzles"), list):
+                raise ValueError("已有自定义题库格式异常，已取消导入")
+            custom_items = cdata["puzzles"]
 
+        additions = []
         for item in items:
             if not isinstance(item, dict):
                 skipped_count += 1
@@ -638,8 +719,7 @@ class PuzzleBank:
             existing_ids.add(pid)
             item_copy = dict(item)
             item_copy["builtin"] = False
-            self._puzzle_map[pid] = item_copy
-            self._puzzles.append(item_copy)
+            additions.append(item_copy)
 
             d_clean = dict(item)
             d_clean.pop("builtin", None)
@@ -651,6 +731,8 @@ class PuzzleBank:
             raise ValueError("没有合法的题目通过校验导入")
 
         self._atomic_write(self.custom_path, {"version": 1, "puzzles": custom_items})
+        self._puzzles.extend(additions)
+        self._puzzle_map.update((item["id"], item) for item in additions)
         return {
             "imported": imported_count,
             "skipped": skipped_count,
@@ -661,179 +743,15 @@ class PuzzleBank:
         if not isinstance(text, str) or not text.strip():
             raise ValueError("SGF 文本为空")
         
-        # 简易而健壮的 SGF 解析（零依赖，遵循 app/sgf.py 风格）
-        # 提取 SZ
-        sz_match = re.search(r'SZ\[(\d+)\]', text)
-        size = int(sz_match.group(1)) if sz_match else 19
-        if size not in (9, 19):
-            size = 19
-
-        # 辅助 SGF 坐标转数字 index (a=0, b=1, ...)
-        def sgf_pt_to_idx(coord: str) -> int | None:
-            if not coord or len(coord) < 2:
-                return None
-            x = ord(coord[0]) - ord('a')
-            y = ord(coord[1]) - ord('a')
-            if 0 <= x < size and 0 <= y < size:
-                return y * size + x
-            return None
-
-        # 提取 AB[..][..]
-        black_stones = []
-        for match in re.finditer(r'AB((?:\[[a-z]{2}\])+)', text):
-            block = match.group(1)
-            for pt_match in re.finditer(r'\[([a-z]{2})\]', block):
-                idx = sgf_pt_to_idx(pt_match.group(1))
-                if idx is not None:
-                    black_stones.append(idx)
-
-        # 提取 AW[..][..]
-        white_stones = []
-        for match in re.finditer(r'AW((?:\[[a-z]{2}\])+)', text):
-            block = match.group(1)
-            for pt_match in re.finditer(r'\[([a-z]{2})\]', block):
-                idx = sgf_pt_to_idx(pt_match.group(1))
-                if idx is not None:
-                    white_stones.append(idx)
-
-        # 提取 PL[B|W]
-        pl_match = re.search(r'PL\[([BW])\]', text)
-        turn = 1
-        if pl_match:
-            turn = 1 if pl_match.group(1) == 'B' else -1
-
-        # 提取 GN
-        gn_match = re.search(r'GN\[(.*?)\]', text)
-        title = gn_match.group(1).strip() if gn_match and gn_match.group(1).strip() else default_title
-
-        # 提取 C (根节点注释作为 goal)
-        c_match = re.search(r';\s*C\[(.*?)\]', text, re.DOTALL)
-        goal = c_match.group(1).strip().replace('\n', ' ') if c_match and c_match.group(1).strip() else "完成死活题训练。"
-
-        # 提取走子序列 (B[xy] 或 W[xy])
-        moves = []
-        for match in re.finditer(r';\s*([BW])\[([a-z]{2})\]', text):
-            color = match.group(1)
-            coord = match.group(2)
-            idx = sgf_pt_to_idx(coord)
-            if idx is not None:
-                moves.append(idx)
-
-        if not moves:
-            raise ValueError("SGF 中未找到任何解法走子")
-
-        import datetime, secrets
-        t_str = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
-        rand_hex = secrets.token_hex(3)
-        pid = f"custom_sgf_{t_str}_{rand_hex}"[:64]
-
-        puzzle_entry = {
-            "id": pid,
-            "title": title[:40],
-            "game": "go",
-            "size": size,
-            "rules": "chinese-ogs",
-            "difficulty": "intermediate",
-            "category": "自定义死活",
-            "goal": goal[:120],
-            "turn": turn,
-            "black": black_stones,
-            "white": white_stones,
-            "hint": "",
-            "solutions": [
-                {
-                    "moves": moves,
-                    "comment": "SGF 导入正解。"
-                }
-            ]
-        }
-
-        if not _validate_puzzle_entry(puzzle_entry):
-            raise ValueError("解析生成的 SGF 残局题目校验失败")
-
-        # 追加到自定义题库
-        custom_items = []
-        if self.custom_path.exists():
-            try:
-                cdata = json.loads(self.custom_path.read_text(encoding="utf-8"))
-                if isinstance(cdata, dict) and isinstance(cdata.get("puzzles"), list):
-                    custom_items = cdata["puzzles"]
-            except Exception:
-                pass
-
-        custom_items.append(puzzle_entry)
-        self._atomic_write(self.custom_path, {"version": 1, "puzzles": custom_items})
-
-        puzzle_entry_copy = dict(puzzle_entry)
-        puzzle_entry_copy["builtin"] = False
-        self._puzzle_map[pid] = puzzle_entry_copy
-        self._puzzles.append(puzzle_entry_copy)
-
-        return {
-            "imported": 1,
-            "skipped": 0,
-            "ids": [pid]
-        }
-        game = puzzle["game"]
-        size = puzzle["size"]
-        rules = puzzle["rules"]
-        black = puzzle["black"]
-        white = puzzle["white"]
-        turn = puzzle["turn"]
-
-        try:
-            state = from_stones(game, size, black, white, turn=turn, forbidden=rules)
-            for m in current_moves:
-                states = replay_from(state, [m])
-                state = states[-1] if states else None
-                if state is None:
-                    return {"outcome": "wrong", "reply": None, "comment": "非法落子或状态异常。"}
-            next_states = replay_from(state, [point])
-            next_state = next_states[-1] if next_states else None
-            if next_state is None:
-                return {"outcome": "wrong", "reply": None, "comment": "非法落子。"}
-        except Exception:
-            return {"outcome": "wrong", "reply": None, "comment": "落子校验错误。"}
-
-        target_prefix = current_moves + [point]
-        matching_sols = []
-        for sol in puzzle.get("solutions", []):
-            moves = sol["moves"]
-            if len(moves) >= len(target_prefix) and moves[:len(target_prefix)] == target_prefix:
-                matching_sols.append(sol)
-
-        if matching_sols:
-            for sol in matching_sols:
-                if len(sol["moves"]) == len(target_prefix):
-                    return {
-                        "outcome": "solved",
-                        "reply": None,
-                        "comment": sol.get("comment", "恭喜，解答正确！")
-                    }
-            sol = matching_sols[0]
-            reply = sol["moves"][len(target_prefix)]
-            return {
-                "outcome": "continue",
-                "reply": reply,
-                "comment": ""
-            }
-
-        if game == "gomoku":
-            if next_state.winning and next_state.result == turn:
-                return {
-                    "outcome": "solved",
-                    "reply": None,
-                    "comment": "直接连五获胜！"
-                }
-
-        if current_moves == []:
-            refutations = puzzle.get("refutations", {})
-            if str(point) in refutations:
-                ref = refutations[str(point)]
-                return {
-                    "outcome": "refuted",
-                    "reply": ref.get("reply"),
-                    "comment": ref.get("comment", "这一手被对手反击。")
-                }
-
-        return {"outcome": "wrong", "reply": None, "comment": ""}
+        text = text.lstrip("\ufeff")
+        items = []
+        pos = 0
+        while pos < len(text):
+            if text[pos].isspace():
+                pos += 1
+                continue
+            if text[pos] != "(":
+                raise ValueError("无法识别 SGF 题包")
+            tree, pos = _parse_tree(text, pos)
+            items.append(_sgf_problem(tree, default_title))
+        return self.import_json_text(json.dumps(items, ensure_ascii=False))

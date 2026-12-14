@@ -16,9 +16,10 @@ CHECKPOINT = re.compile(r"\A[a-f0-9]{12}-latest\.pt\Z")
 MAX_SNAPSHOT = 65536
 MAX_FRAME = 4_000_000
 # Keep in sync with training.GAMES / SELF_PLAY_VISITS and the batch size used by the worker.
-MAX_TRAINING_GAMES = 128
+MAX_TRAINING_GAMES = 256
 MAX_TRAINING_VISITS = 512
 MAX_TRAINING_BATCHES = 256
+MAX_TRAINING_EPOCHS = 64
 MIXED_PROFILE_ID = "gomoku-mixed-v1"
 TRAINING_SIZES = (9, 10, 11, 12, 13, 14, 15)
 PLAYABLE_SIZES = (9, 15)
@@ -227,7 +228,7 @@ def _clean_learning(data, rounds, board, last, board_size=9):
                     or not isinstance(candidates, list) or not 1 <= len(candidates) <= 5):
                 return None
             ply = sum(point != 0 for point in board)
-            if not integer(ply, 1, cells):
+            if not integer(ply, 0 if selected is None else 1, cells):
                 return None
             if selected is None:
                 turn = trace.get("turn")
@@ -294,6 +295,17 @@ def _clean_learning(data, rounds, board, last, board_size=9):
         if not (0 <= cleaned["games"] <= cleaned["gameTotal"] and
                 0 <= cleaned["batch"] <= cleaned["batches"]):
             return None
+        epoch, epochs = data.get("epoch"), data.get("epochs")
+        if (integer(epoch, 1, MAX_TRAINING_EPOCHS)
+                and integer(epochs, 1, MAX_TRAINING_EPOCHS) and epoch <= epochs):
+            cleaned["epoch"] = epoch
+            cleaned["epochs"] = epochs
+        round_batch, round_batches = data.get("roundBatch"), data.get("roundBatches")
+        step_limit = MAX_TRAINING_BATCHES * MAX_TRAINING_EPOCHS
+        if (integer(round_batch, 0, step_limit)
+                and integer(round_batches, 1, step_limit) and round_batch <= round_batches):
+            cleaned["roundBatch"] = round_batch
+            cleaned["roundBatches"] = round_batches
         replay = data.get("replay")
         if integer(replay, 0, cleaned["positions"]):
             cleaned["replay"] = replay
@@ -333,7 +345,8 @@ def _clean_learner(data, rounds, metrics, samples, board_size=9, capacity=None):
         latest = data["latestBatch"]
         if (not integer(width, 1, 512) or not integer(blocks, 0, 32) or device not in ("cpu", "cuda", "mps")
                 or not real(lr, 0, 1) or not integer(checkpoint_round, expected_round, expected_round)
-                or not integer(updates, saved_rounds, rounds * MAX_TRAINING_BATCHES)
+                or not integer(updates, saved_rounds,
+                               rounds * MAX_TRAINING_BATCHES * MAX_TRAINING_EPOCHS)
                 or not integer(generated, samples, rounds * MAX_TRAINING_GAMES * limit_cells)
                 or not real(seconds, 0, 7 * 86400)
                 or (rate is not None and not (generated and seconds and real(rate, 0, 1e9)))):
@@ -346,9 +359,27 @@ def _clean_learner(data, rounds, metrics, samples, board_size=9, capacity=None):
                     or not all(real(n, 0, 1e9) for n in (policy, value))):
                 return None
             batch = {"round": index, "batch": step, "policy": policy, "value": value}
-        return {"architecture": {"width": width, "blocks": blocks}, "device": device, "learningRate": lr,
+            for key in ("gradNorm", "maxGradNorm", "policyEntropy"):
+                if real(latest.get(key), 0, 1e9):
+                    batch[key] = latest[key]
+            for key in ("epoch", "epochs"):
+                if integer(latest.get(key), 1, MAX_TRAINING_EPOCHS):
+                    batch[key] = latest[key]
+        cleaned = {"architecture": {"width": width, "blocks": blocks}, "device": device, "learningRate": lr,
+                **({"valueWeight": data["valueWeight"]} if real(data.get("valueWeight"), 0, 1) else {}),
+                **({"learningRateSchedule": "exponential"}
+                   if data.get("learningRateSchedule") == "exponential" else {}),
+                **({"learningRateFloor": data["learningRateFloor"]}
+                   if real(data.get("learningRateFloor"), 0, 1) else {}),
                 "checkpointRound": checkpoint_round, "updates": updates, "generatedPositions": generated,
                 "selfPlaySeconds": seconds, "positionsPerSecond": rate, "latestBatch": batch}
+        if integer(data.get("searchActors"), 0, 64):
+            cleaned["searchActors"] = data["searchActors"]
+        if data.get("inferenceBackend") in (
+                "cpu-fp32", "cuda-autocast", "cuda-fp16-fused",
+                "cuda-fp16-compile", "mps-fp32"):
+            cleaned["inferenceBackend"] = data["inferenceBackend"]
+        return cleaned
     except (KeyError, TypeError):
         return None
 

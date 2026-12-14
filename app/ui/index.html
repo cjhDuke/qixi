@@ -234,10 +234,14 @@
       <select id="training-seed" disabled><option value="">从零训练 · 随机初始化</option></select>
       <label for="training-rounds">轮数</label>
       <input id="training-rounds" type="number" min="1" max="20" step="1" value="3" required>
+      <label id="simulation-label" title="仅将本机自对弈降至每手 8 次搜索，晋级每手 32 次、独立评级每手 16 次">
+        <input type="checkbox" id="training-simulation">快速模拟
+      </label>
       <button class="glass-control" id="training-start" type="button" data-variant="filled" disabled>开始训练</button>
       <button class="glass-control" id="training-stop" type="button" disabled>停止</button>
       <button class="glass-control" id="review-draft" type="button" data-variant="filled" hidden>查看并提交</button>
       <span class="training-launch-compute" id="training-compute">下次训练：本机 CPU</span>
+      <p id="training-error" role="alert" hidden></p>
     </div>
   </div>
   <div class="training-room-workspace">
@@ -272,6 +276,7 @@
             <div><h2 class="report-panel-title" id="model-catalog-title">模型列表</h2><p id="model-catalog-summary" role="status"></p></div>
             <span class="glass-chip">随机落子基准 · 1000 Elo</span>
           </div>
+          <p id="model-catalog-status" class="model-action-status" role="alert" hidden></p>
           <div class="report-table-wrap">
             <table class="report-table model-catalog-table">
               <thead><tr><th scope="col">模型</th><th scope="col">Elo</th><th scope="col">评分依据</th><th scope="col">操作</th></tr></thead>
@@ -297,7 +302,7 @@
         <h2 id="training-control-title" class="report-panel-title" tabindex="-1">训练进度</h2>
         <p id="training-status" role="status">正在连接训练服务…</p>
         <progress id="training-progress" max="1" value="0" aria-label="完成轮数"></progress>
-        <p id="training-details">每轮进行 100 局自对弈，每手搜索 32 次（CUDA 64 次），回放最近 8 轮局面。对上一版先下 12 局，比分接近时加赛至 36 局。</p>
+        <p id="training-details">每轮进行 200 局纯自对弈，每手搜索 32 次（CUDA 192～320 次），回放最近 12 个已晋级轮次。对上一版先下 24 局，比分接近时加赛至 36 局。</p>
         <p id="training-checkpoint" hidden></p>
       </section>
       </div>
@@ -358,7 +363,10 @@
       <section class="report-panel run-report-metrics" id="run-report-metrics" aria-labelledby="run-round-title" hidden>
         <div class="report-panel-head">
           <h2 id="run-round-title" class="report-panel-title">逐轮结果</h2>
-          <label>轮次 <select id="run-report-round" aria-label="选择训练轮次"><option value="">最新</option></select></label>
+          <div class="run-round-controls">
+            <button class="glass-control dashboard-jump" id="run-report-latest" type="button" hidden>回到最新</button>
+            <label>轮次 <select id="run-report-round" aria-label="选择训练轮次"><option value="">最新</option></select></label>
+          </div>
         </div>
         <div id="run-growth" hidden></div>
         <div id="run-report-losses"></div>
@@ -372,6 +380,7 @@
       <div class="report-panel-head"><h2 class="report-panel-title">模型榜单</h2>
         <select id="ranking-filter" aria-label="筛选模型来源"><option value="">全部模型</option><option value="training">自训模型</option><option value="builtin">内置模型</option><option value="import">导入模型</option></select>
       </div>
+      <p id="ranking-action-status" class="model-action-status" role="alert" hidden></p>
       <div id="ranking-list" class="report-table-wrap"></div>
     </section>
     <details><summary>查看内置权重的原始对局</summary>

@@ -104,7 +104,10 @@ class KataGo:
             self.model_key = model_key
             return
         if not exe.is_file() or not net.is_file():
-            raise FileNotFoundError("请运行 python setup_katago.py 下载围棋引擎和权重")
+            raise FileNotFoundError(
+                "缺少 KataGo 引擎或围棋模型，请运行 tools/check_env.py 查看安装入口，"
+                "或执行 app/setup_katago.py 下载。"
+            )
         stat = net.stat()
         model_key = (net, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
         if self.process is not None and self.process.poll() is None and self.model_key == model_key:

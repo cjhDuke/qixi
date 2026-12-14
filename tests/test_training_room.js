@@ -1,7 +1,62 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { adapt, tabs, shouldMonitor } = require("../app/ui/training-room.js");
+const { adapt, tabs, shouldMonitor, computeLabel } = require("../app/ui/training-room.js");
+
+test("训练设备区分本机与远程的 CPU、CUDA 和未知状态", () => {
+  assert.equal(computeLabel("本机", "cpu"), "本机 CPU");
+  assert.equal(computeLabel("本机", "cuda"), "本机 GPU · CUDA");
+  assert.equal(computeLabel("region-42", "cpu"), "远程 CPU · region-42");
+  assert.equal(computeLabel("region-42", "cuda"), "远程 GPU · region-42 · CUDA");
+  assert.equal(computeLabel("本机", undefined), "本机 · 设备未记录");
+  assert.equal(computeLabel("region-42", undefined), "远程 · region-42 · 设备未记录");
+});
+
+test("混训按真实权重显示批次和轮次损失，识别本机 CUDA", () => {
+  const view = adapt("gomoku", {
+    localDevice: "cuda", metrics: [{ round: 1, policy: 2, value: 1, diagnostics: { valueWeight: 0.15 } }],
+    learner: { valueWeight: 0.15, latestBatch: { policy: 1, value: 0.5, gradNorm: 2.5, policyEntropy: 1.5 } },
+  });
+  assert.deepEqual(view.kpis[2], ["最近批次 Loss", "1.075"]);
+  assert.deepEqual(view.trend.points, [[1, 2.15]]);
+  assert.deepEqual(view.compute[1], ["下次计算位置", "本机 GPU · CUDA"]);
+  assert.deepEqual(view.compute[2], ["底层设备", "未报告"]);
+  assert.ok(view.compute.some(([name, n]) => name === "最近梯度范数" && n === "2.500"));
+});
+
+test("混训概览显示当前训练轮次、epoch 与保留权重轮次的区别", () => {
+  const view = adapt("gomoku", {
+    phase: "running", rounds: 3, round: 2, completedInRound: 200, games: 400,
+    metrics: [{ round: 1, policy: 1, value: 0.2, elo: 1516, accepted: true, diagnostics: {} }],
+    learning: { stage: "update", round: 2, epoch: 12, epochs: 32, batch: 63, batches: 243,
+      roundBatch: 2740, roundBatches: 7776, gameTotal: 200 },
+    learner: { checkpointRound: 1, device: "cuda" },
+  });
+  assert.deepEqual(view.kpis[0], ["当前模型", "第 1 轮 · 1516 Elo"]);
+  assert.ok(view.kpis.some(([label, value]) => label === "训练轮次" && value === "第 2 / 3 轮"));
+  assert.ok(view.kpis.some(([label, value]) => label === "本轮进度" && value === "第 12 / 32 epoch · 2740 / 7776 批"));
+  assert.equal(view.stages[2].tone, "active");
+  assert.equal(view.stages[2].status, "第 12 / 32 epoch · 63 / 243 批");
+
+  const selfPlay = adapt("gomoku", {
+    phase: "running", rounds: 3, round: 2, completedInRound: 40, games: 240,
+    metrics: [],
+    learning: { stage: "selfplay", round: 2, games: 40, gameTotal: 200 },
+  });
+  assert.ok(selfPlay.kpis.some(([label, value]) => label === "本轮进度" && value === "40 / 200 局"));
+  assert.equal(selfPlay.stages[0].status, "自对弈 40 / 200 局");
+});
+
+test("快速模拟按完整轮次估算剩余时间，保留未晋级的实际得分", () => {
+  const view = adapt("gomoku", {
+    phase: "running", rounds: 5, elapsed: 90, seedRating: 1500,
+    metrics: [{ round: 1, policy: 1, value: 0.5, elo: 1500, accepted: false,
+      gateScoreRate: 0.375, diagnostics: { roundSeconds: 60 } }],
+  });
+  assert.ok(view.kpis.some(([name, v]) => name === "当前 Elo" && v === 1500));
+  assert.ok(view.kpis.some(([name, v]) => name === "最近晋级评测" && v === "37.5% · 未晋级"));
+  assert.ok(view.kpis.some(([, v]) => v === "约剩 4 分钟"));
+});
 
 test("Go keeps operational data and does not invent loss, samples, or server updates", () => {
   const view = adapt("go", {
@@ -24,7 +79,8 @@ test("Go keeps operational data and does not invent loss, samples, or server upd
 test("Gomoku uses actual optimizer metrics and is compatible with absent worker telemetry", () => {
   const old = adapt("gomoku", { phase:"idle", metrics:[] });
   assert.equal(old.trend.points.length, 0);
-  assert.deepEqual(old.compute[2], ["执行设备", "未报告"]);
+  assert.deepEqual(old.compute[2], ["底层设备", "未报告"]);
+  assert.deepEqual(old.compute[1], ["下次计算位置", "本机 · 设备未记录"]);
   const view = adapt("gomoku", {
     phase:"running", runId:"sample", compute:"worker", games:4, samples:55,
     boardSize:13, ply:28, completedInRound:30, board:Array(169).fill(0), gameId:"1-30",
@@ -41,7 +97,33 @@ test("Gomoku uses actual optimizer metrics and is compatible with absent worker 
   assert.deepEqual(view.trend.points, [[1, 2.5]]);
   assert.deepEqual(view.targets, [15,5,35]);
   assert.equal(view.stages[2].tone, "active");
-  assert.deepEqual(view.compute[2], ["执行设备", "CUDA"]);
+  assert.deepEqual(view.compute[0], ["实际执行设备", "远程 GPU · worker · CUDA"]);
+  assert.deepEqual(view.compute[2], ["底层设备", "CUDA"]);
+  assert.deepEqual(view.kpis[6], ["计算设备", "远程 GPU · worker · CUDA"]);
+  const localCuda = adapt("gomoku", {
+    phase:"running", compute:"本机", localDevice:"cuda",
+    metrics:[{ round:1, policy:1, value:0.2, diagnostics:{ device:"cuda" } }],
+  });
+  assert.deepEqual(localCuda.compute[0], ["实际执行设备", "本机 GPU · CUDA"]);
+  const localCpu = adapt("gomoku", {
+    phase:"finished", compute:"本机", localDevice:"cpu",
+    metrics:[{ round:1, policy:1, value:0.2, diagnostics:{ device:"cpu" } }],
+  });
+  assert.deepEqual(localCpu.compute[0], ["实际执行设备", "本机 CPU"]);
+  const remoteCpu = adapt("gomoku", {
+    phase:"running", compute:"worker", metrics:[], learner:{ device:"cpu" },
+  });
+  assert.deepEqual(remoteCpu.compute[0], ["实际执行设备", "远程 CPU · worker"]);
+  const diversity = adapt("gomoku", {
+    phase:"running",
+    metrics:[{ round:1, policy:1, value:0.2, elo:1510,
+      selfPlay:{ blackWins:55, whiteWins:35, draws:10, uniqueGames:96,
+        duplicateGames:4, uniqueOpenings:84, openingDiversity:0.84 } }],
+  });
+  assert.ok(diversity.kpis.some(([label, value]) =>
+    label === "独立对局 / 重复棋局" && value === "96 / 4"));
+  assert.ok(diversity.kpis.some(([label, value]) =>
+    label === "独立开局 / 开局多样性" && value === "84 · 84.0%"));
 });
 
 test("Host metrics follow active Go and Gomoku jobs only on the compute pane", () => {

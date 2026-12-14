@@ -24,9 +24,13 @@ const recordGames = { go: "围棋", gomoku: "五子棋" };
 const recordStatuses = { playing: "进行中", scoring: "待数子", finished: "已结束" };
 const recordGameOptions = Object.entries({ all: "全部棋种", ...recordGames }).map(([value, label]) => ({ value, label }));
 const recordStatusOptions = Object.entries({ all: "全部状态", ...recordStatuses }).map(([value, label]) => ({ value, label }));
-const puzzleDifficulties = { beginner: "入门", intermediate: "进阶", advanced: "挑战" };
+const puzzleDifficulties = { beginner: "入门", intermediate: "进阶", advanced: "挑战", unrated: "未标级" };
 const puzzleStatuses = { unsolved: "未通过", attempted: "尝试中", solved: "已通过" };
 const puzzleDifficultyOptions = Object.entries({ all: "全部难度", ...puzzleDifficulties }).map(([value, label]) => ({ value, label }));
+function rankOrder(rank) {
+  const number = Number.parseInt(rank, 10);
+  return (rank.includes("K") ? -number : number) + (rank.endsWith("+") ? 0.5 : 0);
+}
 const puzzleStatusOptions = [
   { value: "all", label: "全部状态" },
   { value: "unsolved", label: "未通过" },
@@ -863,20 +867,46 @@ function CloudTrainingPage({ view, actions }) {
 function PuzzleBank({ view, actions }) {
   const puzzles = view.puzzles || [];
   const filters = view.puzzleFilters || { game: "all", difficulty: "all", status: "all" };
+  const [page, setPage] = useState(0);
+  const perPage = 20;
+  const sourceOf = item => item.builtin === false
+    ? (/101围棋|101\s*weiqi|101\s+围棋/i.test(item.source || "") ? "101" : "custom")
+    : item.source === "Go Game Guru" ? "guru" : "base";
+  const sourceOptions = [
+    { value: "all", label: "全部来源" }, { value: "base", label: "棋习" },
+    { value: "guru", label: "Go Game Guru" }, { value: "101", label: "101 围棋" },
+    { value: "custom", label: "其他导入" },
+  ].filter(option => option.value === "all" || puzzles.some(item => sourceOf(item) === option.value));
+  const source = sourceOptions.some(option => option.value === filters.source) ? filters.source : "all";
   const summary = view.puzzleSummary || { total: 0, solved: 0, attempted: 0, customCount: 0, solveRate: 0, byGame: {} };
   const solved = summary.solved || 0;
   const total = summary.total || 0;
   const solveRate = summary.solveRate ?? (total > 0 ? Math.round((solved * 100) / total) : 0);
   const customCount = summary.customCount || 0;
   const byGame = summary.byGame || {};
-  const filtered = puzzles.filter(item =>
-    (filters.game === "all" || item.game === filters.game) &&
-    (filters.difficulty === "all" || item.difficulty === filters.difficulty) &&
+  const eligible = puzzles.filter(item => (source === "all" || sourceOf(item) === source) &&
+    (filters.game === "all" || item.game === filters.game));
+  const ranks = [...new Set(eligible.filter(item => item.game === "go" && !puzzleDifficulties[item.difficulty])
+    .map(item => item.difficulty.toUpperCase()))].sort((a, b) => rankOrder(a) - rankOrder(b));
+  const difficultyOptions = puzzleDifficultyOptions.filter(option => option.value === "all" ||
+    eligible.some(item => item.difficulty === option.value)).concat(ranks.map(rank => ({ value: rank, label: rank })));
+  const difficulty = difficultyOptions.some(option => option.value === filters.difficulty) ? filters.difficulty : "all";
+  const filtered = eligible.filter(item =>
+    (difficulty === "all" || item.difficulty === difficulty || item.difficulty.toUpperCase() === difficulty) &&
     (filters.status === "all" || (filters.status === "unsolved" ? item.status !== "solved" : item.status === filters.status))
   );
+  const pageCount = Math.ceil(filtered.length / perPage);
+  const current = Math.min(page, Math.max(0, pageCount - 1));
+  useEffect(() => setPage(0), [filters.game, source, difficulty, filters.status]);
   return <RevealModal id="glass-puzzle-bank-dialog" open={view.puzzleBankOpen} trigger={view.puzzleBankTrigger}
     onOpenChange={actions.closePuzzleBank} title={<span className="glass-setup-heading">残局练习</span>}
     closeButton size="lg" className="qixi-record-library" footer={<>
+      {pageCount > 1 && <div className="modal-summary-bar puzzle-pages">
+        <Button size="sm" disabled={!current} onClick={() => setPage(current - 1)}>上一页</Button>
+        <span role="status">{current + 1} / {pageCount} · {filtered.length} 题</span>
+        <Button size="sm" disabled={current + 1 >= pageCount} onClick={() => setPage(current + 1)}>下一页</Button>
+      </div>}
+      <a className="glass-control" href="https://www.101weiqi.com/questionlib/" target="_blank" rel="noopener noreferrer" title="联网访问 101 围棋网，授权 SGF 或 JSON 题包可在本地导入">101 围棋题库 ↗</a>
       <Button disabled={view.puzzleBankBusy} onClick={actions.refreshPuzzles}>刷新</Button>
     </>}>
     <div className="record-library-content">
@@ -902,8 +932,10 @@ function PuzzleBank({ view, actions }) {
       <div className="record-library-filters">
         <SetupChoice id="puzzle-game-filter" label="棋种" items={recordGameOptions}
           value={filters.game} onValueChange={value => actions.changePuzzleFilter("game", value)} />
-        <SetupChoice id="puzzle-difficulty-filter" label="难度" items={puzzleDifficultyOptions}
-          value={filters.difficulty} onValueChange={value => actions.changePuzzleFilter("difficulty", value)} />
+        <SetupChoice id="puzzle-source-filter" label="来源" items={sourceOptions}
+          value={source} onValueChange={value => actions.changePuzzleFilter("source", value)} />
+        <SetupChoice id="puzzle-difficulty-filter" label="难度" items={difficultyOptions}
+          value={difficulty} onValueChange={value => actions.changePuzzleFilter("difficulty", value)} />
         <SetupChoice id="puzzle-status-filter" label="进度" items={puzzleStatusOptions}
           value={filters.status} onValueChange={value => actions.changePuzzleFilter("status", value)} />
       </div>
@@ -911,11 +943,12 @@ function PuzzleBank({ view, actions }) {
       {view.puzzleBankError && <p className="recent-records-message recent-records-error" role="alert">{view.puzzleBankError}</p>}
       {!view.puzzleBankBusy && puzzles.length === 0 && !view.puzzleBankError && <p className="recent-records-empty">暂无残局题目。</p>}
       {!view.puzzleBankBusy && puzzles.length > 0 && filtered.length === 0 && <p className="recent-records-empty">没有符合筛选条件的残局。</p>}
-      <ul className="record-library-list">{filtered.map(item => {
+      <ul className="record-library-list" key={[current, filters.game, source, difficulty, filters.status].join("-")}>
+        {filtered.slice(current * perPage, (current + 1) * perPage).map(item => {
         const title = `${item.title} · ${item.game === "go" ? "围棋" : "五子棋"} ${item.size}路`;
-        const diffLabel = puzzleDifficulties[item.difficulty] || item.difficulty;
+        const diffLabel = puzzleDifficulties[item.difficulty] || item.difficulty.toUpperCase();
         const statusLabel = puzzleStatuses[item.status] || item.status;
-        const meta = `${item.category} · ${diffLabel} · ${statusLabel}`;
+        const meta = [item.category, diffLabel, statusLabel, typeof item.source === "string" && item.source].filter(Boolean).join(" · ");
         const isCustom = item.builtin === false;
         return <li className="recent-record-row record-library-row" key={item.id} data-puzzle-id={item.id}><div className="recent-record-details"><div className="modal-card-title-row"><strong>{title}</strong>{isCustom && <span className="glass-chip modal-inline-tag">自定义</span>}</div><span>{meta}</span></div><div className="record-library-row-actions">
           <Button variant="filled" size="sm" disabled={view.puzzleBankBusy} onClick={() => actions.startPuzzle(item.id)}>{item.status === "solved" ? "再练一次" : "开始练习"}</Button>

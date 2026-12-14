@@ -1,24 +1,25 @@
 # 开发环境
 
-本文面向从源码开始工作的 Windows 成员。根目录 `requirements.txt` 固定 NumPy 1.26.4、PyTorch 2.5.0+cpu 和用于密码 SSH 的 Paramiko，并配置 PyTorch 官方 CPU wheel 索引。
+本文面向从源码开始工作的 Windows 成员。仓库只保存轻量、项目专用的资产：源码、题库与许可、已编译的 `app/ui/glisse-controls.js`、配置、依赖锁文件和三档内置五子棋权重（约 28 MB）。Python 虚拟环境、PyTorch、`node_modules`、KataGo 引擎与围棋网络、离线 runtime、`dist/`、训练产物、日志和缓存不进入 Git，由环境检查脚本按需安装或由 Release/离线包补齐。
+
+`requirements.txt` 固定 NumPy 1.26.4、PyTorch 2.5.0+cpu 和 Paramiko 5.1.0；`requirements-cuda.txt` 在相同版本上改用 PyTorch 2.5.0+cu121，供检测到 NVIDIA 显卡的本机使用。
 
 ## 环境与启动
 
 - Windows 10/11 x64
 - CPython 3.12 x64，安装时包含 Tcl/Tk（`app/desk.py` 使用 Tk）
-- Node.js 24（含 npm）
+- Node.js 24（含 npm，仅修改前端源码时需要）
 
 在仓库根目录执行：
 
 ```powershell
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-npm.cmd --prefix app/ui ci
-npm.cmd --prefix app/ui run build
-.\.venv\Scripts\python.exe -B -X utf8 app/desk.py
+py -3.12 -B -X utf8 tools/check_env.py
+py -3.12 -B -X utf8 tools/check_env.py --install
 ```
 
-UI 构建生成 `app/ui/glisse-controls.js`。应用先尝试打开 Edge 的本机窗口，启动失败时使用 Tk。修改组件源码后，在仓库根目录用 `npm.cmd --prefix app/ui run build` 重新生成界面组件。`-B` 禁止写入 `.pyc`，`-X utf8` 启用 Python UTF-8 模式。
+`tools/check_env.py` 会依次复用项目 `.venv`、离线 `runtime` 和当前 CPython 3.12，默认只报告缺失项；加 `--install` 或按提示确认后，仅在需要补齐 Python 依赖时创建或更新项目 `.venv`，不修改全局 Python。未检测到 NVIDIA 显卡时使用 `requirements.txt` 的 CPU 版 PyTorch；检测到 NVIDIA 显卡但当前只有 CPU 版 PyTorch 时提示安装 `requirements-cuda.txt` 的 CUDA 版（首次下载约 2.34 GB）；已有可用 CUDA 版与显卡驱动时直接复用。NVIDIA 驱动异常时提示更新驱动，可加 `--cpu` 强制按 CPU 检测。仓库内已提交的 `app/ui/glisse-controls.js` 可直接运行，不需要先安装 `node_modules`。
+
+检查通过后双击 `启动棋习.vbs`，或按检查结果使用对应解释器运行 `app\desk.py`。`启动棋习.vbs` 按离线 `runtime`、项目 `.venv`、本机 Python 3.12 的顺序复用可用环境；都不可用时提示运行 `py -3.12 -B -X utf8 tools/check_env.py --install`。应用先尝试打开 Edge 的本机窗口，启动失败时使用 Tk。只有修改 `app/ui/components.jsx` 或共享动效源码时，才需要在仓库根目录执行 `npm.cmd --prefix app/ui ci` 安装依赖，再用 `npm.cmd --prefix app/ui run build` 重新生成界面组件。`-B` 禁止写入 `.pyc`，`-X utf8` 启用 Python UTF-8 模式。
 
 ## 配置、测试和调试
 
@@ -36,7 +37,7 @@ Remove-Item Env:QIXI_LEGACY_UI
 .\.venv\Scripts\python.exe -B -X utf8 -m unittest discover -s tests -v
 ```
 
-单元测试覆盖业务逻辑和部分界面交互。手动冒烟时，从仓库根启动，依次检查 Edge/Tk 窗口、开新局、双方落子或 AI 应答、提示、保存和打开棋谱、复盘及关闭清理。可以设置上述环境变量来单独检查 Tk。VS Code 或 PyCharm 的解释器设为 `.venv\Scripts\python.exe`，工作目录设为仓库根，入口设为 `app\desk.py`，参数设为 `-B -X utf8`。断点可放在 `Desk` 的动作处理或 `WebDesk.dispatch`。
+若复用本机 Python 3.12 且没有项目 `.venv`，将上方命令中的解释器替换为 `py -3.12`。单元测试覆盖业务逻辑和部分界面交互。手动冒烟时，从仓库根启动，依次检查 Edge/Tk 窗口、开新局、双方落子或 AI 应答、提示、保存和打开棋谱、复盘及关闭清理。可以设置上述环境变量来单独检查 Tk。VS Code 或 PyCharm 的解释器设为 `.venv\Scripts\python.exe`（或本机 Python 3.12），工作目录设为仓库根，入口设为 `app\desk.py`，参数设为 `-B -X utf8`。断点可放在 `Desk` 的动作处理或 `WebDesk.dispatch`。
 
 胜率曲线的界面回归检查使用 Node.js，无需安装前端依赖：
 
@@ -50,12 +51,12 @@ node --test tests/test_compute_ui.js tests/test_winrate_chart.js
 
 ## KataGo 与离线包
 
-`app/setup_katago.py` 面向开发环境，下载 KataGo OpenCL Windows x64 发布包和围棋网络。它不是离线包资源生成流程，OpenCL 结果不等同于离线包所需 CPU Eigen 版本。五子棋本地双人及其他无需围棋 AI 的流程不要求安装/使用 KataGo。使用围棋 AI 才需要对应引擎和网络。
+`app/setup_katago.py` 面向开发环境，下载 KataGo OpenCL Windows x64 发布包和围棋网络。它不是离线包资源生成流程，OpenCL 结果不等同于离线包所需 CPU Eigen 版本。五子棋本地双人及其他无需围棋 AI 的流程不要求安装/使用 KataGo；`py -3.12 -B -X utf8 tools/check_env.py` 会列出缺少的引擎、配置和网络，并给出安装入口。使用围棋 AI 才需要对应引擎和网络。
 
 仅在开发环境确实要用 OpenCL 时，从仓库根目录运行：
 
 ```powershell
-.\.venv\Scripts\python.exe -B -X utf8 app/setup_katago.py
+py -3.12 -B -X utf8 app/setup_katago.py
 ```
 
 该脚本会将下载的文件解压到 `app/models/katago/`。如果那里已有 CPU 包，请勿运行以免覆盖同名引擎文件。离线包要求的 CPU Eigen 官方发布链接记录在 [第三方说明](../app/第三方说明.txt)，请按该记录准备独立资源。首发素材清单见 [首发发布说明](releases/v0.1.0.md)。
@@ -70,11 +71,12 @@ node --test tests/test_compute_ui.js tests/test_winrate_chart.js
 
 ## 常见问题
 
-- `py -3.12` 找不到解释器：安装 64 位 CPython 3.12 并确认 Python Launcher 可见。重新创建虚拟环境。
-- `tkinter` 导入失败或初始化报 Tcl 错误：检查 Python 安装是否包含 Tcl/Tk。源码开发无需复制离线版 `runtime`。
-- pip 找不到 PyTorch CPU 轮子或装入 CUDA 版：确认使用 64 位 CPython 3.12，并按项目依赖清单指定的 PyTorch 官方 CPU 安装源安装。离线包内自带的 CPU runtime 是独立产物。
-- `npm.cmd` 不存在或 UI 构建找不到依赖：安装 Node 24，先在 `app/ui` 执行锁文件安装，再运行 `build`。检查 `npm.cmd --prefix app/ui ci` 是否成功。
+- `py -3.12` 找不到解释器：安装 64 位 CPython 3.12 并确认 Python Launcher 可见，再运行 `py -3.12 -B -X utf8 tools/check_env.py --install` 创建项目 `.venv`。
+- `tkinter` 导入失败或初始化报 Tcl 错误：检查 Python 安装是否包含 Tcl/Tk；`tools/check_env.py` 会在创建虚拟环境前报告该缺失。源码开发无需复制离线版 `runtime`。
+- PyTorch 或 NumPy 缺失、版本不符，或 NVIDIA 机器仍只有 CPU 版 PyTorch：运行 `py -3.12 -B -X utf8 tools/check_env.py` 查看计划，再用 `--install` 安装到 `.venv`。没有 NVIDIA 显卡时使用 `requirements.txt`，检测到 NVIDIA 显卡时使用 `requirements-cuda.txt`；离线包自带的 CPU runtime 是独立产物。
+- `npm.cmd` 不存在或 UI 构建找不到依赖：只有修改前端源码时才需要安装 Node 24，然后执行 `npm.cmd --prefix app/ui ci` 与 `npm.cmd --prefix app/ui run build`。运行已提交的界面组件不需要 Node。
 - 浏览器提示未授权或服务无法连接：从 `app/desk.py` 启动正式应用，不要直接双击 `index.html`。本机页面依赖启动时注入的会话令牌和环回服务。
 - `QIXI_LEGACY_UI` 设置后仍开 Edge：确保变量设置在启动 Python 的同一个进程环境中，且值精确为 `1`。
-- 缺少 KataGo、DLL 或网络：核实资源文件与版本。开发安装脚本的 OpenCL 产物不可替代离线包清单里的 CPU Eigen 产物。
+- 缺少内置五子棋权重：`app/models/gomoku-checkpoints/` 的 manifest 与三档权重属于仓库文件，从 Git 恢复即可；`tools/check_env.py` 会列出缺失文件。
+- 缺少 KataGo、DLL 或网络：运行 `tools/check_env.py` 查看缺失项，开发环境可用 `app/setup_katago.py`；其 OpenCL 产物不可替代离线包清单里的 CPU Eigen 产物。
 - 离线 ZIP 构建报告缺文件或 manifest 错误：查看构建器打印的相对路径，补齐对应发布资源并校验 manifest 的 50/125/200 轮次。不要把 `runtime` 的缺失当成 Git 克隆失败。

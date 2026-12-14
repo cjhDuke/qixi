@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import torch
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -58,8 +59,14 @@ def training_snapshot(snapshot):
     return complete_training_snapshot(snapshot)
 
 
-def begin_training(training, rounds, seed, seed_name, rating, board_size, profile_id=None):
+def begin_training(training, rounds, seed, seed_name, rating, board_size, profile_id=None,
+                   simulation=False):
     """Start a job, passing the profile keyword only when a mixed task was requested."""
+    if type(simulation) is not bool or (simulation and profile_id is None):
+        raise ValueError("快速模拟须使用本机混训方案。")
+    if simulation:
+        return training.start(rounds, seed, seed_name + " · 快速模拟", rating, board_size,
+                              profile_id=profile_id, simulation_visits=8)
     if profile_id is None:
         return training.start(rounds, seed, seed_name, rating, board_size)
     return training.start(rounds, seed, seed_name, rating, board_size, profile_id=profile_id)
@@ -168,7 +175,7 @@ def launch(root) -> bool:
     process = None
     shutdown_lock = threading.Lock()
     closing = threading.Event()
-    training = Training(manual_submit=True)
+    training = Training(device="cuda" if torch.cuda.is_available() else "cpu", manual_submit=True)
     evaluation = TrainingEvaluation(training)
     training_job_lock = threading.Lock()
     from ssh_password import ConnectionTracker, PreparedSessions
@@ -414,7 +421,7 @@ def launch(root) -> bool:
             if path == "/api/training":
                 try:
                     if (body.get("action") == "start"
-                            and set(body) - {"boardSize", "profileId"} in TRAINING_START_KEYS):
+                            and set(body) - {"boardSize", "profileId", "simulation"} in TRAINING_START_KEYS):
                         profile_id, requested_size = training_start_options(body)
                         board_size = requested_size if profile_id is None else None
                         remote_error = training_remote_error(training, profile_id)
@@ -455,11 +462,9 @@ def launch(root) -> bool:
                                                and model.get("rating") is not None), RATING_ANCHOR)
                             if board_size == 15 and "builtin" in body:
                                 rating = RATING_REFERENCE
-                            elif profile_id is not None:
-                                rating = RATING_REFERENCE
                             label = seed_name if "custom" in body else name
                             snapshot = begin_training(training, body["rounds"], seed, label,
-                                                      rating, board_size, profile_id)
+                                                      rating, board_size, profile_id, body.get("simulation", False))
                     elif body == {"action": "stop"}:
                         snapshot = training.stop()
                     elif ((body.get("action") == "deleteRun" and set(body) == {"action", "runId"})

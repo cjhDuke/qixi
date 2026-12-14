@@ -239,6 +239,7 @@ class PasswordSSHTests(unittest.TestCase):
         _, files = ssh._manifest()
         names = [name for name, _ in files]
         self.assertIn("app/models/gomoku-checkpoints/manifest.json", names)
+        self.assertIn("app/parallel_search.py", names)
         self.assertNotIn(ssh.DEFAULT_GO_MODEL, names)
         self.assertFalse(any(name.endswith(".pt") for name in names))
         self.assertLess(sum(path.stat().st_size for _, path in files), 1024 * 1024)

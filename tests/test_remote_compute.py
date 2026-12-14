@@ -60,10 +60,27 @@ class TransportTests(unittest.TestCase):
 
 
 class RemoteWorkerTests(unittest.TestCase):
+    def test_heartbeat_watchdog_waits_for_opt_in_and_expires_after_silence(self):
+        import threading
+        spec = importlib.util.spec_from_file_location("worker_watch", ROOT / "tools/remote_worker.py")
+        worker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(worker)
+        ping, expired = threading.Event(), threading.Event()
+        watcher = threading.Thread(target=worker._watch_training_connection,
+                                   args=(ping, expired.set, 0.1), daemon=True)
+        watcher.start()
+        self.assertFalse(expired.wait(0.15))
+        ping.set()
+        self.assertTrue(expired.wait(2))
+        watcher.join(1)
+        self.assertFalse(watcher.is_alive())
+
+
     def test_draft_worker_returns_weights_and_waits_for_local_submit(self):
         from training import Training
         script = ("import sys; from pathlib import Path; sys.path.insert(0, 'tools'); "
                   "import remote_worker, training, torch; torch.set_num_threads(1); "
+                  "training.TRAIN_EPOCHS = 1; "
                   "training.GAMES = training.VISITS = 1; training.GATE_MIN_RATE = 0; "
                   "training.random_benchmark_games = lambda *args: 'W'*12; "
                   "gates = iter(['W'*12, 'D'*12]); training.gate_match = lambda *args: next(gates); "
@@ -90,10 +107,10 @@ class RemoteWorkerTests(unittest.TestCase):
             report, = service.reports()
             self.assertTrue(report["retrieved"])
             self.assertEqual(report["completedRounds"], 2)
-            self.assertEqual(report["checkpointRound"], 1)
+            self.assertEqual(report["checkpointRound"], 2)
             self.assertEqual(len(list(service.output.glob("*.pt"))), 1)
             from az import load_net
-            self.assertEqual(load_net(service.output / Path(report["checkpoint"]).name)[1], 1)
+            self.assertEqual(load_net(service.output / Path(report["checkpoint"]).name)[1], 2)
 
     def test_training_seed_is_confined_to_uploaded_weights(self):
         spec = importlib.util.spec_from_file_location("remote_worker_under_test",
@@ -183,6 +200,7 @@ class RemoteWorkerTests(unittest.TestCase):
         script = ("import sys; from pathlib import Path; sys.path.insert(0, 'tools'); "
                   "import remote_worker, training, torch; torch.set_num_threads(1); "
                   "training.GAMES = training.VISITS = training.RATING_VISITS = 1; "
+            "training.TRAIN_EPOCHS = 1; "
                   "training.GATE_MIN_RATE = 0; "
                   "training.random_benchmark_games = lambda *args: 'W'*12; "
                   "training.gate_match = lambda *args: 'W'*12; "

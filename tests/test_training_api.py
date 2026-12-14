@@ -15,6 +15,18 @@ import web_host
 
 
 class TrainingStartTests(unittest.TestCase):
+    def test_simulation_changes_only_self_play_and_keeps_start_rating(self):
+        with patch("web_host.Training") as mock:
+            service = mock.return_value
+            web_host.begin_training(service, 3, None, "样例", 1234, None,
+                                    MIXED_PROFILE_ID, simulation=True)
+            service.start.assert_called_once_with(3, None, "样例 · 快速模拟", 1234, None,
+                                                  profile_id=MIXED_PROFILE_ID, simulation_visits=8)
+            for invalid in (1, None, "true"):
+                with self.assertRaises(ValueError):
+                    web_host.begin_training(service, 3, None, "样例", 1234, None,
+                                            MIXED_PROFILE_ID, simulation=invalid)
+
     def test_mixed_start_does_not_need_board_size(self):
         profile, board_size = web_host.training_start_options(
             {"action": "start", "rounds": 3, "profileId": MIXED_PROFILE_ID})
@@ -222,10 +234,10 @@ class FrameValidationTests(unittest.TestCase):
         self.assertEqual(clean_training_snapshot(self.frame(15), 1, board_size=15)["boardSize"], 15)
 
     def test_mixed_sample_bound_uses_the_largest_training_size(self):
-        cleaned = clean_training_snapshot(self.frame(9, samples=20_000), 1, training_sizes=[9, 15])
-        self.assertEqual(cleaned["samples"], 20_000)
+        cleaned = clean_training_snapshot(self.frame(9, samples=50_000), 1, training_sizes=[9, 15])
+        self.assertEqual(cleaned["samples"], 50_000)
         with self.assertRaises(ValueError):
-            clean_training_snapshot(self.frame(9, samples=40_000), 1, training_sizes=[9, 15])
+            clean_training_snapshot(self.frame(9, samples=60_000), 1, training_sizes=[9, 15])
 
     def test_candidates_are_checked_against_the_frame_size(self):
         board = [0] * 169
@@ -267,6 +279,23 @@ class FrameValidationTests(unittest.TestCase):
             clean_training_snapshot(self.frame(9, trainingSizes=[9, 15],
                                                gamesBySize={"9": 1, "13": 1}),
                                     1, training_sizes=[9, 15])
+
+    def test_mixed_snapshot_accepts_the_200_game_training_round(self):
+        cleaned = clean_training_snapshot(
+            self.frame(
+                9,
+                profileId=MIXED_PROFILE_ID,
+                trainingSizes=[9, 15],
+                completedInRound=200,
+                learning={"stage": "samples", "round": 1, "games": 200,
+                          "gameTotal": 200, "positions": 4000,
+                          "batch": 0, "batches": 0},
+            ),
+            1,
+            training_sizes=[9, 15],
+        )
+        self.assertEqual(cleaned["completedInRound"], 200)
+        self.assertEqual(cleaned["learning"]["gameTotal"], 200)
 
 
 if __name__ == "__main__":

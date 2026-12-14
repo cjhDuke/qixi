@@ -44,6 +44,9 @@ class FakeRating:
     def gate_openings(self):
         return self.pairs, []
 
+    def evaluation_openings(self):
+        return self.pairs
+
     def mixed_games(self, candidate, baseline, pairs, visits, cancel):
         self.mixed_calls.append(pairs)
         return mixed_results()
@@ -155,6 +158,7 @@ class EvaluationTests(unittest.TestCase):
                 {"id": "abcdef012346", "location": "local", "completedRounds": 1, "status": "finished",
                  "kind": "training", "metrics": [{"round": 1, "policy": 0.1, "value": 0.9,
                                                   "rating": 1600, "ratingVersion": 3}],
+                 "trainingSizes": [9, 10, 11, 12, 13, 14, 15],
                  "checkpoint": "app/runs/local-training/abcdef012346-latest.pt"},
             ]
             (output / "abcdef012346-latest.pt").write_bytes(b"shared-weights")
@@ -170,6 +174,7 @@ class EvaluationTests(unittest.TestCase):
             self.assertEqual(merged["id"], "abcdef012346:1")
             self.assertEqual(merged["rating"], 1600)
             self.assertEqual(merged["name"], "自训 abcdef · 第 1 轮")
+            self.assertEqual(merged["sizes"], [9, 10, 11, 12, 13, 14, 15])
             self.assertIn("导入模型", [source["name"] for source in merged["sources"]])
             self.assertFalse(any("9 路" in model.get("name", "") for model in models))
             self.assertEqual(len([m for m in models if m.get("kind") == "custom"]), 1)

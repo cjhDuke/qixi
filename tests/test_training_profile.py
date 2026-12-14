@@ -12,12 +12,14 @@ from rules import Position
 from training_profile import (
     PLAYABLE_SIZES,
     PROFILE_ID,
+    ROUND_QUOTAS,
     RATING_OPENINGS,
     EXTRA_OPENINGS,
     TRAINING_SIZES,
     make_board,
     move_temperature,
     openings_for,
+    quota_sizes,
     sample_sizes,
     search_visits,
     transform_opening,
@@ -29,6 +31,17 @@ class TrainingProfileTests(unittest.TestCase):
         self.assertEqual(PROFILE_ID, "gomoku-mixed-v1")
         self.assertEqual(TRAINING_SIZES, (9, 10, 11, 12, 13, 14, 15))
         self.assertEqual(PLAYABLE_SIZES, (9, 15))
+        self.assertEqual(ROUND_QUOTAS,
+                         {9: 40, 10: 6, 11: 8, 12: 10, 13: 14, 14: 22, 15: 100})
+
+    def test_round_quotas_are_exact_for_arbitrary_sizes(self):
+        self.assertEqual(quota_sizes(200), ROUND_QUOTAS)
+        for count in (0, 1, 3, 7, 40, 239):
+            quotas = quota_sizes(count)
+            self.assertEqual(sum(quotas.values()), count)
+            for size in TRAINING_SIZES:
+                expected = count * training_profile.SIZE_WEIGHTS[size] / 100
+                self.assertLess(abs(quotas[size] - expected), 1)
 
     def test_sample_sizes_matches_weights(self):
         rng = np.random.default_rng(20261213)
@@ -81,10 +94,12 @@ class TrainingProfileTests(unittest.TestCase):
             self.assertEqual(search_visits(cuda, size), visits)
 
     def test_move_temperature_interpolation(self):
-        expected = {9: 4, 10: 5, 11: 5, 12: 6, 13: 7, 14: 7, 15: 8}
+        expected = {9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12}
         for size, limit in expected.items():
-            self.assertEqual(move_temperature(limit - 1, size), 1.0)
-            self.assertEqual(move_temperature(limit, size), 0.0)
+            self.assertEqual(move_temperature(0, size), 0.75)
+            self.assertEqual(move_temperature(limit, size), 0.15)
+            self.assertGreater(move_temperature(1, size),
+                               move_temperature(limit - 1, size))
 
     def test_invalid_sizes_are_rejected(self):
         for size in (0, 8, 16, -1, "9"):

@@ -20,6 +20,7 @@
 
 ## 数据与打包
 
+- 源码仓库只保留轻量、项目专用资产：源码、题库与许可、已编译的 `app/ui/glisse-controls.js`、配置、锁文件和三档内置五子棋权重。`tools/check_env.py` 复用项目 `.venv`、离线 `runtime` 或本机 CPython 3.12，按是否存在 NVIDIA 显卡选择 CPU 或 CUDA 版 PyTorch 安装清单，并检查 Tcl/Tk、Node/npm、权重、已编译界面与 KataGo；重型运行环境和第三方引擎不进入 Git。
 - 用户棋谱 JSON 存放于 `app/games/`。读入时验证棋种规则、落子回放、分支起点和死子坐标。复盘分支与原对局数据分开维护。
 - 内置五子棋权重与清单在 `app/models/gomoku-checkpoints/`。训练/评测报告位于 `app/runs/`。Web 报告只通过主机允许名单中的静态文件提供。
 - Web 会话状态是从 `Desk` 生成的内存快照。棋谱和模型等文件各自仍由业务层管理，本机 HTTP 服务只用于桌面界面。用户可选配 SSH 算力运行对弈、分析或训练；`app/remote_compute.py` 与 `tools/remote_worker.py` 负责远程通信，棋谱仍留在 Windows。

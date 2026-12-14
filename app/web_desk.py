@@ -195,8 +195,8 @@ class WebDesk(Desk):
             return failure("训练报告未就绪，请重新打开棋习。")
         if self.active:
             return failure("请等当前对局或分析结束后再导入。")
-        if self.engines.remote is not None:
-            return failure("请先在「远程算力」中将对局改为本机，再导入本机训练权重。")
+        if self.engines.remote is not None and getattr(self.engines.remote, "kind", "") != "password":
+            return failure("当前对弈使用不支持上传权重的 SSH 别名远程；请先在「远程算力」中将对局改为本机，再导入本机训练权重。")
         try:
             _, checkpoint = trained_checkpoint(self.training, run_id, index)
         except ValueError as error:

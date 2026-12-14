@@ -18,6 +18,16 @@ import training_selfplay
 
 
 class MixedTrainingTests(unittest.TestCase):
+    def test_elapsed_continues_during_evaluation_and_freezes_after_finish(self):
+        service = Training()
+        self.addCleanup(service.close)
+        service.local_started = 100
+        service._update(phase="running", learning={"stage": "evaluate"}, elapsed=12)
+        with patch("training.time.monotonic", return_value=124):
+            self.assertEqual(service.snapshot()["elapsed"], 24)
+            service._update(phase="finished", elapsed=23)
+            self.assertEqual(service.snapshot()["elapsed"], 23)
+
     def until_terminal(self, service):
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
@@ -28,10 +38,18 @@ class MixedTrainingTests(unittest.TestCase):
         self.fail("Mixed training did not reach a terminal phase")
 
     def test_plan_round_keeps_size_and_seed_per_game(self):
-        with patch.object(training_profile, "sample_sizes", return_value=[9, 15, 12]):
-            plan = training_selfplay.plan_round(np.random.default_rng(3), 4, count=3)
-        self.assertEqual([task["gameId"] for task in plan], ["4-0", "4-1", "4-2"])
-        self.assertEqual([task["size"] for task in plan], [9, 15, 12])
+        plan = training_selfplay.plan_round(
+            np.random.default_rng(3), 4, count=3, reserve_count=2
+        )
+        self.assertEqual([task["gameId"] for task in plan],
+                         ["4-0", "4-1", "4-2", "4-3", "4-4"])
+        self.assertEqual(len(plan), 5)
+        first_counts = {size: sum(task["size"] == size for task in plan[:3])
+                        for size in training_profile.TRAINING_SIZES}
+        reserve_counts = {size: sum(task["size"] == size for task in plan[3:])
+                          for size in training_profile.TRAINING_SIZES}
+        self.assertEqual(first_counts, training_profile.quota_sizes(3))
+        self.assertEqual(reserve_counts, training_profile.quota_sizes(2))
         self.assertTrue(all(set(task) == {"gameId", "size", "openingSeed", "moveSeed"}
                             for task in plan))
         self.assertTrue(all(0 <= task["openingSeed"] < 2 ** 31 - 1 for task in plan))
@@ -42,7 +60,6 @@ class MixedTrainingTests(unittest.TestCase):
             service = Training(Path(output))
             self.addCleanup(service.close)
             with patch("training.GAMES", 2), patch("training.VISITS", 1), \
-                    patch.object(training_profile, "sample_sizes", return_value=[9, 15]), \
                     patch("training.gate_match", return_value="W" * 12), \
                     patch("training.benchmark_games", return_value="D" * 12), \
                     patch("training.random_benchmark_games", return_value="W" * 12):
@@ -83,6 +100,28 @@ class MixedTrainingTests(unittest.TestCase):
                              {"9": 1, "10": 0, "11": 0, "12": 0, "13": 0, "14": 0, "15": 1})
             self.assertNotIn("boardSize", report)
             self.assertEqual(report["metrics"], state["metrics"])
+            row = report["metrics"][0]
+            diag = row["diagnostics"]
+            self.assertEqual(diag["policySource"], "mcts-visits")
+            self.assertNotIn("tacticalSamples", diag)
+            self.assertNotIn("assisted", row["selfPlay"])
+            self.assertEqual(diag["gateBySize"], {"9": "WWWWWWWW", "15": "WWWW"})
+            self.assertGreater(diag["gradNorm"], 0)
+            self.assertGreater(diag["policyEntropy"], 0)
+            self.assertEqual(sum(item["positions"] for item in row["selfPlay"]["bySize"].values()),
+                             state["samples"])
+            self.assertGreaterEqual(diag["roundSeconds"], diag["selfPlaySeconds"])
+
+    def test_failure_exposes_round_and_actual_cause(self):
+        with tempfile.TemporaryDirectory() as output:
+            service = Training(Path(output))
+            self.addCleanup(service.close)
+            with patch.object(service, "_round_data", side_effect=RuntimeError("测试中断")):
+                service.start(1)
+                state = self.until_terminal(service)
+            self.assertEqual(state["phase"], "failed")
+            self.assertIn("第 1 轮 · 自对弈失败", state["error"])
+            self.assertIn("RuntimeError: 测试中断", state["error"])
 
     def test_legacy_report_without_mixed_fields_reads_as_nine(self):
         run = "012345abcdef"

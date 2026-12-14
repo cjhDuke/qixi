@@ -31,26 +31,35 @@ import training_update
 
 
 MAX_ROUNDS = 20
-GAMES = 100
+GAMES = 200
 VISITS = 32
 BOARD_SIZES = (9, 15)
 DEFAULT_BOARD_SIZE = 9
-REPLAY_ROUNDS = 8
-REPLAY_SAMPLES = 4096
+REPLAY_ROUNDS = 12
+REPLAY_SAMPLES = training_update.REPLAY_SAMPLES
 SCRATCH_LR = 2e-3
+SCRATCH_MIN_LR = 2.5e-4
 FINE_TUNE_LR = 1e-4
+FINE_TUNE_BACKBONE_LR = 1e-5
+FINE_TUNE_MIN_LR = 1e-5
+FINE_TUNE_BACKBONE_MIN_LR = 1e-6
+FINE_TUNE_VALUE_WEIGHT = 0.5
+LEARNING_RATE_DECAY = 0.85
+LEARNING_RATE_SCHEDULE = "exponential"
+TRAIN_EPOCHS = 32
 GATE_MIN_RATE = 0.52
 SELF_PLAY_PRIOR_TEMPERATURE = 1.2
 SELF_PLAY_NOISE_TOTAL = 10.83
 SELF_PLAY_VISITS = {9: 192, 15: 320}
-TEMPERATURE_PLIES = {9: 4, 15: 8}
+TEMPERATURE_PLIES = training_profile.TEMPERATURE_PLIES
 OUTPUT = Path(__file__).resolve().parent / "runs" / "local-training"
 OUTPUT_RELATIVE = "app/runs/local-training/"
 REPORT_NAME = re.compile(r"(\d{14})-([a-f0-9]{12})-result\.json")
 CHECKPOINT_NAME = re.compile(r"[a-f0-9]{12}-latest\.pt")
 ALIAS = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}|[\w.-]{1,64}@(?:[\w.-]{1,253}|\[[a-fA-F0-9:]+\]):[0-9]{1,5}", re.ASCII)
 REPORT_LIMIT = 30
-REPORT_BYTES = 16384
+# 每轮含七个尺寸的胜负与训练诊断，保留 20 轮完整记录。
+REPORT_BYTES = 128 * 1024
 
 
 OPENINGS = ((40, 41, 31, 49), (40, 30, 42, 38))
@@ -101,6 +110,13 @@ def selfplay_openings(size):
     return tuple(rated) + tuple(extra)
 
 
+def selfplay_plan_size(game_target):
+    """Add reserve games so finished games do not collapse inference batches."""
+    if game_target < 20:
+        return game_target
+    return game_target + game_target // 5
+
+
 def _transform_opening(opening, size, symmetry):
     points = []
     for point in opening:
@@ -121,7 +137,15 @@ def _search_visits(net, board_size=DEFAULT_BOARD_SIZE):
 
 def move_temperature(plies, board_size):
     """Sample only the opening; Gomoku games are much shorter than Go."""
-    return 1.0 if plies < TEMPERATURE_PLIES[board_size] else 0.0
+    return training_profile.move_temperature(plies, board_size)
+
+
+def scheduled_learning_rate(base_lr, minimum_lr, round_index):
+    """Apply the same monotonic exponential schedule to scratch and fine-tune runs."""
+    if round_index < 1 or base_lr < minimum_lr or minimum_lr <= 0:
+        raise ValueError("Invalid learning-rate schedule")
+    return max(float(minimum_lr),
+               float(base_lr) * LEARNING_RATE_DECAY ** (round_index - 1))
 
 
 @contextmanager
@@ -322,7 +346,7 @@ def _restore_training_state(net, optimizer, snapshot):
 def _rating_record(results):
     if results is None:
         return None
-    if (not isinstance(results, str) or len(results) not in (4, 12, 36)
+    if (not isinstance(results, str) or len(results) not in (4, 12, 24, 36)
             or not re.fullmatch("[WDL]+", results)):
         raise ValueError("Invalid rating games")
     points = results.count("W") + results.count("D") / 2
@@ -420,6 +444,8 @@ def rated_metrics_v2(metrics, initial_rating, reference_rating):
         row = {key: metric[key] for key in ("round", "policy", "value")}
         if "selfPlay" in metric:
             row["selfPlay"] = metric["selfPlay"]
+        if isinstance(metric.get("diagnostics"), dict):
+            row["diagnostics"] = dict(metric["diagnostics"])
         accepted = metric.get("accepted")
         if accepted is not None and type(accepted) is not bool:
             raise ValueError("Invalid gate result")
@@ -430,6 +456,12 @@ def rated_metrics_v2(metrics, initial_rating, reference_rating):
                 raise ValueError("Invalid paired games")
             row.update(match=match, winRate=record["wins"] / len(match), scoreRate=record["scoreRate"])
             row.update(gateBlackRate=_score_rate(match[0::2]), gateWhiteRate=_score_rate(match[1::2]))
+            if "diagnostics" in row:
+                first, extra = training_rating.gate_openings()
+                by_size = {str(size): "" for size in PLAYABLE_SIZES}
+                for offset, (size, _) in enumerate(first + extra):
+                    by_size[str(size)] += match[2 * offset:2 * offset + 2]
+                row["diagnostics"]["gateBySize"] = by_size
         rating = previous
         adjustments = []
         if match is not None and accepted is not False:
@@ -441,14 +473,18 @@ def rated_metrics_v2(metrics, initial_rating, reference_rating):
         reference = metric.get("reference")
         if reference is not None:
             _rating_record(reference)
-            delta = elo_update(rating, reference, reference_rating)
-            rating = _bounded_rating(rating + delta)
+            # 晋级赛已经给出相对上一版的连续分差；独立参考局只作诊断，
+            # 否则同一段进步会同时通过上一版和内置参考重复计入 Elo。
+            delta = 0
+            if match is None and accepted is not False:
+                delta = elo_update(rating, reference, reference_rating)
+                rating = _bounded_rating(rating + delta)
             row.update(reference=reference, referenceRating=reference_rating,
                        rawScoreRate=_rating_record(reference)["scoreRate"])
             adjustments.append({"source": "reference", "delta": delta})
         random = metric.get("random")
         adjustment, reason = random_sanity_adjustment(rating, random)
-        if adjustment:
+        if adjustment and accepted is not False:
             rating = _bounded_rating(rating + adjustment)
             adjustments.append({"source": "random", "delta": adjustment, "reason": reason})
         if random is not None:
@@ -726,8 +762,10 @@ def _normalize_round_data(result):
 
 
 class Training:
-    def __init__(self, output=OUTPUT, device="cpu", *, manual_submit=False):
+    def __init__(self, output=OUTPUT, device="cpu", *, manual_submit=False, rng_seed=None):
         self.output = Path(output)
+        self.simulation_visits = None
+        self.rng_seed = rng_seed
         self.manual_submit = manual_submit
         self.draft = None
         self.work_dir = self.output
@@ -743,7 +781,10 @@ class Training:
 
     def snapshot(self):
         with self.lock:
-            return dict(self.state)
+            snapshot = {**self.state, "localDevice": self.device.type}
+            if self.local_started is not None and snapshot["phase"] in ("running", "stopping"):
+                snapshot["elapsed"] = max(snapshot["elapsed"], int(time.monotonic() - self.local_started))
+            return snapshot
 
     def _update(self, **changes):
         with self.lock:
@@ -758,9 +799,11 @@ class Training:
             self.remote = remote
 
     def start(self, rounds, seed=None, seed_name=None, seed_rating=None, board_size=None, *,
-              profile_id=None):
+              profile_id=None, simulation_visits=None):
         if type(rounds) is not int or not 1 <= rounds <= MAX_ROUNDS:
             raise ValueError("训练轮数须为 1–20 的整数。")
+        if simulation_visits is not None and (type(simulation_visits) is not int or simulation_visits < 1):
+            raise ValueError("模拟搜索次数必须为正整数。")
         if profile_id is not None and profile_id != PROFILE_ID:
             raise ValueError("训练方案无效，请更新棋习后重试。")
         loaded = load_net(seed)[0] if seed else None
@@ -781,6 +824,9 @@ class Training:
                 raise ValueError("当前已有训练任务，或正在关闭。")
             if self.state.get("pending"):
                 raise ValueError("请先提交或放弃上一次训练结果。")
+            if simulation_visits is not None and self.remote is not None:
+                raise ValueError("快速模拟仅支持本机。")
+            self.simulation_visits = simulation_visits
             if seed and self.remote is not None and getattr(self.remote, "kind", "alias") != "password":
                 raise ValueError("当前远程连接方式无法上传起始模型，请改用密码连接或从零训练。")
             if self.manual_submit:
@@ -791,6 +837,7 @@ class Training:
                 self.work_dir = Path(self.draft.name)
             self.cancel.clear()
             self.state = {"phase": "running", "profileId": PROFILE_ID,
+                          "simulationVisits": self.simulation_visits,
                           "trainingSizes": list(TRAINING_SIZES),
                           "playableSizes": list(PLAYABLE_SIZES), "rounds": rounds,
                           "round": 1, "completedInRound": 0,
@@ -811,6 +858,7 @@ class Training:
                 self.state["seedName"] = seed_name
             self.started_at = datetime.now(timezone.utc)
             self.remote_run = remote is not None
+            self.local_started = None if self.remote_run else time.monotonic()
             self.state["compute"] = remote.alias if remote else "本机"
             target, args = ((self._run_remote, (rounds, remote, seed, seed_name, seed_rating, board_size,
                                                 profile_id))
@@ -824,6 +872,7 @@ class Training:
         return self.snapshot()
 
     def _reset_state(self):
+        self.local_started = None
         self.state = {"phase": "idle", "profileId": PROFILE_ID,
                       "trainingSizes": [], "playableSizes": list(PLAYABLE_SIZES),
                       "rounds": 0, "round": 0, "completedInRound": 0,
@@ -1061,9 +1110,16 @@ class Training:
                 cancelled = self.cancel.is_set()
             if cancelled:
                 self._signal_remote_stop(process)
+            next_heartbeat = 0.0
             while line := process.stdout.readline(65537):
                 snapshot = clean_training_snapshot(line, rounds, board_size,
                                                    training_sizes=snapshot_sizes)
+                if (profile_id is not None and snapshot["phase"] == "running"
+                        and time.monotonic() >= next_heartbeat):
+                    # 只在持续收到有效进度时续期。旧版工作端会忽略未知控制行。
+                    process.stdin.write(b"ping\n")
+                    process.stdin.flush()
+                    next_heartbeat = time.monotonic() + 15
                 if self.manual_submit:
                     snapshot["checkpoint"] = ""
                     if snapshot["phase"] in ("finished", "cancelled"):
@@ -1124,7 +1180,12 @@ class Training:
             learner = self.state.get("learner")
             base_learner = dict(learner or {})
         round_started = time.monotonic()
-        plan = training_selfplay.plan_round(rng, round_index, count=GAMES)
+        plan = training_selfplay.plan_round(
+            rng,
+            round_index,
+            count=GAMES,
+            reserve_count=selfplay_plan_size(GAMES) - GAMES,
+        )
 
         def publish(partial):
             counts = {size: int((partial.get("gamesBySize") or {}).get(size, 0) or 0)
@@ -1153,19 +1214,28 @@ class Training:
                               "example": state_learning.get("example")},
                 )
                 if learner is not None:
+                    runtime = {}
+                    if type(partial.get("searchActors")) is int:
+                        runtime["searchActors"] = partial["searchActors"]
+                    if isinstance(partial.get("inferenceBackend"), str):
+                        runtime["inferenceBackend"] = partial["inferenceBackend"]
                     self.state["learner"] = {
                         **base_learner, "generatedPositions": generated,
                         "selfPlaySeconds": seconds,
                         "positionsPerSecond": generated / seconds if seconds else None,
+                        **runtime,
                     }
 
         with _visit_budget():
-            result = training_selfplay.play_round(net, plan, rng, self.cancel, publish)
+            result = training_selfplay.play_round(net, plan, rng, self.cancel, publish,
+                                                  simulation_visits=self.simulation_visits,
+                                                  target_games=GAMES)
         if result is None:
             return None
-        self._learning(stage="samples")
         samples = {int(size): list(items) for size, items in
                    (result.get("samples") or {}).items() if items}
+        self._learning(stage="samples",
+                       positions=sum(len(items) for items in samples.values()))
         counts = {int(size): int(count or 0) for size, count in
                   (result.get("gamesBySize") or {}).items()}
         health = result.get("health") or {
@@ -1178,7 +1248,11 @@ class Training:
         started = time.monotonic()
         phase = "finished"
         try:
-            rng = np.random.default_rng()
+            rng_for = lambda tag: np.random.default_rng(
+                self.rng_seed if self.rng_seed is None else [self.rng_seed, tag]
+            )
+            play_rng = rng_for(0x53454C46)
+            train_rng = rng_for(0x54524149)
             net = (load_net(seed, self.device)[0] if seed else
                    FCNNetwork(width=32, blocks=2).to(self.device))
             if not isinstance(net, FCNNetwork):
@@ -1190,13 +1264,36 @@ class Training:
             with self.lock:
                 seed_rating = self.state["seedRating"]
             learning_rate = FINE_TUNE_LR if seed else SCRATCH_LR
-            optimizer = torch.optim.AdamW(net.parameters(), lr=learning_rate)
+            minimum_learning_rate = FINE_TUNE_MIN_LR if seed else SCRATCH_MIN_LR
+            value_weight = FINE_TUNE_VALUE_WEIGHT if seed else 1.0
+            if seed:
+                backbone = [parameter for name, parameter in net.named_parameters()
+                            if name.startswith("body.")]
+                heads = [parameter for name, parameter in net.named_parameters()
+                         if not name.startswith("body.")]
+                optimizer = torch.optim.AdamW([
+                    {"params": heads, "lr": learning_rate, "role": "heads"},
+                    {"params": backbone, "lr": FINE_TUNE_BACKBONE_LR,
+                     "role": "backbone"},
+                ])
+            else:
+                optimizer = torch.optim.AdamW(net.parameters(), lr=learning_rate)
             # 仅晋级模型负责生产数据；被拒绝的轮次回滚到最近一次晋级状态。
             initial_net = previous = deepcopy(net).eval()
+            # SSH 上传会改变文件名，按实际网络参数及运行统计识别同一对手。
+            seed_is_reference = False
+            if seed and reference is not None:
+                original, anchor = initial_net.state_dict(), reference.state_dict()
+                seed_is_reference = (original.keys() == anchor.keys() and all(
+                    torch.equal(original[key], anchor[key]) for key in original))
             accepted_state = _snapshot_training_state(net, optimizer)
             self._update(learner={
                 "architecture": dict(net.config), "device": next(net.parameters()).device.type,
-                "learningRate": optimizer.param_groups[0]["lr"], "checkpointRound": 0,
+                "learningRate": optimizer.param_groups[0]["lr"], "valueWeight": value_weight,
+                "backboneLearningRate": (FINE_TUNE_BACKBONE_LR if seed else learning_rate),
+                "learningRateSchedule": LEARNING_RATE_SCHEDULE,
+                "learningRateFloor": minimum_learning_rate,
+                "checkpointRound": 0,
                 "updates": 0, "generatedPositions": 0, "selfPlaySeconds": 0.0,
                 "positionsPerSecond": None, "latestBatch": None,
             })
@@ -1205,56 +1302,94 @@ class Training:
             replay = deque(maxlen=REPLAY_ROUNDS)
             games_by_size = {size: 0 for size in TRAINING_SIZES}
             trained_sizes = set()
-            # A candidate that already swept the random baseline keeps that result; the gate
-            # still prevents a weaker model from being promoted.
-            random_baseline = None
             with _visit_budget():
                 for index in range(1, rounds + 1):
+                    round_started = time.monotonic()
+                    if self.device.type == "cuda":
+                        torch.cuda.reset_peak_memory_stats(self.device)
                     self._update(round=index, completedInRound=0, gameId=None, ply=0,
                                  gamesBySize=dict(games_by_size), learning={
                                      "stage": "selfplay", "round": index, "games": 0,
                                      "gameTotal": GAMES, "positions": 0, "batches": 0,
                                      "batch": 0, "example": None,
                                  })
-                    round_data = self._round_data(previous, rng, started, index)
+                    round_data = self._round_data(previous, play_rng, started, index)
                     normalized = _normalize_round_data(round_data)
                     if normalized is None or self.cancel.is_set():
                         break
                     data, selfplay, round_counts = normalized
+                    update_started = time.monotonic()
                     for size, count in round_counts.items():
                         games_by_size[size] = games_by_size.get(size, 0) + count
                     trained_sizes.update(size for size, items in data.items() if items)
                     net.train()
                     if seed:
                         freeze_batch_norm(net)
-                    training_data, replay_count = replay_sample(data, replay, rng)
+                    for group in optimizer.param_groups:
+                        if group.get("role") == "backbone":
+                            group["lr"] = scheduled_learning_rate(
+                                FINE_TUNE_BACKBONE_LR,
+                                FINE_TUNE_BACKBONE_MIN_LR,
+                                index,
+                            )
+                        else:
+                            group["lr"] = scheduled_learning_rate(
+                                FINE_TUNE_LR if seed else SCRATCH_LR,
+                                minimum_learning_rate,
+                                index,
+                            )
+                    training_data, replay_count = replay_sample(data, replay, train_rng)
                     training_data = _bucket_samples(training_data)
-                    replay.append(data)
-                    batches = training_update.make_batches(training_data, rng, batch_size=BATCH_SIZE)
-                    sample_total = sum(len(items) for _, items in batches)
                     endings = [value for items in data.values() for _, _, value in items]
                     targets = [sum(1 for value in endings if value < 0),
                                sum(1 for value in endings if value == 0),
                                sum(1 for value in endings if value > 0)]
-                    self._learning(stage="update", batches=len(batches), targets=targets,
-                                   replay=replay_count)
                     policy_total = value_total = 0.0
+                    stats = {}
+                    grad_sum = entropy_sum = samples_processed = 0.0
+                    processed_batches = 0
 
                     def on_batch(batch, total, policy_loss, value_loss):
-                        nonlocal updates
+                        nonlocal updates, grad_sum, entropy_sum
                         updates += 1
+                        grad_sum += stats["gradNorm"]
+                        entropy_sum += stats["policyEntropy"] * len(epoch_batches[batch - 1][1])
                         with self.lock:
                             self.state.update(
-                                learning={**self.state["learning"], "batch": batch},
+                                learning={**self.state["learning"], "epoch": epoch,
+                                          "epochs": TRAIN_EPOCHS, "batch": batch,
+                                          "batches": len(epoch_batches),
+                                          "roundBatch": processed_batches + batch,
+                                          "roundBatches": len(epoch_batches) * TRAIN_EPOCHS},
                                 learner={**self.state["learner"], "updates": updates,
-                                         "latestBatch": {"round": index, "batch": batch,
+                                         "latestBatch": {"round": index, "epoch": epoch,
+                                                         "epochs": TRAIN_EPOCHS, "batch": batch,
                                                          "policy": policy_loss,
-                                                         "value": value_loss}})
+                                                         "value": value_loss, **stats}})
 
-                    policy_total, value_total = training_update.train_batches(
-                        net, optimizer, batches, rng, on_batch=on_batch, cancel=self.cancel)
+                    for epoch in range(1, TRAIN_EPOCHS + 1):
+                        epoch_batches = training_update.make_batches(
+                            training_data, train_rng, batch_size=BATCH_SIZE)
+                        epoch_samples = sum(len(items) for _, items in epoch_batches)
+                        if epoch_samples != sum(map(len, data.values())) + replay_count:
+                            raise ValueError("训练样本与自对弈及回放数量不一致")
+                        self._learning(stage="update", targets=targets, epoch=epoch,
+                                       epochs=TRAIN_EPOCHS, batches=len(epoch_batches),
+                                       batch=0, roundBatch=processed_batches,
+                                       roundBatches=len(epoch_batches) * TRAIN_EPOCHS,
+                                       replay=replay_count)
+                        epoch_policy, epoch_value = training_update.train_batches(
+                            net, optimizer, epoch_batches, train_rng, on_batch=on_batch,
+                            cancel=self.cancel, stats=stats, value_weight=value_weight)
+                        policy_total += epoch_policy
+                        value_total += epoch_value
+                        samples_processed += epoch_samples
+                        processed_batches += len(epoch_batches)
+                        if self.cancel.is_set():
+                            break
                     if self.cancel.is_set():
                         break
+                    eval_started = time.monotonic()
                     self._learning(stage="evaluate")
                     gate = gate_match(net.eval(), previous, self.cancel)
                     gate_rate = None
@@ -1272,6 +1407,10 @@ class Training:
                     if accepted and not cancelled:
                         previous = deepcopy(net).eval()
                         accepted_state = _snapshot_training_state(net, optimizer)
+                    if accepted and not cancelled:
+                        # 只让通过门禁的模型生产后续 replay；拒绝轮已回滚，
+                        # 其数据不能再污染下一轮冠军训练。
+                        replay.append(data)
                     self._learning(stage="save")
                     checkpoint = self.work_dir / f"{self.run_id}-latest.pt"
                     checkpoint_value = self.state["checkpoint"]
@@ -1300,9 +1439,49 @@ class Training:
                             temporary.unlink(missing_ok=True)
                         accepted_round = index
                         checkpoint_value = f"{OUTPUT_RELATIVE}{checkpoint.name}"
-                    row = {"round": index,
-                           "policy": policy_total / sample_total if sample_total else 0.0,
-                           "value": value_total / sample_total if sample_total else 0.0,
+                    diagnostics = {
+                        "learningRate": optimizer.param_groups[0]["lr"],
+                        "backboneLearningRate": (
+                            optimizer.param_groups[1]["lr"] if seed else
+                            optimizer.param_groups[0]["lr"]),
+                        "learningRateSchedule": LEARNING_RATE_SCHEDULE,
+                        "learningRateFloor": minimum_learning_rate,
+                        "valueWeight": value_weight,
+                        "policySource": "mcts-visits",
+                        "searchActors": selfplay.get("searchActors", 0),
+                        "inferenceBackend": selfplay.get("inferenceBackend"),
+                        "simulationVisits": self.simulation_visits,
+                        "seed": self.rng_seed,
+                        "device": self.device.type,
+                        "gateVisits": training_rating.GATE_VISITS,
+                        "uniqueGames": selfplay.get("uniqueGames"),
+                        "duplicateGames": selfplay.get("duplicateGames"),
+                        "uniqueOpenings": selfplay.get("uniqueOpenings"),
+                        "openingDiversity": selfplay.get("openingDiversity"),
+                        "uniquePositions": selfplay.get("uniquePositions"),
+                        "duplicatePositions": selfplay.get("duplicatePositions"),
+                        "repeatedPositionRate": selfplay.get("repeatedPositionRate"),
+                        "selfPlayPolicyEntropy": selfplay.get("selfPlayPolicyEntropy"),
+                        "sidePositionAttempts": selfplay.get("sidePositionAttempts"),
+                        "sidePositions": selfplay.get("sidePositions"),
+                        "skippedFinishedForks": selfplay.get("skippedFinishedForks"),
+                        "gradNorm": round(grad_sum / processed_batches, 4) if processed_batches else None,
+                        "maxGradNorm": round(stats["maxGradNorm"], 4) if stats else None,
+                        "clippedGradNorm": round(stats["clippedGradNorm"], 4) if stats.get("clippedGradNorm") is not None else None,
+                        "policyEntropy": round(entropy_sum / samples_processed, 4) if samples_processed else None,
+                        "trainEpochs": TRAIN_EPOCHS,
+                        "optimizerSteps": processed_batches,
+                        "selfPlaySeconds": round(update_started - round_started, 2),
+                        "updateSeconds": round(eval_started - update_started, 2),
+                        "evaluationSeconds": round(time.monotonic() - eval_started, 2),
+                        "roundSeconds": round(time.monotonic() - round_started, 2),
+                    }
+                    if self.device.type == "cuda":
+                        diagnostics["peakAllocatedMiB"] = round(
+                            torch.cuda.max_memory_allocated(self.device) / 2**20, 1)
+                    row = {"round": index, "diagnostics": diagnostics,
+                           "policy": policy_total / samples_processed if samples_processed else 0.0,
+                           "value": value_total / samples_processed if samples_processed else 0.0,
                            "replay": replay_count, "selfPlay": selfplay}
                     if gate is not None:
                         row.update(match=gate, accepted=accepted, gateScoreRate=gate_rate,
@@ -1322,19 +1501,11 @@ class Training:
                                      "replaySamples": replay_count})
                     if cancelled:
                         break
-                    if not accepted:
-                        _restore_training_state(net, optimizer, accepted_state)
-                        metrics = rated_metrics_v2(metrics, seed_rating, reference_rating)
-                        self._update(metrics=metrics, elapsed=int(time.monotonic() - started))
-                        self._learning(stage="complete")
-                        continue
                     evaluation = {"match": gate}
-                    if index == 1:
-                        # 首轮的上一版就是起始模型，直接复用门禁首批结果。
-                        evaluation["vsSeed"] = gate[:12]
-                    elif not self.cancel.is_set():
+                    if not seed_is_reference and not self.cancel.is_set():
+                        # 起始模型对照使用完全独立的评估开局；门禁对局不参与棋力判断。
                         seed_games = training_rating.mixed_games(
-                            net, initial_net, training_rating.gate_openings()[0],
+                            net, initial_net, training_rating.evaluation_openings(),
                             lambda size: training_rating.RATING_VISITS, self.cancel)
                         if seed_games and len(seed_games) == 12:
                             evaluation["vsSeed"] = "".join(
@@ -1343,39 +1514,56 @@ class Training:
                     try:
                         net.eval()
                         if not self.cancel.is_set():
-                            if random_baseline is None:
-                                random_results = random_benchmark_games(net, self.cancel)
-                                if random_results:
-                                    evaluation["random"] = random_results
-                                    if set(random_results) == {"W"}:
-                                        random_baseline = random_results
-                            else:
-                                evaluation["random"] = random_baseline
+                            random_results = random_benchmark_games(net, self.cancel)
+                            if random_results:
+                                evaluation["random"] = random_results
                         if reference is not None and not self.cancel.is_set():
                             if index == 1:
                                 initial_results = benchmark_games(initial_net, reference, self.cancel)
                                 if initial_results:
                                     evaluation["initial"] = initial_results
                             if not self.cancel.is_set():
-                                # Rate the saved file, not a potentially different in-memory network.
-                                candidate, saved_round = load_net(checkpoint, self.device)
-                                if saved_round != index:
-                                    raise ValueError("Unexpected checkpoint round")
+                                if accepted:
+                                    # 晋级后复核落盘权重，避免内存与报告不一致。
+                                    candidate, saved_round = load_net(checkpoint, self.device)
+                                    if saved_round != index:
+                                        raise ValueError("Unexpected checkpoint round")
+                                else:
+                                    # 被拒绝的候选也进入独立评估，供后续调参判断真实棋力。
+                                    candidate = net
                                 reference_results = benchmark_games(candidate, reference, self.cancel)
                                 if reference_results:
                                     evaluation["reference"] = reference_results
+                                    if seed_is_reference:
+                                        # 对起始模型的独立评估结果同时用于起始基准展示。
+                                        evaluation["vsSeed"] = reference_results
                     except RuntimeError:
                         if not self.cancel.is_set():
                             raise
                         break
                     if self.cancel.is_set():
                         break
+                    evaluation["diagnostics"] = {
+                        **diagnostics, "evaluationSeconds": round(time.monotonic() - eval_started, 2),
+                        "roundSeconds": round(time.monotonic() - round_started, 2),
+                    }
+                    if self.device.type == "cuda":
+                        evaluation["diagnostics"]["peakAllocatedMiB"] = round(
+                            torch.cuda.max_memory_allocated(self.device) / 2**20, 1)
                     metrics = rated_metrics_v2([*metrics[:-1], {**metrics[-1], **evaluation}],
                                                seed_rating, reference_rating)
                     self._update(metrics=metrics, elapsed=int(time.monotonic() - started))
+                    if not accepted:
+                        _restore_training_state(net, optimizer, accepted_state)
                     self._learning(stage="complete")
-        except Exception:
+        except Exception as exc:
             phase = "failed"
+            state = self.snapshot()
+            stage = (state.get("learning") or {}).get("stage", "prepare")
+            labels = {"prepare": "初始化", "selfplay": "自对弈", "samples": "采样",
+                      "update": "参数更新", "evaluate": "评估", "save": "保存权重"}
+            self._update(error=f"第 {state['round']} 轮 · {labels.get(stage, stage)}失败 · "
+                               f"{type(exc).__name__}: {exc}")
         finally:
             with self.lock:
                 if phase == "finished" and (self.cancel.is_set() or len(self.state["metrics"]) < rounds):

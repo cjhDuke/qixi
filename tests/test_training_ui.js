@@ -16,7 +16,15 @@ class Element {
     this.children = [];
     this.dataset = {};
     this.style = { setProperty() {} };
-    this.classList = { toggle() {} };
+    this.classList = {
+      _names: new Set(),
+      toggle(name, force) {
+        const on = force === undefined ? !this._names.has(name) : Boolean(force);
+        if (on) this._names.add(name); else this._names.delete(name);
+        return on;
+      },
+      contains(name) { return this._names.has(name); },
+    };
   }
   append(...items) { this.children.push(...items); }
   replaceChildren(...items) { this.children = items; }
@@ -48,6 +56,13 @@ function tiles(host) {
   return new Map((table?.children || []).map(tile => [
     tile.children[0]?.textContent, tile.children[1]?.textContent,
   ]));
+}
+
+function findAll(node, predicate, out = []) {
+  if (!node) return out;
+  if (predicate(node)) out.push(node);
+  for (const child of node.children || []) findAll(child, predicate, out);
+  return out;
 }
 
 function fixture(snapshot, runs = [], handler) {
@@ -146,6 +161,190 @@ test("从主导航进入报告时跟随当前训练，不被上次选择的历�
   await tick();
   assert.equal(nodes["run-report-select"].value, "live");
   assert.equal(context.window.qixiWeightName(live, 1), "自训 def456 · 第 1 轮");
+});
+
+test("网络训练进度按本轮累计显示，标明 epoch 且不随 epoch 重置", async () => {
+  const snapshot = {
+    phase: "running", rounds: 3, round: 2, completedInRound: 200, games: 400, samples: 20000,
+    board: [], boardSize: 9, last: null, metrics: [], models: [], builtins: [], elapsed: 60,
+    learning: { stage: "update", round: 2, epoch: 2, epochs: 32, batch: 63, batches: 243,
+      roundBatch: 306, roundBatches: 7776, positions: 12000, gameTotal: 200, games: 200,
+      targets: [1000, 500, 10500], replay: 500 },
+    learner: { updates: 306, latestBatch: { round: 2, epoch: 2, epochs: 32, batch: 63,
+      policy: 1.2, value: 0.5, gradNorm: 1.5, policyEntropy: 2.1 } },
+  };
+  const f = fixture(snapshot);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../app/ui/training.js"), "utf8"), f.context);
+  const view = f.context.window.createQixiTraining(f.api, () => {}, () => {});
+  view.show("room");
+  await f.tick();
+  const update = f.nodes["training-update"];
+  const text = textOf(update);
+  assert.match(text, /网络训练/);
+  assert.match(text, /第 2 \/ 3 轮/);
+  assert.match(text, /本轮累计 306 \/ 7776 批 · 4%/);
+  assert.match(text, /第 2 \/ 32 epoch · 当前 epoch 63 \/ 243 批/);
+  assert.match(text, /策略损失/);
+  assert.match(text, /回放 500 个局面/);
+  const progress = findAll(update, node => node.name === "progress");
+  assert.equal(progress.length, 1);
+  assert.equal(progress[0].max, 7776);
+  assert.equal(progress[0].value, 306);
+  assert.match(f.nodes["training-status"].textContent, /第 2 轮 · 正在更新网络 · 第 2 \/ 32 epoch · 63 \/ 243 批/);
+
+  snapshot.learning = { ...snapshot.learning, batch: 64, roundBatch: 307 };
+  snapshot.learner = { ...snapshot.learner, updates: 307,
+    latestBatch: { ...snapshot.learner.latestBatch, batch: 64 } };
+  await f.tick();
+  assert.equal(findAll(update, node => node.name === "progress")[0].value, 307);
+
+  snapshot.learning = { ...snapshot.learning, epoch: 3, batch: 1, roundBatch: 487 };
+  snapshot.learner = { ...snapshot.learner, updates: 487,
+    latestBatch: { ...snapshot.learner.latestBatch, epoch: 3, batch: 1 } };
+  await f.tick();
+  const next = findAll(update, node => node.name === "progress")[0].value;
+  assert.ok(next > 307, "跨 epoch 后本轮累计进度应继续增加");
+  assert.equal(next, 487);
+
+  snapshot.learning = { ...snapshot.learning, stage: "update", round: 2,
+    epoch: 2, epochs: 4, batch: 10, batches: 50, roundBatch: undefined, roundBatches: undefined };
+  snapshot.learner = { ...snapshot.learner, latestBatch: { ...snapshot.learner.latestBatch,
+    epoch: 2, epochs: 4, batch: 10 } };
+  await f.tick();
+  const fallback = findAll(update, node => node.name === "progress")[0];
+  assert.equal(fallback.max, 200);
+  assert.equal(fallback.value, 60);
+  assert.match(textOf(update), /第 2 \/ 4 epoch · 当前 epoch 10 \/ 50 批/);
+
+  snapshot.learning = { ...snapshot.learning, stage: "evaluate", epoch: 4, batch: 50,
+    roundBatch: 200 };
+  await f.tick();
+  const evaluated = textOf(update);
+  assert.match(evaluated, /参数更新已完成 200 \/ 200 批 · 100%/);
+  assert.match(evaluated, /参数更新完成，正在评估模型/);
+  assert.equal(findAll(update, node => node.name === "progress")[0].value, 200);
+});
+
+test("逐轮结果默认跟随最新轮次，固定历史轮次后可回到最新", async () => {
+  const run = {
+    id: "abc123abcdef", status: "finished", rounds: 3, completedRounds: 2,
+    games: 400, samples: 20000, elapsed: 60, location: "local",
+    trainingSizes: [9, 15], gamesBySize: { "9": 100, "15": 300 },
+    checkpointRound: 2, checkpoint: "app/runs/local-training/abc123abcdef-latest.pt",
+    metrics: [
+      { round: 1, policy: 0.5, value: 0.2, startRating: 1500, rating: 1516, accepted: true, match: "WWDDLL" },
+      { round: 2, policy: 0.4, value: 0.1, startRating: 1500, rating: 1570, accepted: true, match: "WWWWDD" },
+    ],
+    weights: [{ round: 1, rating: 1516 }, { round: 2, rating: 1570 }],
+  };
+  const snapshot = { phase: "idle", rounds: 0, metrics: [], board: [], models: [], builtins: [] };
+  const seen = [];
+  const f = fixture(snapshot, [run]);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../app/ui/training.js"), "utf8"), f.context);
+  const view = f.context.window.createQixiTraining(f.api, () => {},
+    (_runs, id, round) => seen.push([id, round]));
+  view.show("report");
+  await f.tick();
+  const select = f.nodes["run-report-round"];
+  const rows = () => findAll(f.nodes["run-growth"], node => node.name === "tbody")[0].children;
+  assert.equal(select.value, "0");
+  assert.equal(select.children[0].textContent, "跟随最新 · 第 2 轮");
+  assert.equal(f.nodes["run-report-latest"].hidden, true);
+  assert.equal(rows()[0].classList.contains("is-selected"), false);
+  assert.equal(rows()[1].classList.contains("is-selected"), true);
+  assert.equal(seen.at(-1)[1], 2);
+
+  rows()[0].children[0].children[0].onclick();
+  assert.equal(select.value, "1");
+  assert.equal(f.nodes["run-report-latest"].hidden, false);
+  assert.equal(rows()[0].classList.contains("is-selected"), true);
+  assert.equal(rows()[1].classList.contains("is-selected"), false);
+  assert.equal(seen.at(-1)[1], 1);
+
+  f.nodes["run-report-latest"].onclick();
+  assert.equal(select.value, "0");
+  assert.equal(f.nodes["run-report-latest"].hidden, true);
+  assert.equal(rows()[1].classList.contains("is-selected"), true);
+  assert.equal(seen.at(-1)[1], 2);
+});
+
+test("实时训练完成新轮次后报告自动跟随最新，固定历史轮次时不被抢走", async () => {
+  const snapshot = {
+    phase: "running", runId: "live12345678", rounds: 3, round: 1, completedInRound: 200,
+    games: 200, samples: 10000, elapsed: 30, board: [], boardSize: 9, last: null,
+    trainingSizes: [9, 15], gamesBySize: {}, models: [], builtins: [],
+    metrics: [{ round: 1, policy: 0.5, value: 0.2, startRating: 1500, rating: 1516,
+      accepted: true, match: "WWDDLL" }],
+  };
+  const f = fixture(snapshot);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../app/ui/training.js"), "utf8"), f.context);
+  const view = f.context.window.createQixiTraining(f.api, () => {}, () => {});
+  view.show("report");
+  await f.tick();
+  const select = f.nodes["run-report-round"];
+  const rows = () => findAll(f.nodes["run-growth"], node => node.name === "tbody")[0].children;
+  assert.equal(select.value, "0");
+  assert.equal(select.children[0].textContent, "跟随最新 · 第 1 轮");
+  assert.equal(rows()[0].classList.contains("is-selected"), true);
+
+  snapshot.round = 2;
+  snapshot.metrics = [...snapshot.metrics, { round: 2, policy: 0.4, value: 0.1,
+    startRating: 1500, rating: 1570, accepted: true, match: "WWWWDD" }];
+  await f.tick();
+  assert.equal(select.value, "0");
+  assert.equal(select.children[0].textContent, "跟随最新 · 第 2 轮");
+  assert.equal(rows()[1].classList.contains("is-selected"), true);
+
+  select.value = "1";
+  select.onchange();
+  assert.equal(select.value, "1");
+  assert.equal(f.nodes["run-report-latest"].hidden, false);
+  assert.equal(rows()[0].classList.contains("is-selected"), true);
+
+  snapshot.round = 3;
+  snapshot.metrics = [...snapshot.metrics, { round: 3, policy: 0.3, value: 0.08,
+    startRating: 1500, rating: 1601, accepted: true, match: "WWWWWD" }];
+  await f.tick();
+  assert.equal(select.value, "1");
+  assert.equal(rows()[0].classList.contains("is-selected"), true);
+  assert.equal(f.nodes["run-report-latest"].hidden, false);
+
+  f.nodes["run-report-latest"].onclick();
+  assert.equal(select.value, "0");
+  assert.equal(rows()[2].classList.contains("is-selected"), true);
+  assert.equal(select.children[0].textContent, "跟随最新 · 第 3 轮");
+});
+
+test("实时任务进行中优先使用实时快照，完成后切到包含权重的已保存记录", async () => {
+  const live = {
+    phase: "running", runId: "same12345678", rounds: 2, round: 2, completedInRound: 200,
+    games: 400, samples: 20000, elapsed: 30, board: [], boardSize: 9, last: null,
+    trainingSizes: [9, 15], gamesBySize: {}, models: [], builtins: [],
+    metrics: [{ round: 1, policy: 0.5, value: 0.2, elo: 1516, accepted: true },
+      { round: 2, policy: 0.4, value: 0.1, elo: 1570, accepted: true }],
+  };
+  const stale = { id: "same12345678", status: "finished", rounds: 2, completedRounds: 1,
+    location: "local", metrics: [{ round: 1, policy: 0.5, value: 0.2, elo: 1516, accepted: true }],
+    weights: [{ round: 1, rating: 1516 }], checkpoint: "app/runs/local-training/same12345678-latest.pt",
+    trainingSizes: [9, 15], games: 200, samples: 10000, elapsed: 15 };
+  const f = fixture(live, [stale]);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../app/ui/training.js"), "utf8"), f.context);
+  const view = f.context.window.createQixiTraining(f.api, () => {}, () => {});
+  view.show("report");
+  await f.tick();
+  assert.equal(f.nodes["run-report-select"].value, "live");
+  assert.equal(tiles(f.nodes["run-report-summary"]).get("完成轮数"), "2 / 2");
+  assert.equal(f.nodes["run-report-round"].children[0].textContent, "跟随最新 · 第 2 轮");
+
+  live.phase = "finished";
+  stale.status = "finished";
+  stale.completedRounds = 2;
+  stale.metrics = [...live.metrics];
+  stale.weights = [{ round: 1, rating: 1516 }, { round: 2, rating: 1570 }];
+  await f.tick();
+  assert.equal(f.nodes["run-report-select"].value, "same12345678");
+  assert.equal(tiles(f.nodes["run-report-summary"]).get("完成轮数"), "2 / 2");
+  assert.match(tiles(f.nodes["run-report-summary"]).get("保留模型"), /第 2 轮/);
 });
 
 test("开始训练后立即显示启动反馈", async () => {
@@ -250,6 +449,22 @@ test("混训启动请求带 profileId，不再发送单一 boardSize", async () 
   assert.ok(!("boardSize" in f.request));
 });
 
+test("仅在用户勾选本机快速模拟时提交模拟参数", async () => {
+  const f = fixture({ phase: "idle", board: [], metrics: [], rounds: 0, models: [] });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../app/ui/training.js"), "utf8"), f.context);
+  const view = f.context.window.createQixiTraining(f.api, () => {}, () => {});
+  view.show("room");
+  await f.tick();
+  f.nodes["training-simulation"].checked = true;
+  f.nodes["training-rounds"].value = "2";
+  f.nodes["training-seed"].value = "builtin:200";
+  await f.nodes["training-start"].onclick();
+  assert.deepEqual(f.request, { action: "start", rounds: 2,
+    profileId: "gomoku-mixed-v1", builtin: 200, simulation: true });
+  view.setRemote(true, "password");
+  assert.equal(f.nodes["simulation-label"].hidden, true);
+});
+
 test("棋盘随当前观察局渲染 9、13、15 路并展示混训进度分区", async () => {
   const snapshot = {
     phase: "running", profileId: "gomoku-mixed-v1",
@@ -324,7 +539,10 @@ test("搜索快照展示下一手候选，并兼容旧版上一手数据", async
   assert.match(textOf(trace), /G1/);
   assert.match(textOf(trace), /H1/);
   assert.match(textOf(trace), /下一手候选/);
-  assert.match(textOf(trace), /落子概率/);
+  assert.match(textOf(trace), /访问占比/);
+  snapshot.gameId = "1-37";
+  await f.tick();
+  assert.match(textOf(trace), /第 38 局 · 第 7 手/);
   assert.doesNotMatch(textOf(trace), /实下/);
 
   snapshot.last = 5;
@@ -381,6 +599,33 @@ test("模型榜单保持单一综合排序且名称不带路数后缀", async ()
   assert.ok(!optionValues(f.nodes["training-seed"]).includes("cccccccccccc:1"));
 });
 
+test("加入对弈失败时在模型操作区显示原因并同步训练室提示", async () => {
+  const run = { id: "aaaaaaaaaaaa", status: "finished", metrics: [], completedRounds: 1,
+    rounds: 1, weights: [{ round: 1, rating: 1600 }], location: "remote" };
+  const model = { id: "aaaaaaaaaaaa:1", key: "aaaaaaaaaaaa:1", seedKey: "aaaaaaaaaaaa:1",
+    kind: "training", category: "自训模型", name: "自训 aaaaaa · 第 1 轮", runId: "aaaaaaaaaaaa",
+    round: 1, rating: 1600, boardSize: null, sizes: [9, 15],
+    seedable: true, playable: true, evaluable: true };
+  const snapshot = { phase: "idle", rounds: 0, boardSize: 0, board: [], last: null,
+    metrics: [], games: 0, samples: 0, elapsed: 0, checkpoint: "", learning: null,
+    models: [model], builtins: [] };
+  const f = fixture(snapshot, [run]);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../app/ui/training.js"), "utf8"), f.context);
+  const view = f.context.window.createQixiTraining(f.api, () => {}, () => {}, {
+    prepareModelPlay: async () => { throw new Error("请等当前对局或分析结束后再导入。"); },
+  });
+  view.show("report");
+  await f.tick();
+
+  const buttons = findAll(f.nodes["ranking-list"], node => node.textContent === "加入对弈");
+  assert.equal(buttons.length, 1);
+  await buttons[0].onclick();
+  assert.equal(f.nodes["ranking-action-status"].hidden, false);
+  assert.match(textOf(f.nodes["ranking-action-status"]), /请等当前对局或分析结束后再导入/);
+  assert.equal(f.nodes["model-catalog-status"].hidden, false);
+  assert.match(textOf(f.nodes["model-catalog-status"]), /请等当前对局或分析结束后再导入/);
+});
+
 test("旧报告缺少 trainingSizes 和 gamesBySize 时按 9 路兼容", async () => {
   const run = { id: "oldoldoldold", status: "finished", boardSize: 9, rounds: 1,
     completedRounds: 1, games: 100, samples: 8100, elapsed: 12, location: "local",
@@ -412,6 +657,54 @@ test("旧报告缺少 trainingSizes 和 gamesBySize 时按 9 路兼容", async (
   assert.equal(f.nodes["experiment-list"].children[0].children[1].children[2].textContent, "9 路");
 });
 
+test("训练进度、概览和报告明确区分本机 CPU、本机 CUDA 与远程 GPU", async () => {
+  const remoteRun = {
+    id: "remotegpu001", status: "finished", boardSize: 9, rounds: 1, completedRounds: 1,
+    games: 20, samples: 500, elapsed: 60, compute: "region-42", location: "local",
+    retrieved: true, metrics: [{ round: 1, policy: 0.5, value: 0.2, elo: 1540,
+      diagnostics: { device: "cuda" } }],
+    weights: [{ round: 1, rating: 1540 }],
+  };
+  const localRun = {
+    id: "localcpu0001", status: "finished", boardSize: 9, rounds: 1, completedRounds: 1,
+    games: 20, samples: 500, elapsed: 60, compute: "本机", location: "local",
+    metrics: [{ round: 1, policy: 0.5, value: 0.2, elo: 1500,
+      diagnostics: { device: "cpu" } }],
+    weights: [{ round: 1, rating: 1500 }],
+  };
+  const legacyRun = {
+    id: "legacy000001", status: "finished", boardSize: 9, rounds: 1, completedRounds: 1,
+    games: 20, samples: 500, elapsed: 60, compute: "本机", location: "local",
+    metrics: [{ round: 1, policy: 0.5, value: 0.2, elo: 1500 }],
+    weights: [{ round: 1, rating: 1500 }],
+  };
+  const live = {
+    phase: "finished", runId: "live00000001", rounds: 1, round: 1, completedInRound: 20,
+    games: 20, samples: 500, elapsed: 60, compute: "region-42", board: [], boardSize: 9,
+    last: null, trainingSizes: [9], gamesBySize: { "9": 20 },
+    metrics: [{ round: 1, policy: 0.5, value: 0.2, elo: 1540,
+      diagnostics: { device: "cuda" } }],
+    learner: { device: "cuda" }, models: [], builtins: [],
+  };
+  const f = fixture(live, [remoteRun, localRun, legacyRun]);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../app/ui/training.js"), "utf8"), f.context);
+  const view = f.context.window.createQixiTraining(f.api, () => {}, () => {});
+  view.show("room");
+  await f.tick();
+  assert.match(f.nodes["training-details"].textContent, /远程 GPU · region-42 · CUDA/);
+
+  view.openCurrentReport();
+  await f.tick();
+  assert.equal(tiles(f.nodes["run-report-summary"]).get("计算设备"), "远程 GPU · region-42 · CUDA");
+  assert.match(textOf(f.nodes["experiment-list"]), /远程 GPU · region-42 · CUDA/);
+
+  view.selectSavedRun(localRun.id);
+  assert.equal(tiles(f.nodes["run-report-summary"]).get("计算设备"), "本机 CPU");
+
+  view.selectSavedRun(legacyRun.id);
+  assert.equal(tiles(f.nodes["run-report-summary"]).get("计算设备"), "本机 · 设备未记录");
+});
+
 test("混训报告顶部展示综合评级的完整汇总，分区局数放在详情", async () => {
   const run = { id: "mixmixmixmix", status: "finished",
     trainingSizes: [9, 10, 11, 12, 13, 14, 15], profileId: "gomoku-mixed-v1",
@@ -421,7 +714,10 @@ test("混训报告顶部展示综合评级的完整汇总，分区局数放在�
     metrics: [
       { round: 1, policy: 0.5, value: 0.2, startRating: 1500, rating: 1510, accepted: true, match: "WWDDLL" },
       { round: 2, policy: 0.4, value: 0.1, startRating: 1500, rating: 1530, accepted: true, match: "WWWWDD",
-        selfPlay: { blackWins: 82, whiteWins: 9, draws: 9, averagePlies: 21.5, healthy: false } },
+        selfPlay: { blackWins: 82, whiteWins: 9, draws: 9, averagePlies: 21.5, healthy: false,
+          uniqueGames: 96, duplicateGames: 4, uniqueOpenings: 84, openingDiversity: 0.84,
+          bySize: { "15": { blackWins: 82, whiteWins: 9, draws: 9, positions: 1800,
+            uniqueGames: 96, duplicateGames: 4 } } } },
     ],
     weights: [{ round: 1, rating: 1510, filename: "mixmixmixmix-r1.pt" },
       { round: 2, rating: 1530, filename: "mixmixmixmix-latest.pt" }],
@@ -452,6 +748,7 @@ test("混训报告顶部展示综合评级的完整汇总，分区局数放在�
   assert.match(fileNodes[fileNodes.indexOf(games) + 1].textContent, /15 路 169 局/);
   assert.match(textOf(f.nodes["run-growth"]), /82 \/ 9 \/ 9/);
   assert.match(textOf(f.nodes["run-growth"]), /21\.5/);
+  assert.match(textOf(f.nodes["run-growth"]), /96 \/ 4/);
   assert.doesNotMatch(textOf(f.nodes["run-growth"]), /偏斜/);
   assert.equal(f.nodes["experiment-list"].children[0].children[1].children[2].textContent, "9～15 路");
 });

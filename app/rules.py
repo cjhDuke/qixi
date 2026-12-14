@@ -13,6 +13,11 @@ RULES = {"gomoku": "freestyle-9", "go": "chinese-ogs"}
 KOMI = 7.5
 DIRECTIONS = ((1, 0), (0, 1), (1, 1), (1, -1))
 GTP_COLUMNS = "ABCDEFGHJKLMNOPQRST"
+_INITIAL_HISTORY = frozenset({(0,) * CELLS})
+
+
+def _initial_history():
+    return _INITIAL_HISTORY
 
 
 def valid_komi(value):
@@ -191,6 +196,23 @@ def line(board, point, color):
     return ()
 
 
+def _five_length(board, point, color):
+    """Return the first direction's contiguous run length when it reaches five."""
+    size = isqrt(len(board))
+    x0, y0 = point % size, point // size
+    for dx, dy in DIRECTIONS:
+        count = 1
+        for sign in (-1, 1):
+            x, y = x0 + sign * dx, y0 + sign * dy
+            while 0 <= x < size and 0 <= y < size and board[y * size + x] == color:
+                count += 1
+                x += sign * dx
+                y += sign * dy
+        if count >= 5:
+            return count
+    return 0
+
+
 @cache
 def five_windows(size):
     return np.array([[(y+i*dy)*size+x+i*dx for i in range(5)]
@@ -237,7 +259,7 @@ class Position:
     passes: int = 0
     result: int | None = None
     winning: tuple = ()
-    history: frozenset = field(default_factory=lambda: frozenset({(0,) * CELLS}))
+    history: frozenset = field(default_factory=_initial_history)
     forbidden: bool | str = False
 
     @property
@@ -248,7 +270,7 @@ class Position:
     def ended(self):
         return self.result is not None or self.passes >= 2
 
-    def play(self, point):
+    def play(self, point, *, record_winning=True):
         if type(point) is not int:
             raise ValueError("落子坐标须为整数")
         if point == RESUME and self.game == "go" and self.passes == 2:
@@ -268,12 +290,14 @@ class Position:
         pieces[point] = self.turn
         if self.game == "gomoku":
             board = tuple(pieces)
-            winning = line(board, point, self.turn)
-            is_overline = len(winning) > 5
+            winning_length = _five_length(board, point, self.turn)
+            winning = (line(board, point, self.turn)
+                       if winning_length and record_winning else ())
+            is_overline = winning_length > 5
             if applies_forbidden(self.forbidden, self.turn) and is_overline:
                 result = None
             else:
-                result = self.turn if winning else (None if 0 in board else 0)
+                result = self.turn if winning_length else (None if 0 in board else 0)
             return Position(self.game, board, -self.turn, result=result, winning=winning, forbidden=self.forbidden)
         for nb in neighbors(self.size)[point]:
             if pieces[nb] == -self.turn and not liberties(pieces, nb):

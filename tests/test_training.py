@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 from az import encode, load_net
 from remote_compute import clean_training_snapshot
 from rules import Position
-from training import REPORT_LIMIT, Training
+from training import REPORT_LIMIT, TRAIN_EPOCHS, Training
 from training_evaluation import TrainingEvaluation
 import training_profile
 import web_host
@@ -25,7 +25,7 @@ import web_host
 
 class TrainingTests(unittest.TestCase):
     def until_terminal(self, service):
-        deadline = time.monotonic() + 35
+        deadline = time.monotonic() + 90
         while time.monotonic() < deadline:
             state = service.snapshot()
             if state["phase"] not in ("running", "stopping"):
@@ -39,7 +39,14 @@ class TrainingTests(unittest.TestCase):
             self.addCleanup(service.close)
             with patch("training.GAMES", 1), patch("training.VISITS", 2), \
                     patch("training.GATE_MIN_RATE", 0), \
-                    patch.object(training_profile, "sample_sizes", return_value=[9]):
+                    patch.object(
+                        training_profile,
+                        "quota_sizes",
+                        side_effect=lambda count: {
+                            size: count if size == 9 else 0
+                            for size in training_profile.TRAINING_SIZES
+                        },
+                    ):
                 service.start(1)
                 state = self.until_terminal(service)
             self.assertEqual(state["phase"], "finished")
@@ -58,21 +65,31 @@ class TrainingTests(unittest.TestCase):
             self.assertEqual(state["gamesBySize"][9], 1)
             learning = state["learning"]
             self.assertEqual((learning["stage"], learning["round"], learning["games"]), ("complete", 1, 1))
+            self.assertEqual(learning["epochs"], TRAIN_EPOCHS)
             self.assertEqual(learning["batch"], learning["batches"])
+            self.assertEqual(learning["roundBatches"], learning["batches"] * TRAIN_EPOCHS)
+            self.assertEqual(learning["roundBatch"], learning["roundBatches"])
             self.assertEqual(learning["positions"], state["samples"])
             self.assertEqual(sum(learning["targets"]), state["samples"])
             learner = state["learner"]
             self.assertEqual(learner["architecture"], {"arch": "fcn", "width": 32, "blocks": 2})
             self.assertEqual(learner["device"], "cpu")
             self.assertEqual(learner["learningRate"], 0.002)
+            self.assertEqual(learner["learningRateSchedule"], "exponential")
+            self.assertEqual(learner["learningRateFloor"], 0.00025)
             self.assertEqual(learner["checkpointRound"], 1)
-            self.assertEqual(learner["updates"], learning["batches"])
+            self.assertEqual(learner["updates"], learning["batches"] * learning["epochs"])
             self.assertEqual(learner["generatedPositions"], state["samples"])
             self.assertGreater(learner["selfPlaySeconds"], 0)
             self.assertAlmostEqual(learner["positionsPerSecond"],
                                    learner["generatedPositions"] / learner["selfPlaySeconds"])
-            self.assertEqual(learner["latestBatch"]["batch"], learner["updates"])
+            self.assertEqual(learner["latestBatch"]["epoch"], learning["epochs"])
+            self.assertEqual(learner["latestBatch"]["epochs"], learning["epochs"])
+            self.assertEqual(learner["latestBatch"]["batch"], learning["batches"])
             self.assertGreater(learner["latestBatch"]["policy"], 0)
+            self.assertEqual(state["metrics"][0]["diagnostics"]["trainEpochs"],
+                             TRAIN_EPOCHS)
+            self.assertEqual(state["metrics"][0]["diagnostics"]["learningRate"], 0.002)
             paths = list(Path(output).glob("*.pt"))
             self.assertEqual(len(paths), 1)
             saved, checkpoint_round = load_net(paths[0])
@@ -134,7 +151,14 @@ class TrainingTests(unittest.TestCase):
                     patch("training.gate_match", return_value="W" * 12), \
                     patch("training.benchmark_games", return_value="D" * 12), \
                     patch("training.random_benchmark_games", return_value="W" * 12), \
-                    patch.object(training_profile, "sample_sizes", return_value=[15]):
+                    patch.object(
+                        training_profile,
+                        "quota_sizes",
+                        side_effect=lambda count: {
+                            size: count if size == 15 else 0
+                            for size in training_profile.TRAINING_SIZES
+                        },
+                    ):
                 service.start(1, board_size=15)
                 state = self.until_terminal(service)
             self.assertEqual((state["phase"], state["boardSize"]), ("finished", 15))
@@ -196,6 +220,19 @@ class TrainingTests(unittest.TestCase):
         self.assertIsNotNone(result)
         self.assertNotIn("replay", result)
         self.assertNotIn("targets", result)
+        learning.update(epoch=12, epochs=32, roundBatch=2740, roundBatches=7776)
+        result = cleaned()["learning"]
+        self.assertEqual((result["epoch"], result["epochs"]), (12, 32))
+        self.assertEqual((result["roundBatch"], result["roundBatches"]), (2740, 7776))
+        learning["epoch"] = 33
+        result = cleaned()["learning"]
+        self.assertNotIn("epoch", result)
+        self.assertNotIn("epochs", result)
+        learning["epoch"] = 12
+        learning["roundBatch"] = 9000
+        result = cleaned()["learning"]
+        self.assertNotIn("roundBatch", result)
+        self.assertNotIn("roundBatches", result)
 
     def test_next_move_preview_validation(self):
         board = [1] + [0] * 80
@@ -231,6 +268,7 @@ class TrainingTests(unittest.TestCase):
 
     def test_remote_learner_uses_only_optional_valid_fields(self):
         learner = {"architecture": {"width": 32, "blocks": 2}, "device": "cuda", "learningRate": 0.002,
+                   "learningRateSchedule": "exponential", "learningRateFloor": 0.00025,
                    "checkpointRound": 1, "updates": 2, "generatedPositions": 100, "selfPlaySeconds": 2.0,
                    "positionsPerSecond": 50.0, "latestBatch": {"round": 1, "batch": 2, "policy": 1.0, "value": 0.4}}
         state = {"phase": "finished", "rounds": 1, "games": 4, "samples": 100, "elapsed": 2,
@@ -241,11 +279,39 @@ class TrainingTests(unittest.TestCase):
             return clean_training_snapshot(json.dumps(state).encode(), 1)
 
         self.assertEqual(read()["learner"], learner)
+        learner["valueWeight"] = 0.15
+        learner["latestBatch"].update(gradNorm=1.5, maxGradNorm=2.2, policyEntropy=2.0)
+        self.assertEqual(read()["learner"], learner)
+        learner["latestBatch"]["gradNorm"] = float("nan")
+        self.assertNotIn("gradNorm", read()["learner"]["latestBatch"])
         learner["architecture"]["privatePath"] = "not exposed"
         self.assertNotIn("privatePath", read()["learner"]["architecture"])
         learner["positionsPerSecond"] = float("inf")
         self.assertIsNone(read()["learner"])
         self.assertEqual(read()["metrics"], state["metrics"])
+
+    def test_remote_learner_accepts_multi_epoch_update_counts(self):
+        learner = {"architecture": {"width": 32, "blocks": 2}, "device": "cuda",
+                   "learningRate": 0.0001, "checkpointRound": 1, "updates": 7776,
+                   "generatedPositions": 10000, "selfPlaySeconds": 10.0, "positionsPerSecond": 1000.0,
+                   "latestBatch": {"round": 1, "epoch": 32, "epochs": 32, "batch": 243,
+                                   "policy": 1.2, "value": 0.5, "gradNorm": 1.5, "maxGradNorm": 2.0,
+                                   "policyEntropy": 2.1}}
+        state = {"phase": "running", "rounds": 2, "games": 200, "samples": 10000, "elapsed": 20,
+                 "board": [0] * 81, "last": None,
+                 "metrics": [{"round": 1, "policy": 1.2, "value": 0.5}],
+                 "learning": {"stage": "update", "round": 2, "games": 200, "gameTotal": 200,
+                              "positions": 10000, "batch": 243, "batches": 243,
+                              "epoch": 32, "epochs": 32, "roundBatch": 7776, "roundBatches": 7776},
+                 "learner": learner}
+        cleaned = clean_training_snapshot(json.dumps(state).encode(), 2)
+        self.assertEqual(cleaned["learning"]["epoch"], 32)
+        self.assertEqual(cleaned["learning"]["epochs"], 32)
+        self.assertEqual(cleaned["learning"]["roundBatch"], 7776)
+        self.assertEqual(cleaned["learning"]["roundBatches"], 7776)
+        self.assertEqual(cleaned["learner"]["updates"], 7776)
+        self.assertEqual(cleaned["learner"]["latestBatch"]["epoch"], 32)
+        self.assertEqual(cleaned["learner"]["latestBatch"]["epochs"], 32)
 
     def test_stop_and_no_overlapping_runs(self):
         with tempfile.TemporaryDirectory() as output:
@@ -373,8 +439,12 @@ class TrainingTests(unittest.TestCase):
         seen = []
 
         def reject(candidate, previous, cancel, board_size=9):
-            seen.append({key: value.detach().cpu().clone()
-                         for key, value in candidate.state_dict().items()})
+            seen.append((
+                {key: value.detach().cpu().clone()
+                 for key, value in candidate.state_dict().items()},
+                {key: value.detach().cpu().clone()
+                 for key, value in previous.state_dict().items()},
+            ))
             return "L" * 12
 
         def identity(boards, policies, rng):
@@ -394,8 +464,12 @@ class TrainingTests(unittest.TestCase):
                 state = self.until_terminal(service)
             self.assertEqual([row["accepted"] for row in state["metrics"]], [False, False])
             self.assertEqual(len(seen), 2)
-            for key in seen[0]:
-                self.assertTrue(torch.allclose(seen[0][key], seen[1][key], atol=1e-6, rtol=0))
+            first_candidate, first_incumbent = seen[0]
+            second_candidate, second_incumbent = seen[1]
+            for key in first_incumbent:
+                self.assertTrue(torch.equal(first_incumbent[key], second_incumbent[key]))
+            self.assertFalse(all(torch.equal(first_candidate[key], second_candidate[key])
+                                 for key in first_candidate))
 
     def test_round_limit_and_closed_state(self):
         service = Training()

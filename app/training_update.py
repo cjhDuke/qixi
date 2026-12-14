@@ -6,8 +6,9 @@ import torch
 from torch.nn import functional as F
 
 
-REPLAY_SAMPLES = 4096
+REPLAY_SAMPLES = 8192
 BATCH_SIZE = 64
+MAX_GRAD_NORM = 2.0
 
 
 def _cancelled(cancel):
@@ -86,7 +87,8 @@ def _device(net):
     return parameter.device if parameter is not None else torch.device("cpu")
 
 
-def train_batches(net, optimizer, batches, rng, on_batch=None, cancel=None):
+def train_batches(net, optimizer, batches, rng, on_batch=None, cancel=None, *,
+                  stats=None, value_weight=1.0, max_grad_norm=MAX_GRAD_NORM):
     """逐批更新网络，返回按批次样本数加权累计的 (policy_total, value_total)。"""
     total = len(batches)
     policy_total = 0.0
@@ -103,9 +105,11 @@ def train_batches(net, optimizer, batches, rng, on_batch=None, cancel=None):
                 planes, policy, int(rng.integers(8)))
             if transformed_planes.shape[-1] != size:
                 raise ValueError("批次内棋盘尺寸不一致")
-            augmented.append((transformed_planes, transformed_policy, float(value)))
+            augmented.append((transformed_planes, transformed_policy, value))
         planes = np.stack([item[0] for item in augmented])
         targets = np.stack([item[1] for item in augmented])
+        if any(item[2] is None for item in augmented):
+            raise ValueError("自对弈样本缺少终局结果")
         values = np.asarray([item[2] for item in augmented], dtype=np.float32)
         cells = size * size
         if targets.shape != (len(batch), cells):
@@ -116,15 +120,30 @@ def train_batches(net, optimizer, batches, rng, on_batch=None, cancel=None):
         logits, predicted = net(inputs)
         logits = logits.flatten(1)
         predicted = predicted.flatten()
-        if logits.shape != policy_target.shape or predicted.shape != value_target.shape:
+        if logits.shape != policy_target.shape or predicted.shape != (len(batch),):
             raise ValueError("网络输出形状与训练目标不一致")
-        policy_loss = -(policy_target * logits.log_softmax(1)).sum(1).mean()
+        log_probs = logits.log_softmax(1)
+        policy_loss = -(policy_target * log_probs).sum(1).mean()
         value_loss = F.mse_loss(predicted, value_target)
-        loss = policy_loss + value_loss
+        loss = policy_loss + value_weight * value_loss
         if not torch.isfinite(loss).item():
             raise ValueError("训练损失不是有限值")
         optimizer.zero_grad()
         loss.backward()
+        clipped = None
+        if stats is not None:
+            with torch.no_grad():
+                norms = [p.grad.norm() for p in net.parameters() if p.grad is not None]
+                grad = torch.stack(norms).norm().item()
+                if not np.isfinite(grad):
+                    raise ValueError("训练梯度不是有限值")
+                entropy = -(log_probs.exp() * log_probs).sum(1).mean().item()
+                stats.update(gradNorm=grad, maxGradNorm=max(grad, stats.get("maxGradNorm", 0)),
+                             policyEntropy=entropy, maxGradNormLimit=max_grad_norm)
+        if max_grad_norm is not None and max_grad_norm > 0:
+            clipped = torch.nn.utils.clip_grad_norm_(net.parameters(), max_grad_norm)
+            if stats is not None:
+                stats["clippedGradNorm"] = float(clipped)
         optimizer.step()
         weight = len(batch)
         policy_batch = float(policy_loss.detach().item())

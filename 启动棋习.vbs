@@ -1,9 +1,10 @@
 Option Explicit
 
-Dim files, shell, folder, pythonw, runtime, env, devPythonw
+Dim files, shell, folder, pythonw, runtime, env, devPythonw, checkScript, rc, useCommand
 Set files = CreateObject("Scripting.FileSystemObject")
 Set shell = CreateObject("WScript.Shell")
 folder = files.GetParentFolderName(WScript.ScriptFullName)
+useCommand = False
 If files.FileExists(files.BuildPath(folder, "app\desk.py")) Then
     shell.CurrentDirectory = files.BuildPath(folder, "app")
     runtime = files.BuildPath(folder, "runtime")
@@ -17,8 +18,26 @@ If files.FileExists(files.BuildPath(folder, "app\desk.py")) Then
         If files.FileExists(devPythonw) Then
             pythonw = devPythonw
         Else
-            MsgBox "Please extract the entire ZIP or prepare the development .venv before starting.", vbExclamation, "Qixi"
-            WScript.Quit 1
+            checkScript = files.BuildPath(folder, "tools\check_env.py")
+            If files.FileExists(checkScript) Then
+                shell.CurrentDirectory = folder
+                rc = shell.Run("cmd.exe /c py -3.12 -B -X utf8 """ & checkScript & """ --no-prompt >nul 2>&1", 0, True)
+                If rc = 0 Then
+                    pythonw = "pyw.exe -3.12"
+                    useCommand = True
+                Else
+                    rc = shell.Run("cmd.exe /c python -B -X utf8 """ & checkScript & """ --no-prompt >nul 2>&1", 0, True)
+                    If rc = 0 Then
+                        pythonw = "pythonw.exe"
+                        useCommand = True
+                    End If
+                End If
+                shell.CurrentDirectory = files.BuildPath(folder, "app")
+            End If
+            If Not useCommand Then
+                MsgBox "No usable local runtime, .venv, or Python 3.12 environment found. From the repository root run: py -3.12 -B -X utf8 tools\check_env.py --install", vbExclamation, "Qixi"
+                WScript.Quit 1
+            End If
         End If
     End If
 Else
@@ -26,4 +45,8 @@ Else
     pythonw = "D:\anaconda\pythonw.exe"
     If Not files.FileExists(pythonw) Then pythonw = "pythonw.exe"
 End If
-shell.Run """" & pythonw & """ -B -X utf8 desk.py", 1, False
+If useCommand Then
+    shell.Run pythonw & " -B -X utf8 desk.py", 1, False
+Else
+    shell.Run """" & pythonw & """ -B -X utf8 desk.py", 1, False
+End If

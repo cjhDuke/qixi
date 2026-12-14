@@ -5,6 +5,35 @@
   const count = n => finite(n) ? n.toLocaleString("zh-CN") : "—";
   const num = (n, digits = 2) => finite(n) ? n.toFixed(digits) : "—";
   const stage = (label, status, tone = "idle") => ({ label, status, tone });
+  const deviceKind = value => {
+    const kind = String(value || "").trim().toLowerCase();
+    if (!kind) return "";
+    if (kind === "cpu") return "CPU";
+    if (kind === "cuda" || kind.startsWith("cuda:")) return "GPU · CUDA";
+    if (kind === "mps") return "GPU · MPS";
+    return kind.toUpperCase();
+  };
+  const computeLabel = (compute, device, location) => {
+    const name = String(compute || "").trim();
+    const remote = location === "remote" || Boolean(name && name !== "本机" && !name.startsWith("本机 "));
+    const kind = deviceKind(device);
+    if (!remote) {
+      if (!kind) return "本机 · 设备未记录";
+      return kind === "CPU" ? "本机 CPU" : "本机 " + kind;
+    }
+    const host = name && name !== "远程主机" ? name : "";
+    if (!kind) return ["远程", host, "设备未记录"].filter(Boolean).join(" · ");
+    if (kind === "CPU") return ["远程 CPU", host].filter(Boolean).join(" · ");
+    return ["远程 " + kind.split(" · ")[0], host, kind.split(" · ").slice(1).join(" · ")]
+      .filter(Boolean).join(" · ");
+  };
+  const inferenceLabel = value => ({
+    "cuda-fp16-compile": "GPU · FP16 + 编译",
+    "cuda-fp16-fused": "GPU · FP16 + BN 融合",
+    "cuda-autocast": "GPU · FP16 autocast",
+    "cpu-fp32": "CPU · float32",
+    "mps-fp32": "MPS · float32",
+  })[value] || (String(value || "").trim() || "—");
   const tabs = {
     go: [
       ["overview", "运行概览", "room-live-overview"],
@@ -61,18 +90,63 @@
     const active = running || snap.phase === "stopping";
     const savedRound = info?.checkpointRound ?? metrics.findLast(row => row.accepted !== false)?.round ?? 0;
     const last = info?.latestBatch || metrics.at(-1);
+    const lossOf = row => row.policy + (row.diagnostics?.valueWeight ?? info?.valueWeight ?? 1) * row.value;
     const labels = ["selfplay", "samples", "update", "save", "evaluate", "complete"];
-    const step = labels.indexOf(learn?.stage);
+    const step = learn?.stage === "transfer" ? labels.length : labels.indexOf(learn?.stage);
     const phaseStep = (i, label, detail, idle) => stage(label,
       step > i ? "已完成" : step === i && running ? detail : step === i && snap.phase === "stopping" ? "停止中" : idle,
       step > i ? "done" : step === i && running ? "active" : "idle");
     const architecture = info?.architecture;
     const origin = snap.seedName || (architecture ? "新网络 · " + architecture.width + " 通道" : null);
     const currentMetric = metrics[savedRound - 1];
+    const completed = metrics.findLast(row => Number.isFinite(row.elo));
+    const lastGame = completed?.selfPlay;
+    const measured = metrics.filter(row => finite(row.diagnostics?.roundSeconds) && Number.isFinite(row.elo));
+    const recent = measured.slice(-3);
+    const average = recent.length && recent.reduce((total, row) => total + row.diagnostics.roundSeconds, 0) / recent.length;
+    const remaining = average && running ? Math.max(0, average * (snap.rounds - measured.length)
+      - Math.max(0, (snap.elapsed || 0) - measured.reduce((sum, row) => sum + row.diagnostics.roundSeconds, 0))) : 0;
     const rating = currentMetric?.rating ?? currentMetric?.elo;
     const current = savedRound ? "第 " + savedRound + " 轮" + (rating == null ? "权重" : " · " + rating + " Elo") : origin;
+    const actualDevice = info?.device || metrics.findLast(row => row.diagnostics?.device)?.diagnostics?.device || "";
+    const started = Boolean(snap.runId || snap.compute || metrics.length);
+    const execution = started ? computeLabel(snap.compute || "本机", actualDevice, snap.location) : "未启动";
+    const nextCompute = configured ? "远程 · " + configured + " · 设备启动后核对"
+      : computeLabel("本机", snap.localDevice);
+    const lastDiag = metrics.at(-1)?.diagnostics || {};
+    const parallelActors = Number.isInteger(info?.searchActors)
+      ? info.searchActors : lastDiag.searchActors;
+    const inferenceBackend = info?.inferenceBackend || lastDiag.inferenceBackend;
+    const updateStages = ["save", "evaluate", "complete", "transfer"];
+    const updateProgress = Number(learn?.batches) > 0 ? (() => {
+      const epochs = Math.max(1, Number(learn.epochs) || 1);
+      const epoch = Math.min(epochs, Math.max(1, Number(learn.epoch) || 1));
+      const batches = Math.max(1, Number(learn.batches) || 1);
+      const done = updateStages.includes(learn.stage);
+      const batch = done ? batches : Math.min(batches, Math.max(0, Number(learn.batch) || 0));
+      const roundBatches = Math.max(batches, Number.isFinite(learn.roundBatches)
+        ? learn.roundBatches : batches * epochs);
+      const roundBatch = done ? roundBatches : Math.min(roundBatches,
+        Number.isFinite(learn.roundBatch) ? learn.roundBatch : (epoch - 1) * batches + batch);
+      return { epoch, epochs, batches, batch, roundBatch, roundBatches, done };
+    })() : null;
+    const roundProgress = updateProgress
+      ? updateProgress.done
+        ? "更新已完成 " + updateProgress.roundBatch + " / " + updateProgress.roundBatches + " 批"
+        : "第 " + updateProgress.epoch + " / " + updateProgress.epochs + " epoch · " +
+          updateProgress.roundBatch + " / " + updateProgress.roundBatches + " 批"
+      : learn?.gameTotal ? (snap.completedInRound || 0) + " / " + learn.gameTotal + " 局" : "—";
+    const trainingRound = snap.rounds ? "第 " + (active ? (snap.round || metrics.length + 1) : metrics.length) +
+      " / " + snap.rounds + " 轮" : "—";
+    const updateStageText = updateProgress && learn.stage === "update"
+      ? "第 " + updateProgress.epoch + " / " + updateProgress.epochs + " epoch · " +
+        updateProgress.batch + " / " + updateProgress.batches + " 批"
+      : learn?.stage === "save" ? "写入临时检查点" : "按批次反向传播";
+    const playStageText = learn?.stage === "selfplay" && learn.gameTotal
+      ? "自对弈 " + (learn.games || 0) + " / " + learn.gameTotal + " 局" : "搜索与落子中";
     return {
-      session: { id: snap.runId, phase:snap.phase, active, played:snap.games ?? null, compute:snap.compute },
+      session: { id: snap.runId, phase:snap.phase, active, played:snap.games ?? null,
+        compute: execution, device: actualDevice || null },
       games: snap.board?.length ? [{ board:snap.board, last:snap.last, ply:snap.ply,
         boardSize:snap.boardSize, gameId:snap.gameId }] : [],
       search: learn?.example || null,
@@ -80,22 +154,45 @@
       samples: snap.samples ?? null, targets:learn?.targets, generated:info?.generatedPositions ?? null,
       capabilities: tabs.gomoku,
       kpis: [["当前模型", current || "未训练"],
-        ["已计入对局", count(snap.games)], [info?.latestBatch ? "最近批次 Loss" : "最近轮次 Loss", last ? num(last.policy + last.value, 3) : "—"],
+        ["已计入对局", count(snap.games)], [info?.latestBatch ? "最近批次 Loss" : "最近轮次 Loss", last ? num(lossOf(last), 3) : "—"],
         ["已计入训练局面", count(snap.samples)],
         ["当前棋局", snap.boardSize ? snap.boardSize + " 路 · 第 " + (snap.ply || 0) + " 手" : "—"],
-        ["本轮进度", learn?.gameTotal ? (snap.completedInRound || 0) + " / " + learn.gameTotal + " 局" : "—"]],
+        ["本轮进度", roundProgress],
+        ["计算设备", execution],
+        ["当前 Elo", completed?.elo ?? snap.seedRating ?? "—"],
+        ["最近晋级评测", finite(completed?.gateScoreRate)
+          ? num(completed.gateScoreRate * 100, 1) + "% · " + (completed.accepted ? "晋级" : "未晋级") : "—"],
+        ["自对弈 · 黑胜 / 白胜 / 和", lastGame
+          ? [lastGame.blackWins, lastGame.whiteWins, lastGame.draws].join(" / ") : "—"],
+        ...(Number.isInteger(lastGame?.uniqueGames) ? [["独立对局 / 重复棋局",
+          lastGame.uniqueGames + " / " + (lastGame.duplicateGames ?? 0)]] : []),
+        ...(Number.isInteger(lastGame?.uniqueOpenings) ? [["独立开局 / 开局多样性",
+          lastGame.uniqueOpenings + " · " + num((lastGame.openingDiversity ?? 0) * 100, 1) + "%"]] : []),
+        ...(Number.isInteger(lastGame?.duplicatePositions) ? [["重复中后盘局面",
+          count(lastGame.duplicatePositions) + " · " + num((lastGame.repeatedPositionRate ?? 0) * 100, 1) + "%"]] : []),
+        ...(finite(lastGame?.selfPlayPolicyEntropy) ? [["自对弈策略熵（nat）",
+          num(lastGame.selfPlayPolicyEntropy, 3)]] : []),
+        ...(measured.length ? [["最近一轮耗时", num(measured.at(-1).diagnostics.roundSeconds, 1) + " 秒"]] : []),
+        ...(remaining > 0 ? [["按最近 " + recent.length + " 轮估算", "约剩 " + Math.ceil(remaining / 60) + " 分钟"]] : []),
+        ["训练轮次", trainingRound]],
       stages:[
-        phaseStep(0, "自我对弈", "搜索与落子中", "等待开始"),
+        phaseStep(0, "自我对弈", playStageText, "等待开始"),
         phaseStep(1, "数据采集", "整理策略与价值目标", "待生成"),
-        phaseStep(2, "网络训练", "按批次反向传播", "待训练"),
+        phaseStep(2, "网络训练", updateStageText, "待训练"),
         phaseStep(3, "暂存权重", "写入临时检查点", "待暂存"),
         phaseStep(4, "模型评估", "换色对弈与 Elo 评估", "待评估"),
       ],
-      compute:[["本次执行位置", snap.compute || "未启动"], ["下次计算位置", configured ? "SSH · " + configured : "本机 CPU"],
-        ["执行设备", info?.device?.toUpperCase() || "未报告"], ["自对弈局面 / 秒", num(info?.positionsPerSecond)],
-        ["已完成优化批次", count(info?.updates)], ["优化器学习率", finite(info?.learningRate) ? String(info.learningRate) : "—"]],
-      trend:{ title:"训练趋势", note:"每轮平均策略损失 + 价值损失。损失不是实测棋力。", label:"总损失",
-        points:metrics.map(m => [m.round, m.policy + m.value]) },
+      compute:[["实际执行设备", execution], ["下次计算位置", nextCompute],
+        ["底层设备", actualDevice ? actualDevice.toUpperCase() : "未报告"],
+        ["自对弈局面 / 秒", num(info?.positionsPerSecond)],
+        ["已完成优化批次", count(info?.updates)], ["优化器学习率", finite(info?.learningRate) ? String(info.learningRate) : "—"],
+        ["最近梯度范数", num(last?.gradNorm ?? last?.diagnostics?.gradNorm, 3)],
+        ["策略熵（nat）", num(last?.policyEntropy ?? last?.diagnostics?.policyEntropy, 3)],
+        ...(Number.isInteger(parallelActors) ? [["搜索并行度",
+          parallelActors > 0 ? parallelActors + " 个 actor" : "串行"]] : []),
+        ...(inferenceBackend ? [["推理路径", inferenceLabel(inferenceBackend)]] : [])],
+      trend:{ title:"训练趋势", note:"策略损失 + 价值损失 × " + (info?.valueWeight ?? metrics.at(-1)?.diagnostics?.valueWeight ?? 1) + "。棋力见独立评估集上的换色对局。", label:"总损失",
+        points:metrics.map(m => [m.round, lossOf(m)]) },
     };
   }
 
@@ -153,14 +250,20 @@
         view.append(svg("path", { d:"M47 " + y + "H577", class:"room-trend-grid" }), label);
       }
       view.append(svg("polyline", { points:points.map(p => pos(p).join(",")).join(" "), class:"room-trend-line" }));
-      points.forEach(point => {
+      points.forEach((point, index) => {
         const [cx, cy] = pos(point);
-        const dot = svg("circle", { cx, cy, r:points.length >= 18 ? 2 : 3, class:"room-trend-dot" });
+        const dot = svg("circle", { cx, cy, r: index === points.length - 1 ? 4.5 : points.length >= 18 ? 2 : 3,
+          class:"room-trend-dot" });
         const marker = svg("title");
         marker.textContent = "第 " + point[0] + (trend.percent ? " 手：" + (point[1] * 100).toFixed(1) + "%" : " 轮：" + point[1].toFixed(4));
         dot.append(marker);
         view.append(dot);
       });
+      const [lastX, lastY] = pos(points.at(-1));
+      const latest = svg("text", { x: Math.min(568, lastX), y: Math.max(13, lastY - 9),
+        "text-anchor":"end", class:"room-trend-value" });
+      latest.textContent = trend.percent ? (points.at(-1)[1] * 100).toFixed(1) + "%" : points.at(-1)[1].toFixed(4);
+      view.append(latest);
       const axis = svg("text", { x:312, y:149, "text-anchor":"middle" });
       axis.textContent = "第 " + x0 + (span ? "–" + points.at(-1)[0] : "") + (trend.percent ? " 手" : " 轮");
       view.append(axis);
@@ -296,7 +399,7 @@
     };
   }
 
-  const api = { adapt, tabs, create, shouldMonitor };
+  const api = { adapt, tabs, create, shouldMonitor, computeLabel, inferenceLabel };
   if (typeof module === "object" && module.exports) module.exports = api;
   if (typeof window !== "undefined") window.QixiTrainingRoom = api;
 })();

@@ -1,3 +1,4 @@
+import importlib.util
 import sys
 import threading
 import unittest
@@ -8,6 +9,26 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 import training_rating as rating
 from rules import Position
+
+
+def load_heldout_tool():
+    root = Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location(
+        "qixi_evaluate_heldout_match", root / "tools" / "evaluate_heldout_match.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def load_verify_tool():
+    root = Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location(
+        "qixi_verify_mixed", root / "tools" / "verify_mixed.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def results(pattern):
@@ -23,10 +44,10 @@ def results(pattern):
 class TrainingRatingTests(unittest.TestCase):
     def test_gate_openings_match_first_and_extra_sizes(self):
         first, extra = rating.gate_openings()
-        self.assertEqual([size for size, _ in first], [9, 9] + [15] * 4)
-        self.assertEqual([size for size, _ in extra], [9] * 4 + [15] * 8)
-        self.assertEqual(len(first), 6)
-        self.assertEqual(len(extra), 12)
+        self.assertEqual([size for size, _ in first], [9] * 4 + [15] * 8)
+        self.assertEqual([size for size, _ in extra], [9] * 2 + [15] * 4)
+        self.assertEqual(len(first), 12)
+        self.assertEqual(len(extra), 6)
         seen = set()
         for size, opening in first + extra:
             key = (size, tuple(opening))
@@ -40,9 +61,67 @@ class TrainingRatingTests(unittest.TestCase):
                 position = position.play(int(point))
             self.assertFalse(position.ended)
 
+    def test_evaluation_openings_are_fixed_legal_and_disjoint(self):
+        first, extra = rating.gate_openings()
+        promotion = set()
+        for size, opening in (*first, *extra):
+            promotion.update(rating._opening_family(opening, size))
+        pairs = rating.evaluation_openings()
+        self.assertEqual(pairs, rating.evaluation_openings())
+        self.assertEqual([size for size, _ in pairs], [9, 9] + [15] * 4)
+        for size, opening in pairs:
+            self.assertFalse(rating._opening_family(opening, size) & promotion)
+            position = Position(board=(0,) * (size * size))
+            for point in opening:
+                position = position.play(int(point))
+            self.assertFalse(position.ended)
+
+    def test_heldout_tool_uses_seeded_openings_disjoint_from_all_gates(self):
+        tool = load_heldout_tool()
+        first, extra = rating.gate_openings()
+        for size in (9, 15):
+            promotion = set()
+            for gate_size, opening in (*first, *extra):
+                if gate_size == size:
+                    promotion.update(rating._opening_family(opening, size))
+            openings = tool.heldout_openings(size, 8, 12345)
+            self.assertEqual(openings, tool.heldout_openings(size, 8, 12345))
+            self.assertNotEqual(openings, tool.heldout_openings(size, 8, 54321))
+            seen = set()
+            for opening in openings:
+                family = rating._opening_family(opening, size)
+                self.assertFalse(family & promotion)
+                self.assertFalse(family & seen)
+                seen.update(family)
+                position = Position(board=(0,) * (size * size))
+                for point in opening:
+                    position = position.play(int(point))
+                self.assertFalse(position.ended)
+
+    def test_verify_tool_reuses_gate_disjoint_openings_and_reports_real_gate_budget(self):
+        tool = load_verify_tool()
+        first, extra = rating.gate_openings()
+        pairs = tool.holdout_openings(3557911, 4)
+        self.assertEqual([size for size, _ in pairs], [9] * 4 + [15] * 8)
+        for size in (9, 15):
+            promotion = set()
+            for gate_size, opening in (*first, *extra):
+                if gate_size == size:
+                    promotion.update(rating._opening_family(opening, size))
+            for pair_size, opening in pairs:
+                if pair_size == size:
+                    self.assertFalse(rating._opening_family(opening, size) & promotion)
+        self.assertEqual(tool.GATE_VISITS, rating.GATE_VISITS)
+
+    def test_verify_tool_accepts_bounded_training_epochs(self):
+        root = Path(__file__).resolve().parents[1]
+        source = (root / "tools" / "verify_mixed.py").read_text(encoding="utf-8")
+        self.assertIn('parser.add_argument("--train-epochs"', source)
+        self.assertIn("training.TRAIN_EPOCHS = args.train_epochs", source)
+
     def test_mixed_games_returns_swapped_pair_results(self):
         first, _ = rating.gate_openings()
-        pairs = [first[0], first[2]]
+        pairs = [first[0], first[4]]
         calls = []
 
         def fake_searches(net, positions, visits, cancelled=None, **kwargs):
@@ -67,16 +146,19 @@ class TrainingRatingTests(unittest.TestCase):
 
     def test_gate_match_finishes_after_first_batch(self):
         calls = []
+        visits = []
 
         def fake(candidate, previous, pairs, visits_for, cancel):
             calls.append(list(pairs))
-            return results(["win"] * 10 + ["loss"] * 2)
+            visits.append(visits_for(9))
+            return results(["win"] * 22 + ["loss"] * 2)
 
         with patch.object(rating, "mixed_games", fake):
             match = rating.gate_match(None, None, threading.Event())
-        self.assertEqual(len(match), 12)
+        self.assertEqual(len(match), 24)
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0], rating.gate_openings()[0])
+        self.assertEqual(visits, [rating.GATE_VISITS])
         self.assertGreaterEqual(rating.score_rate(match), rating.GATE_MIN_RATE)
 
     def test_gate_match_adds_extra_when_close(self):
@@ -84,14 +166,14 @@ class TrainingRatingTests(unittest.TestCase):
 
         def fake(candidate, previous, pairs, visits_for, cancel):
             calls.append(list(pairs))
-            if len(pairs) == 6:
-                return results(["win"] * 7 + ["loss"] * 5)
-            return results(["win"] * 14 + ["loss"] * 10)
+            if len(pairs) == 12:
+                return results(["win"] * 13 + ["loss"] * 11)
+            return results(["win"] * 7 + ["loss"] * 5)
 
         with patch.object(rating, "mixed_games", fake):
             match = rating.gate_match(None, None, threading.Event())
         self.assertEqual(len(match), 36)
-        self.assertEqual(match.count("W"), 21)
+        self.assertEqual(match.count("W"), 20)
         self.assertEqual(len(calls), 2)
         self.assertEqual(calls[1], rating.gate_openings()[1])
 
@@ -99,12 +181,12 @@ class TrainingRatingTests(unittest.TestCase):
         with patch.object(rating, "mixed_games", return_value=None):
             self.assertIsNone(rating.gate_match(None, None, threading.Event()))
         with patch.object(rating, "mixed_games",
-                          return_value=results(["win"] * 11)):
+                          return_value=results(["win"] * 23)):
             self.assertIsNone(rating.gate_match(None, None, threading.Event()))
         cancel = threading.Event()
         cancel.set()
         with patch.object(rating, "mixed_games",
-                          return_value=results(["win"] * 12)):
+                          return_value=results(["win"] * 24)):
             self.assertIsNone(rating.gate_match(None, None, cancel))
 
     def test_score_rate_uses_half_points_for_draws(self):
@@ -118,7 +200,7 @@ class TrainingRatingTests(unittest.TestCase):
             value = rating.benchmark_games(None, None, threading.Event())
         self.assertEqual(value, "WDL" * 4)
         self.assertEqual(len(value), 12)
-        self.assertEqual(play.call_args.args[2], rating.gate_openings()[0])
+        self.assertEqual(play.call_args.args[2], rating.evaluation_openings())
         with patch.object(rating, "mixed_games", return_value=None):
             self.assertEqual(rating.benchmark_games(None, None, threading.Event()), "")
 
