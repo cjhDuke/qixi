@@ -130,13 +130,14 @@ flowchart LR
 git clone https://github.com/cjhDuke/qixi.git
 Set-Location qixi
 
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -B -X utf8 app/desk.py
+py -3.12 -B -X utf8 tools/check_env.py
+py -3.12 -B -X utf8 tools/check_env.py --install
 ```
 
 > **提示**
-> - 源码仓库已内置五子棋三档权重与已打包的界面组件，克隆后即可直接体验五子棋与本地双人对局。
+> - 仓库只提交轻量、项目专用的资产：题库与许可、已打包的界面组件、配置、依赖锁文件和三档内置五子棋权重。Python 虚拟环境、PyTorch、`node_modules`、KataGo、离线 runtime 与 `dist/` 不进入 Git。
+> - `tools/check_env.py` 会优先复用项目 `.venv`、离线 `runtime` 或本机 Python 3.12，只在缺少依赖时安装到 `.venv`；没有 NVIDIA 显卡默认 CPU 版 PyTorch，检测到 NVIDIA 显卡时安装 CUDA 版。
+> - 检查通过后双击 `启动棋习.vbs`，或使用检测结果选中的解释器运行 `app\desk.py`。需要补齐依赖时脚本会创建项目 `.venv`，之后可用 `.\.venv\Scripts\python.exe -B -X utf8 app\desk.py`。
 > - 首次启用围棋 KataGo AI 或排查 OpenCL/CPU 引擎问题，请参阅 [开发指南](docs/development.md)。
 > - 如需调试传统 Tkinter 界面，可参考 [.env.example](.env.example) 设置 `QIXI_LEGACY_UI=1`。
 
@@ -154,7 +155,7 @@ py -3.12 -m venv .venv
 ## 🛠 开发与测试
 
 ```powershell
-# 1. 前端组件依赖安装与打包（修改 app/ui/components.jsx 后执行）
+# 1. 前端组件依赖安装与打包（仅修改 app/ui/components.jsx 后执行；运行已提交界面不需要）
 npm.cmd --prefix app/ui ci
 npm.cmd --prefix app/ui run build
 node --test tests/*.js

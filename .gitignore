@@ -2,6 +2,7 @@
 /启动棋习.exe
 /runtime/
 /dist/
+/work/
 
 # Remote worker local binaries and generated contribution data
 /bin/
@@ -48,6 +49,7 @@ __pycache__/
 /skills-lock.json
 node_modules/
 .npm-cache/
+*.whl
 .vscode/
 .idea/
 *.swp

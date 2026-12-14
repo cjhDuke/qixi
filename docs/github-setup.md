@@ -10,7 +10,7 @@
 ```powershell
 git status --short --branch
 git diff --check
-git add -- .gitignore .gitattributes .editorconfig .env.example README.md CONTRIBUTING.md AGENTS.md CHANGELOG.md requirements.txt
+git add -- .gitignore .gitattributes .editorconfig .env.example README.md CONTRIBUTING.md AGENTS.md CHANGELOG.md requirements.txt requirements-cuda.txt
 git add -- .github/workflows/ci.yml .github/ISSUE_TEMPLATE/feature.yml .github/ISSUE_TEMPLATE/bug.yml .github/ISSUE_TEMPLATE/task.yml .github/pull_request_template.md
 git add -- docs/ai/INDEX.md docs/architecture.md docs/development.md docs/api.md docs/roadmap.md docs/github-setup.md docs/releases/v0.1.0.md
 git diff --cached --check

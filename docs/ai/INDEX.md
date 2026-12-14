@@ -8,7 +8,8 @@ GitHub 的 `Windows checks` 在针对 `main` 的 PR 和 `main` 更新时运行�
 
 | 模块 | 入口与约定 |
 | --- | --- |
-| Windows 启动 | `启动棋习.vbs` 和 `备用启动.cmd` 调用 `app/desk.py`，优先打开本地 Edge 应用窗口。Edge 不可用时使用 Tk 桌面。 |
+| 开发环境 | `tools/check_env.py` 检测并复用项目 `.venv`、离线 `runtime` 或本机 CPython 3.12，按 NVIDIA 显卡区分 CPU/CUDA 版 PyTorch 依赖，检查 Tcl/Tk、五子棋权重、已编译界面、Node/npm 与 KataGo 并给出安装入口；`tests/test_check_env.py` 覆盖检测、安装计划与缺失提示。 |
+| Windows 启动 | `启动棋习.vbs` 依次复用离线 `runtime`、项目 `.venv` 或本机 Python 3.12，`备用启动.cmd` 供离线包直接启动，二者调用 `app/desk.py` 并优先打开本地 Edge 应用窗口。Edge 不可用时使用 Tk 桌面。 |
 | 桌面界面 | `app/ui/index.html`、`desk.js`（含复盘胜率视角切换）、`board.js` 和 `sound.js`。`components.jsx` 和共享动效 `reveal.js` 打包到随软件分发的 `glisse-controls.js`。支持 5 套差异化材质棋盘样式（本榧金纹 / 古韵红木 / 青花釉瓷 / 鎏金汉白玉 / 大漆描金，`qixi.boardStyle`）、纯离线 Web Audio 落子/提子/禁手/终局音效（`qixi.soundMuted`）、开局可选次数限制的悔棋（`Ctrl+Z` 及实体按钮）与复盘实体导航按钮。主题约定和构建命令见 [界面组件](../ui-components.md)。 |
 | 本机连接 | `app/web_host.py` 负责环回 HTTP、会话鉴权和窗口生命周期，`app/web_desk.py` 将界面操作交给 `Desk`。浏览器请求经队列交到 Tk 主线程，异步引擎结束后同步状态。Edge 棋谱库内的「打开外部 JSON…」文件框使用临时置顶父窗口，选择或取消后释放。 |
 | 对局与文件 | `app/desk.py` 管理开局、棋谱保存、复盘分支和权重导入。围棋与五子棋棋谱通过 `app/sgf.py` 统一导入导出 SGF（GM[1]/GM[4]），保留贴点、结果与姓名元数据。`app/game_library.py` 校验 `app/games/` 中的 JSON，并缓存按最后保存时间排序的摘要。围棋和五子棋局面由 `app/rules.py` 回放。Web 模式 `gomoku` 和 `gomoku15` 分别表示 9 路、15 路，棋谱用 `game=gomoku`、`size` 与对应的 `freestyle-9`/`freestyle-15` 或禁手规则 `renju-9`/`renju-15` 区分（开局可选禁手，默认关闭；黑棋三三/四四/长连拦截并提示具体原因）。旧棋谱缺省尺寸为 9。 |
