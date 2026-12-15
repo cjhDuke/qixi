@@ -253,7 +253,9 @@ function Setup({ draft, trigger, actions }) {
               onValueChange={forbidden => actions.changeSetting({ forbidden })} />
           )}
           <SetupChoice id="glass-opponent" label="陪练对手" wide value={draft.opponent}
-            items={actions.opponents(draft.type).map(value => ({ value, label: value }))}
+            items={actions.opponents(draft.type).map(value => ({
+              value, label: actions.opponentLabel(draft.type, value),
+            }))}
             onValueChange={opponent => actions.changeSetting({ opponent })} />
           <SetupChoice id="glass-undo-limit" label="悔棋设置" wide value={String(draft.undoLimit ?? 3)}
             items={[

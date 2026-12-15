@@ -23,6 +23,7 @@ from torch.nn import functional as F
 
 from az import FCNNetwork, Network, best, encode, load_net, searches
 from compute_metrics import ComputeMetrics
+from model_labels import trained_model_name
 from rules import Position, RULES, rules_for
 import training_profile
 import training_rating
@@ -81,7 +82,8 @@ RATING_MAX = 3000
 RATING_VERSION = 3
 BUILTINS = Path(__file__).resolve().parent / "models" / "gomoku-checkpoints"
 REFERENCE = BUILTINS / "round-00200.pt"
-BUILTIN_OPPONENTS = {20: "初级 · 第20轮", 80: "中级 · 第80轮", 200: "高级 · 第200轮"}
+BUILTIN_OPPONENTS = {20: "初级 · 第20轮", 80: "中级 · 第80轮",
+                     200: "高级 · 第200轮", 3: "自训 · 第3轮"}
 PROFILE_ID = training_profile.PROFILE_ID
 TRAINING_SIZES = training_profile.TRAINING_SIZES
 PLAYABLE_SIZES = training_profile.PLAYABLE_SIZES
@@ -401,6 +403,28 @@ BUILTIN_RESULTS = {20: "DLLLLDLLLLLL", 80: "DLDDLDLDDLDL", 200: "LWDDWLDDDDWL"}
 BUILTIN_RANDOM_RESULTS = {20: "WWWWWWWWWWWW", 80: "WWWWWWWWWWWW", 200: "WWWWWWWWWWWW"}
 
 
+def _builtin_manifest_metadata():
+    try:
+        payload = json.loads((BUILTINS / "manifest.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(payload, dict):
+        return {}
+    levels = payload.get("levels")
+    default_time = payload.get("trainedAt")
+    records = {}
+    if isinstance(levels, dict):
+        for level, record in levels.items():
+            if not isinstance(record, dict) or type(record.get("round")) is not int:
+                continue
+            entry = dict(record)
+            entry["level"] = level
+            if not entry.get("trainedAt") and default_time:
+                entry["trainedAt"] = default_time
+            records[record["round"]] = entry
+    return records
+
+
 def builtin_models():
     models = []
     try:
@@ -410,25 +434,50 @@ def builtin_models():
                        key=lambda path: path.name)
     except OSError:
         return models
+    metadata = _builtin_manifest_metadata()
     for path in paths:
         number = int(path.name[6:-3])
         filename = path.name
+        meta = metadata.get(number, {})
         reference = BUILTIN_RESULTS.get(number)
         random = BUILTIN_RANDOM_RESULTS.get(number)
-        rated = (calibrated_rating(reference, random) if reference is not None else {
-            "rating": None, "rawRating": None, "ratingAdjustment": 0,
-            "ratingAdjustmentReason": "",
-        })
+        if reference is not None:
+            rated = calibrated_rating(reference, random)
+            rating_version = RATING_VERSION
+            rating_source = "random-anchor"
+        else:
+            random = meta.get("random") if isinstance(meta.get("random"), str) else None
+            raw_rating = meta.get("rating")
+            if type(raw_rating) is int and not isinstance(raw_rating, bool) and RATING_MIN <= raw_rating <= RATING_MAX:
+                rated = {"rating": raw_rating, "rawRating": raw_rating,
+                         "ratingAdjustment": 0, "ratingAdjustmentReason": ""}
+                version = meta.get("ratingVersion", RATING_VERSION)
+                rating_version = version if type(version) is int and 1 <= version <= RATING_VERSION else RATING_VERSION
+                source = meta.get("ratingSource")
+                rating_source = source if isinstance(source, str) and source else "training"
+            else:
+                rated = {"rating": None, "rawRating": None, "ratingAdjustment": 0,
+                         "ratingAdjustmentReason": ""}
+                rating_version = 0
+                rating_source = "unrated"
+        trained_at = meta.get("trainedAt") if isinstance(meta.get("trainedAt"), str) else ""
+        sizes = meta.get("sizes")
+        sizes = ([size for size in sizes if type(size) is int and size in TRAINING_SIZES]
+                 if isinstance(sizes, list) else [])
+        if not sizes:
+            sizes = list(BOARD_SIZES)
         models.append({
             "id": f"builtin:{number}", "key": f"builtin:{number}", "kind": "builtin",
-            "category": "内置模型", "round": number, "name": f"内置第 {number} 轮",
+            "category": "内置模型", "round": number,
+            "name": trained_model_name(trained_at, rated["rating"], number),
+            "trainedAt": trained_at,
             "file": filename, "opponent": BUILTIN_OPPONENTS.get(number),
-            "boardSize": DEFAULT_BOARD_SIZE, "sizes": list(BOARD_SIZES),
+            "boardSize": DEFAULT_BOARD_SIZE, "sizes": sizes,
             "seedKey": f"builtin:{number}", "seedable": True,
             "playable": number in BUILTIN_OPPONENTS,
             "reference": reference, "random": random, "randomAnchor": RATING_ANCHOR,
-            "ratingVersion": RATING_VERSION if rated["rating"] is not None else 0,
-            "ratingSource": "random-anchor" if rated["rating"] is not None else "unrated",
+            "ratingVersion": rating_version,
+            "ratingSource": rating_source,
             **rated,
         })
     return models

@@ -17,7 +17,7 @@ for key in /etc/ssh/ssh_host_*_key.pub; do [ -f "$key" ] && ssh-keygen -lf "$key
 
 ## 镜像和依赖
 
-围棋分析使用 `/root/work/data/bins/CUDA`。预装配置为 `configs/default_gtp.cfg`，权重为 `weights/b11c768nbttf.bin.gz`，均位于同一个 data 目录。若基础文件缺失或版本不符，请按上方链接创建完整实例。显卡驱动和设备挂载由实例提供。无卡时先切换为有卡模式。
+围棋分析使用 `/root/work/data/bins/CUDA`。预装配置为 `configs/default_gtp.cfg`，权重为 `weights/b11c768nbttf.bin.gz`（界面显示为 `KataGo · Transformer 11B`），均位于同一个 data 目录。若基础文件缺失或版本不符，请按上方链接创建完整实例。显卡驱动和设备挂载由实例提供。无卡时先切换为有卡模式。
 
 官方贡献单独使用 [KataGo 官方 v1.18.2 Linux CUDA 13.2 发行包](https://github.com/lightvector/KataGo/releases/tag/v1.18.2)。镜像构建 d91ea855110dae53 在分配任务时收到 HTTP 400，服务器未启用该构建。首次连接时勾选「围棋官方贡献」，点击「补齐缺失依赖」，安装包约 51 MB。棋习校验压缩包和可执行文件的 SHA-256，核对 Git 提交 fd0723fdbc0e9d82，并实测显卡加载。后续启动时复核该引擎，不回退到镜像构建。若再遇到版本被拒，棋习会终止重试并显示服务器报告的构建标识。
 

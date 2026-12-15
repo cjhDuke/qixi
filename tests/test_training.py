@@ -400,7 +400,7 @@ class TrainingTests(unittest.TestCase):
                     self.assertEqual(catalog["ratingAnchor"], 1000)
                     self.assertEqual(catalog["models"][0]["kind"], "anchor")
                     self.assertEqual([model["round"] for model in catalog["models"]
-                                      if model["kind"] == "builtin"], [20, 80, 200])
+                                      if model["kind"] == "builtin"], [3, 20, 80, 200])
                     self.assertEqual(get("/api/training-reports/arbitrary.json", {"X-Qixi-Session": session})[0], 404)
                 finally:
                     close["WM_DELETE_WINDOW"]()

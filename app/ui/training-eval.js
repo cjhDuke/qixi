@@ -70,8 +70,8 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
     for (const [label,value] of [
       ["训练范围", sizesLabel(ranges)],
       ["比较基准", state.baseline], ["完成对局", state.games + " / " + state.totalGames],
-      ["对内置200", state.wins + " 胜 · " + state.draws + " 和 · " + state.losses + " 负"],
-      ["内置200得分率", score],
+      ["对基准模型", state.wins + " 胜 · " + state.draws + " 和 · " + state.losses + " 负"],
+      ["基准模型得分率", score],
       ["对随机落子", state.randomWins + " 胜 · " + state.randomDraws + " 和 · " + state.randomLosses + " 负"],
       ["随机基准得分率", randomScore], ["评估 Elo", state.rating ?? (state.saved ? "旧版评估" : "—")],
       ["用时", state.elapsed + " 秒"],
@@ -105,7 +105,7 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
       table.append(head, body);
       host.append(table);
     };
-    drawGames("对内置第 200 轮", state.results);
+    drawGames("对基准模型", state.results);
     drawGames("对随机落子基准", state.randomResults);
   }
 

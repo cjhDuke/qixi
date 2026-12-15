@@ -22,11 +22,12 @@ import torch
 from az import FCNNetwork, best, load_net, searches
 from coach import black_winrate, lessons, practice_commentary, practice_reply
 from cloud_training import CloudTraining
-from engines import (CHECKPOINTS, GO_CUSTOM_PREFIX, GOMOKU_CUSTOM_PREFIX,
+from engines import (CHECKPOINTS, DEFAULT_GOMOKU_OPPONENT, GO_CUSTOM_PREFIX, GOMOKU_CUSTOM_PREFIX,
                      LEGACY_OPPONENTS, Engines, LEVELS, go_point, warm_gomoku)
 from evaluation import qualifies
 from game_library import RecordLibrary, normalize_record_title, read_record, summarize_record
 from mistakes import MistakeBook
+from model_labels import katago_weight_name
 from puzzles import PuzzleBank, puzzle_threat_marks
 from recycle_bin import recycle_file
 from rules import (GTP_COLUMNS, KOMI, PASS, RESUME, Position, area_score, forbidden_mode, from_stones,
@@ -484,9 +485,69 @@ class Desk:
     def model_weight_options(self, game):
         return [FOLLOW_OPPONENT] + [value for value in self.opponent_choices(game) if value != HUMAN]
 
-    @staticmethod
-    def model_weight_label(game, value):
-        return f"内置 · {NETWORK}" if game == "go" and value == "KataGo" else value
+    def model_weight_label(self, game, value):
+        if game == "go":
+            return f"KataGo · {katago_weight_name(NETWORK)}" if value == "KataGo" else value
+        if game != "gomoku":
+            return value
+        return self._gomoku_opponent_label(value)
+
+    def _gomoku_opponent_label(self, value):
+        if value == FOLLOW_OPPONENT:
+            return value
+        if value in CHECKPOINTS:
+            return self._builtin_opponent_labels().get(value, value)
+        if value in LEVELS:
+            return f"内置 · {value}"
+        if isinstance(value, str) and value.startswith(GOMOKU_CUSTOM_PREFIX):
+            engines = getattr(self, "engines", None)
+            if engines is None:
+                return value
+            label = engines.custom_model_label(value)
+            if not label.startswith("导入 "):
+                return label
+            try:
+                from training import builtin_models
+                path = engines.custom_model_path("gomoku", value)
+                digest = engines.file_hash(path)
+                for model in builtin_models():
+                    candidate = engines.checkpoints / model["file"]
+                    if candidate.is_file() and engines.file_hash(candidate) == digest:
+                        return model["name"]
+            except (OSError, ValueError, KeyError):
+                pass
+            return label
+        return value
+
+    def _builtin_opponent_labels(self):
+        try:
+            engines = getattr(self, "engines", None)
+            checkpoints = getattr(engines, "checkpoints", ROOT / "models" / "gomoku-checkpoints")
+            manifest = checkpoints / "manifest.json"
+            stat = manifest.stat()
+            key = (str(manifest), stat.st_mtime_ns, stat.st_size)
+            cached = getattr(self, "_builtin_label_cache", None)
+            if cached and cached[0] == key:
+                return cached[1]
+            from training import builtin_models
+            labels = {model["opponent"]: model["name"] for model in builtin_models()
+                      if model.get("opponent") and model.get("name")}
+            self._builtin_label_cache = (key, labels)
+            return labels
+        except (OSError, ValueError, ImportError, AttributeError):
+            return {}
+
+    def opponent_label(self, game, opponent):
+        if game == "gomoku":
+            return self._gomoku_opponent_label(opponent)
+        if game == "go" and opponent == "KataGo":
+            return self.model_weight_label(game, opponent)
+        return opponent
+
+    def model_label(self, game, opponent=None):
+        if opponent is None:
+            opponent = (getattr(self, "record", None) or {}).get("opponent", HUMAN)
+        return self.opponent_label(game, self.selected_model(game, opponent))
 
     def set_model_debug_settings(self, settings, weights=None, analysis=None):
         """Validate both engines together before publishing an immutable job snapshot."""
@@ -1506,7 +1567,8 @@ class Desk:
         self.opponent_options = options
         self.set_opponent_choices(options)
         if self.opponent.get() not in options and self.opponent.get() != saved_opponent:
-            self.opponent.set(options[0])
+            preferred = self.default_opponent_for(game)
+            self.opponent.set(preferred if preferred in options else options[0])
 
     def set_opponent_choices(self, options):
         self.opp_box["values"] = options
@@ -3232,7 +3294,13 @@ class Desk:
             self.start_puzzle(self.practice.puzzle_next_id)
 
     def default_opponent_for(self, game):
-        return "KataGo" if game == "go" else TRIAL
+        if game == "go":
+            return "KataGo"
+        options = self.opponent_choices("gomoku")
+        for candidate in (DEFAULT_GOMOKU_OPPONENT, *reversed(tuple(CHECKPOINTS)), "高级"):
+            if candidate in options:
+                return candidate
+        return next((option for option in options if option != HUMAN), HUMAN)
 
     def analysis_override(self, opponent, *, effective=False):
         level = opponent if effective else self.selected_model("gomoku", opponent)

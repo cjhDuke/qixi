@@ -1,6 +1,6 @@
 Option Explicit
 
-Dim files, shell, folder, pythonw, runtime, env, devPythonw, checkScript, rc, useCommand
+Dim files, shell, folder, pythonw, runtime, env, devRoot, devPythonw, checkScript, rc, useCommand
 Set files = CreateObject("Scripting.FileSystemObject")
 Set shell = CreateObject("WScript.Shell")
 folder = files.GetParentFolderName(WScript.ScriptFullName)
@@ -8,14 +8,15 @@ useCommand = False
 If files.FileExists(files.BuildPath(folder, "app\desk.py")) Then
     shell.CurrentDirectory = files.BuildPath(folder, "app")
     runtime = files.BuildPath(folder, "runtime")
-    pythonw = files.BuildPath(runtime, "pythonw.exe")
-    If files.FileExists(pythonw) Then
+    If files.FileExists(files.BuildPath(runtime, "pythonw.exe")) And HasPackages(files, runtime) Then
+        pythonw = files.BuildPath(runtime, "pythonw.exe")
         Set env = shell.Environment("Process")
         env("TCL_LIBRARY") = files.BuildPath(runtime, "tcl\tcl8.6")
         env("TK_LIBRARY") = files.BuildPath(runtime, "tcl\tk8.6")
     Else
-        devPythonw = files.BuildPath(folder, ".venv\Scripts\pythonw.exe")
-        If files.FileExists(devPythonw) Then
+        devRoot = files.BuildPath(folder, ".venv")
+        devPythonw = files.BuildPath(devRoot, "Scripts\pythonw.exe")
+        If files.FileExists(devPythonw) And HasPackages(files, devRoot) Then
             pythonw = devPythonw
         Else
             checkScript = files.BuildPath(folder, "tools\check_env.py")
@@ -50,3 +51,8 @@ If useCommand Then
 Else
     shell.Run """" & pythonw & """ -B -X utf8 desk.py", 1, False
 End If
+
+Function HasPackages(fso, root)
+    HasPackages = fso.FileExists(fso.BuildPath(root, "Lib\site-packages\torch\__init__.py")) _
+        And fso.FileExists(fso.BuildPath(root, "Lib\site-packages\numpy\__init__.py"))
+End Function

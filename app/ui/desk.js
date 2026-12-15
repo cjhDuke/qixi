@@ -299,7 +299,10 @@ function applyState(next, origin) {
   connectionLost = false;
   if (draft) {
     const options = currentOpponents(draft.type);
-    if (!options.includes(draft.opponent)) draft.opponent = options[0];
+    if (!options.includes(draft.opponent)) {
+      const preferred = state?.defaultOpponents?.[draft.type];
+      draft.opponent = options.includes(preferred) ? preferred : options[0];
+    }
   }
   render(origin);
 }
@@ -707,7 +710,9 @@ function preferredOpponent(type, current, options = currentOpponents(type)) {
   const game = type === "go19" || type === "go9" ? "go" : "gomoku";
   const preferred = state?.modelDebug?.weights?.[game];
   if (preferred && options.includes(preferred)) return preferred;
-  return options.includes(current) ? current : options[0];
+  if (options.includes(current)) return current;
+  const fallback = state?.defaultOpponents?.[type];
+  return options.includes(fallback) ? fallback : options[0];
 }
 
 function changeType(type) {
@@ -1377,6 +1382,7 @@ const actions = {
   changeType,
   changeSetting,
   opponents: currentOpponents,
+  opponentLabel: (type, value) => state?.opponentLabels?.[type]?.[value] ?? value,
   rules: type => {
     if (type.startsWith("gomoku") && draft?.forbidden) {
       return type === "gomoku15" ? "15 × 15 连珠规则 · 禁手生效" : "9 × 9 连珠规则 · 禁手生效";
@@ -1895,6 +1901,13 @@ function render(origin) {
     modeLabel.hidden = mode === "play";
     updateText(modeLabel, mode === "practice" ? modeText : mode === "branch" ? "重下分支"
       : state.reviewTrial?.active ? "试下" : "原局回放");
+    const modelLabel = byId("model-label");
+    if (modelLabel) {
+      const text = state.modelLabel ? "模型 · " + state.modelLabel : "";
+      modelLabel.hidden = !text;
+      updateText(modelLabel, text);
+      modelLabel.title = state.modelLabel || "";
+    }
     updateText(byId("turn-label"), state.status);
     byId("turn-stone").hidden = reviewing || state.ended;
     byId("turn-stone").classList.toggle("light", state.turn === -1);
@@ -1965,7 +1978,6 @@ function render(origin) {
     const forbiddenTag = state.forbidden === "both" ? " · 双方禁手"
       : (state.forbidden === "black" || state.forbidden === true ? " · 黑棋禁手" : "");
     updateText(byId("summary-game"), gameLabels[state.game] + forbiddenTag);
-    updateText(byId("summary-opponent"), state.opponent);
     updateText(byId("summary-side"), state.side);
     byId("side-stone").classList.toggle("light", state.side === "执白");
     renderLessons();

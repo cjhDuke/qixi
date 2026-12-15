@@ -117,6 +117,32 @@ test("正式复盘页保留推荐变化并移除重复的教练提示模块", ()
   assert.doesNotMatch(html, /id="review-hint"/);
 });
 
+test("对弈和复盘在页面顶部标注模型名，不再在侧栏底部重复", () => {
+  const html = source("index.html");
+  const head = html.slice(html.indexOf('<div class="page-head">'), html.indexOf('<div class="workspace">'));
+  assert.match(head, /id="model-label"/);
+  assert.doesNotMatch(html, /id="summary-opponent"/);
+  const desk = source("desk.js");
+  assert.match(desk, /byId\("model-label"\)/);
+  assert.match(desk, /state\.modelLabel/);
+});
+
+test("五子棋新局从围棋切换时默认选中强档模型", () => {
+  const script = source("desk.js");
+  const start = script.indexOf("function preferredOpponent(");
+  const end = script.indexOf("\n}", start) + 2;
+  assert.ok(start >= 0 && end > start);
+  const context = {
+    state: {
+      modelDebug: { weights: { go: "KataGo", gomoku: "跟随开局选择" } },
+      defaultOpponents: { gomoku15: "自训 · 第3轮" },
+    },
+  };
+  const sandbox = { ...context, result: "" };
+  vm.runInNewContext(`${script.slice(start, end)}\nresult = preferredOpponent("gomoku15", "KataGo", ["初级 · 第20轮", "自训 · 第3轮"]);`, sandbox);
+  assert.equal(sandbox.result, "自训 · 第3轮");
+});
+
 function boardFixture() {
   const texts = [];
   const board = new Element("canvas", texts);

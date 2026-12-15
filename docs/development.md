@@ -1,6 +1,6 @@
 # 开发环境
 
-本文面向从源码开始工作的 Windows 成员。仓库只保存轻量、项目专用的资产：源码、题库与许可、已编译的 `app/ui/glisse-controls.js`、配置、依赖锁文件和三档内置五子棋权重（约 28 MB）。Python 虚拟环境、PyTorch、`node_modules`、KataGo 引擎与围棋网络、离线 runtime、`dist/`、训练产物、日志和缓存不进入 Git，由环境检查脚本按需安装或由 Release/离线包补齐。
+本文面向从源码开始工作的 Windows 成员。仓库只保存轻量、项目专用的资产：源码、题库与许可、已编译的 `app/ui/glisse-controls.js`、配置、依赖锁文件和内置五子棋权重（约 38 MB）。Python 虚拟环境、PyTorch、`node_modules`、KataGo 引擎与围棋网络、离线 runtime、`dist/`、训练产物、日志和缓存不进入 Git，由环境检查脚本按需安装或由 Release/离线包补齐。
 
 `requirements.txt` 固定 NumPy 1.26.4、PyTorch 2.5.0+cpu 和 Paramiko 5.1.0；`requirements-cuda.txt` 在相同版本上改用 PyTorch 2.5.0+cu121，供检测到 NVIDIA 显卡的本机使用。
 
@@ -61,7 +61,7 @@ py -3.12 -B -X utf8 app/setup_katago.py
 
 该脚本会将下载的文件解压到 `app/models/katago/`。如果那里已有 CPU 包，请勿运行以免覆盖同名引擎文件。离线包要求的 CPU Eigen 官方发布链接记录在 [第三方说明](../app/第三方说明.txt)，请按该记录准备独立资源。首发素材清单见 [首发发布说明](releases/v0.1.0.md)。
 
-离线包构建器 `tools/build_offline_zip.py` 要求源码树已备齐 CPU Eigen KataGo 及 DLL、预训练网络、三档五子棋权重与 manifest、CPython runtime、Tcl/Tk、CPU PyTorch、Paramiko 及其依赖和报告等清单文件。仅克隆 Git 仓库不代表这些第三方/运行时资源都已存在。按照 `app/第三方说明.txt`、构建器的 `_required_files()` 和 `app/models/gomoku-checkpoints/manifest.json` 核对输入，再运行：
+离线包构建器 `tools/build_offline_zip.py` 要求源码树已备齐 CPU Eigen KataGo 及 DLL、预训练网络、内置五子棋权重与 manifest、CPython runtime、Tcl/Tk、CPU PyTorch、Paramiko 及其依赖和报告等清单文件。仅克隆 Git 仓库不代表这些第三方/运行时资源都已存在。按照 `app/第三方说明.txt`、构建器的 `_required_files()` 和 `app/models/gomoku-checkpoints/manifest.json` 核对输入，再运行：
 
 ```powershell
 .\runtime\python.exe -B tools/build_offline_zip.py
@@ -77,6 +77,6 @@ py -3.12 -B -X utf8 app/setup_katago.py
 - `npm.cmd` 不存在或 UI 构建找不到依赖：只有修改前端源码时才需要安装 Node 24，然后执行 `npm.cmd --prefix app/ui ci` 与 `npm.cmd --prefix app/ui run build`。运行已提交的界面组件不需要 Node。
 - 浏览器提示未授权或服务无法连接：从 `app/desk.py` 启动正式应用，不要直接双击 `index.html`。本机页面依赖启动时注入的会话令牌和环回服务。
 - `QIXI_LEGACY_UI` 设置后仍开 Edge：确保变量设置在启动 Python 的同一个进程环境中，且值精确为 `1`。
-- 缺少内置五子棋权重：`app/models/gomoku-checkpoints/` 的 manifest 与三档权重属于仓库文件，从 Git 恢复即可；`tools/check_env.py` 会列出缺失文件。
+- 缺少内置五子棋权重：`app/models/gomoku-checkpoints/` 的 manifest 与内置权重属于仓库文件，从 Git 恢复即可；`tools/check_env.py` 会列出缺失文件。
 - 缺少 KataGo、DLL 或网络：运行 `tools/check_env.py` 查看缺失项，开发环境可用 `app/setup_katago.py`；其 OpenCL 产物不可替代离线包清单里的 CPU Eigen 产物。
 - 离线 ZIP 构建报告缺文件或 manifest 错误：查看构建器打印的相对路径，补齐对应发布资源并校验 manifest 的 50/125/200 轮次。不要把 `runtime` 的缺失当成 Git 克隆失败。

@@ -18,7 +18,7 @@ from web_desk import WebDesk
 from tk_cleanup import close_tk
 
 
-NEW_LEVELS = ("初级 · 第20轮", "中级 · 第80轮", "高级 · 第200轮")
+NEW_LEVELS = ("初级 · 第20轮", "中级 · 第80轮", "高级 · 第200轮", "自训 · 第3轮")
 OLD_LEVELS = ("初级实验 · 第1轮", "中级实验 · 第30轮", "高级实验 · 第100轮")
 OLD_HASH = "0" * 64
 NEW_HASH = "1" * 64
@@ -90,6 +90,64 @@ class ModelUpgradeTests(unittest.TestCase):
         self.assertIn(white, replay("gomoku", [black], 9)[-1].empty)
         self.assertEqual(self.desk.record["model"], manifest["levels"][NEW_LEVELS[0]]["sha256"])
 
+    def test_builtin_models_use_trained_time_and_elo_names(self):
+        from training import builtin_models
+        models = {model["round"]: model for model in builtin_models()}
+        self.assertEqual(models[3]["name"], "自训 2026-12-15 00:38 · 1594 Elo")
+        self.assertEqual(models[3]["rating"], 1594)
+        self.assertEqual(models[3]["sizes"], [9, 10, 11, 12, 13, 14, 15])
+        self.assertTrue(models[3]["playable"])
+        self.assertEqual(models[20]["name"], "自训 2026-12-12 09:52 · 1146 Elo")
+        self.assertEqual(models[80]["name"], "自训 2026-12-12 09:52 · 1359 Elo")
+        self.assertEqual(models[200]["name"], "自训 2026-12-12 09:52 · 1500 Elo")
+        self.assertEqual(self.desk.default_opponent_for("gomoku"), "自训 · 第3轮")
+        self.desk.opponent.set("KataGo")
+        self.desk.choices("gomoku")
+        self.assertEqual(self.desk.opponent.get(), "自训 · 第3轮")
+
+    def test_snapshot_marks_model_in_play_and_review(self):
+        option = self.desk.default_opponent_for("gomoku")
+        self.desk.dispatch("newGame", {"game": "gomoku15", "side": "执黑", "opponent": option})
+        snapshot = self.desk.snapshot()
+        self.assertEqual(snapshot["defaultOpponents"]["gomoku"], option)
+        self.assertEqual(snapshot["defaultOpponents"]["gomoku15"], option)
+        self.assertEqual(snapshot["opponentLabels"]["gomoku15"][option],
+                         "自训 2026-12-15 00:38 · 1594 Elo")
+        self.assertEqual(snapshot["modelLabel"], "自训 2026-12-15 00:38 · 1594 Elo")
+        self.assertEqual(snapshot["opponentLabel"], "自训 2026-12-15 00:38 · 1594 Elo")
+        self.desk.dispatch("review", {})
+        reviewed = self.desk.snapshot()
+        self.assertEqual(reviewed["mode"], "review")
+        self.assertEqual(reviewed["modelLabel"], "自训 2026-12-15 00:38 · 1594 Elo")
+
+    def test_go_model_labels_use_short_weight_names(self):
+        from model_labels import katago_weight_name
+        self.assertEqual(katago_weight_name("g170e-b20c256x2-s5303129600-d1228401921.bin.gz"),
+                         "b20c256x2")
+        self.assertEqual(katago_weight_name("kata1-tf3-b11c768-s12652M-d6659M.bin.gz"),
+                         "Transformer 11B")
+        self.assertEqual(katago_weight_name("b10c512h8nbt3tflrs-fson-silu-rsnh.bin.gz"),
+                         "Transformer 10B")
+        self.desk.dispatch("newGame", {"game": "go19", "side": "执黑", "opponent": "KataGo"})
+        snapshot = self.desk.snapshot()
+        self.assertEqual(snapshot["opponentLabels"]["go19"]["KataGo"], "KataGo · b20c256x2")
+        self.assertEqual(snapshot["modelLabel"], "KataGo · b20c256x2")
+        self.desk.dispatch("review", {})
+        self.assertEqual(self.desk.snapshot()["modelLabel"], "KataGo · b20c256x2")
+
+    def test_remote_go_model_label_uses_mirror_weight_shorthand(self):
+        class Remote:
+            alias = "root@example:22"
+            kind = "password"
+            analysis_profile = {"id": "a" * 24, "modelSha256": "b" * 64, "version": "v1.18.2"}
+
+        self.desk.remote_compute["play"] = Remote()
+        self.assertEqual(self.desk.model_weight_label("go", "KataGo"), "KataGo · Transformer 11B")
+        self.desk.dispatch("newGame", {"game": "go19", "side": "执黑", "opponent": "KataGo"})
+        snapshot = self.desk.snapshot()
+        self.assertEqual(snapshot["opponentLabels"]["go19"]["KataGo"], "KataGo · Transformer 11B")
+        self.assertEqual(snapshot["modelLabel"], "KataGo · Transformer 11B")
+
     def test_open_old_record_enters_review_and_remains_replayable(self):
         self._open(OLD_LEVELS[1], moves=(0, 1, 2))
         self.desk.dispatch("previous", {})
@@ -119,7 +177,7 @@ class ModelUpgradeTests(unittest.TestCase):
         self.assertTrue((self.saves / (self.desk.record["id"] + ".json")).is_file())
         self.assertFalse(self.desk.active)  # 两手后轮到执黑的人类玩家。
 
-    def test_old_highest_checkpoint_analysis_uses_round_200_model(self):
+    def test_old_highest_checkpoint_analysis_uses_strongest_builtin_model(self):
         _, _, _ = self._open(OLD_LEVELS[2])
         selected = object()
         returned = {"round": 200, "sha256": NEW_HASH}
@@ -137,7 +195,7 @@ class ModelUpgradeTests(unittest.TestCase):
                 mock.patch.object(desk, "lessons", side_effect=lessons):
             self.desk.get_lessons(False, lambda _cards: None)
             self._wait(lambda: not self.desk.active)
-        self.assertEqual(called, [NEW_LEVELS[2]])
+        self.assertEqual(called, [NEW_LEVELS[-1]])
         self.assertEqual(forwarded, [selected])
 
 

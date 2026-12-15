@@ -1,7 +1,38 @@
 "use strict";
 
-window.qixiWeightName = (run, round) =>
-  run.label || `自训 ${(run.id || run.runId || "").slice(0, 6)} · 第 ${round} 轮`;
+window.qixiFormatTrainedTime = value => {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const shifted = new Date(date.getTime() + 8 * 60 * 60 * 1000);
+  const pad = number => String(number).padStart(2, "0");
+  return shifted.getUTCFullYear() + "-" + pad(shifted.getUTCMonth() + 1) + "-" + pad(shifted.getUTCDate())
+    + " " + pad(shifted.getUTCHours()) + ":" + pad(shifted.getUTCMinutes());
+};
+window.qixiModelLabel = (name, rating) => {
+  const text = String(name || "模型");
+  if (/Elo|待评级/.test(text)) return text;
+  return text + " · " + (Number.isInteger(rating) ? rating + " Elo" : "待评级");
+};
+window.qixiImportedModelName = (name, rating) => {
+  const clean = String(name || "").trim() || "权重";
+  const base = /^(导入|自选)/.test(clean) ? clean : "导入 " + clean;
+  return base + " · " + (Number.isInteger(rating) ? rating + " Elo" : "待评级");
+};
+window.qixiTrainedModelName = (finishedAt, rating, round) => {
+  const stamp = window.qixiFormatTrainedTime(finishedAt);
+  const score = Number.isInteger(rating) ? rating + " Elo" : "待评级";
+  if (stamp) return `自训 ${stamp} · ${score}`;
+  if (round != null) return `自训 第 ${round} 轮 · ${score}`;
+  return `自训 · ${score}`;
+};
+window.qixiWeightName = (run, round) => {
+  const weight = run?.weights?.find(item => item.round === round);
+  const metric = run?.metrics?.[round - 1];
+  const rating = weight?.rating ?? metric?.rating ?? metric?.elo;
+  if (run?.label) return window.qixiImportedModelName(run.label, rating);
+  return window.qixiTrainedModelName(run?.finishedAt, rating, round);
+};
 
 function qixiDeviceKind(value) {
   const kind = String(value || "").trim().toLowerCase();
@@ -500,7 +531,7 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
       if (run) controls.push(["删除模型", () => recycleResult(run, model), busy]);
       const base = run?.seedRating ?? run?.metrics?.[0]?.startRating;
       return { selected: run?.id === runChoice && model.round === selectedRound,
-        values: [model.name, model.category, scoreText(shownRating),
+        values: [window.qixiModelLabel(model.name, shownRating), model.category, scoreText(shownRating),
           base != null && shownRating != null ? signed(shownRating - base) : "—",
           catalogBasis({ ...model, rating: shownRating })], controls };
     });
@@ -618,7 +649,7 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
       const group = make("optgroup");
       group.label = label;
       for (const item of choices.filter(m => (m.category || m.group) === label)) {
-        const option = make("option", item.name + " · " + scoreText(displayRating(item)));
+        const option = make("option", window.qixiModelLabel(item.name, displayRating(item)));
         option.value = item.seedKey ?? item.key ?? "";
         group.append(option);
       }
@@ -646,8 +677,8 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
     for (const [label, model] of [["当前最强" + (tied.length > 1 ? " · " + tied.length + " 个并列" : ""), top],
       ["自训与导入最佳" + (bestCount > 1 ? " · " + bestCount + " 个并列" : ""), best]]) {
       const block = make("div");
-      block.append(make("span", label), make("strong", model?.name || "暂无同标准评分"));
-      if (model) block.append(make("b", scoreText(model.rating)));
+      block.append(make("span", label),
+        make("strong", model ? window.qixiModelLabel(model.name, model.rating) : "暂无同标准评分"));
       header.append(block);
     }
     const details = make("details");
@@ -656,8 +687,7 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
     const list = make("ol");
     for (const model of ranked) {
       const item = make("li");
-      item.append(make("span", model.name + " · 综合 Elo"),
-        make("b", scoreText(model.rating)));
+      item.append(make("span", window.qixiModelLabel(model.name, model.rating)));
       list.append(item);
     }
     details.append(list);
@@ -670,7 +700,7 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
     const reference = model.reference;
     const parts = [];
     if (random) parts.push("随机 " + recordText(random));
-    if (reference) parts.push("内置200 " + recordText(reference));
+    if (reference) parts.push("基准模型 " + recordText(reference));
     if (model.ratingSource === "evaluation") parts.push("独立复核");
     if (model.ratingVersion === 1) parts.push("旧版评分，可重新评估");
     if (!model.rating && model.kind === "custom") parts.push("对局已可用，等待导入评估");
@@ -727,7 +757,7 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
     catalogKey = key;
     const rated = all.filter(item => item.rating != null).length;
     setText(byId("model-catalog-summary"),
-      `共 ${all.length} 个可选权重 · ${rated} 个已有 Elo · 当前最强 ${current ? current.name + " " + scoreText(current.rating) : "待评级"}`);
+      `共 ${all.length} 个可选权重 · ${rated} 个已有 Elo · 当前最强 ${current ? window.qixiModelLabel(current.name, current.rating) : "待评级"}`);
     host.replaceChildren();
     const order = { "基准": 0, "内置模型": 1, "自训模型": 2, "导入模型": 3, "已导入对局模型": 4 };
     const sorted = [...all].sort((a, b) => (order[a.category] ?? 9) - (order[b.category] ?? 9)
@@ -736,7 +766,7 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
       const row = make("tr");
       if (current?.id === model.id) row.className = "is-selected";
       const identity = make("td");
-      identity.append(make("strong", model.name), make("small", (model.category || "模型")
+      identity.append(make("strong", window.qixiModelLabel(model.name, model.rating)), make("small", (model.category || "模型")
         + " · " + modelRange(model)
         + (current?.id === model.id ? " · 当前最强" : "")));
       const rating = make("td");
@@ -840,7 +870,7 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
     const hasSelfPlay = metrics.some(row => row.selfPlay);
     const head = table.createTHead().insertRow();
     for (const name of ["模型", "Elo", initial == null && ratings[0] != null ? "较第 1 轮" : "较起点",
-      "随机落子 · 胜和负", "内置200 · 胜和负", "对起始模型 · 胜和负", "对上一版 · 胜和负",
+      "随机落子 · 胜和负", "基准模型 · 胜和负", "对起始模型 · 胜和负", "对上一版 · 胜和负",
       ...(hasSelfPlay ? ["自对弈 · 黑胜/白胜/和", "平均手数", "独立 / 重复", "独立开局"] : [])]) {
       head.append(make("th", name));
     }
