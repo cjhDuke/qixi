@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 from training import BOARD_SIZES, RATING_ANCHOR, RATING_REFERENCE, BUILTINS, Training, builtin_models
+from model_labels import imported_model_name, trained_model_name
 from compute_metrics import ComputeMetrics
 from remote_compute import (MIXED_PROFILE_ID, complete_training_snapshot,
                             mixed_training_supported)
@@ -441,25 +442,29 @@ def launch(root) -> bool:
                                 seed = BUILTINS / f"round-{number:05}.pt"
                                 if not seed.is_file() or seed.is_symlink():
                                     raise ValueError("缺少所选内置模型。")
-                                name = f"内置第 {number} 轮"
-                                rating = next((model["rating"] for model in builtin_models()
-                                               if model["round"] == number and model["rating"] is not None),
-                                              RATING_ANCHOR)
+                                chosen = next((model for model in builtin_models()
+                                               if model["round"] == number), {})
+                                name = chosen.get("name") or trained_model_name(None, None, number)
+                                rating = chosen.get("rating") if chosen.get("rating") is not None else RATING_ANCHOR
                             elif "runId" in body:
                                 report, seed = trained_checkpoint(training, body["runId"], body.get("round"))
                                 number = body.get("round") or report.get("checkpointRound", report["completedRounds"])
-                                name = report.get("label") or f"自训 {report['id'][:6]} · 第 {number} 轮"
-                                rating = next((model["rating"] for model in evaluation.models()
+                                chosen = next((model for model in evaluation.models()
                                                if model.get("runId") == report["id"]
-                                               and model.get("round") == number
-                                               and model.get("rating") is not None), RATING_ANCHOR)
+                                               and model.get("round") == number), {})
+                                name = report.get("label") or trained_model_name(
+                                    report.get("finishedAt"), chosen.get("rating"), number)
+                                rating = (chosen.get("rating") if chosen.get("rating") is not None
+                                          else RATING_ANCHOR)
                             elif "custom" in body:
                                 name = body["custom"]
                                 seed = custom_checkpoint(name)
-                                seed_name = "自选 · " + name
-                                rating = next((model["rating"] for model in evaluation.models()
-                                               if model.get("kind") == "custom" and model.get("file") == name
-                                               and model.get("rating") is not None), RATING_ANCHOR)
+                                chosen = next((model for model in evaluation.models()
+                                               if model.get("kind") == "custom"
+                                               and model.get("file") == name), {})
+                                seed_name = chosen.get("name") or imported_model_name(name, chosen.get("rating"))
+                                rating = (chosen.get("rating") if chosen.get("rating") is not None
+                                          else RATING_ANCHOR)
                             if board_size == 15 and "builtin" in body:
                                 rating = RATING_REFERENCE
                             label = seed_name if "custom" in body else name

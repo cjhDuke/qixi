@@ -1,6 +1,6 @@
 # 开发环境
 
-本文面向从源码开始工作的 Windows 成员。仓库只保存轻量、项目专用的资产：源码、题库与许可、已编译的 `app/ui/glisse-controls.js`、配置、依赖锁文件和三档内置五子棋权重（约 28 MB）。Python 虚拟环境、PyTorch/CUDA、`node_modules`、KataGo 引擎与围棋网络、随包 `runtime/`、`dist/`、训练产物、日志和缓存不进入 Git，由环境检查脚本按需安装或由 Release 发布包补齐。
+本文面向从源码开始工作的 Windows 成员。仓库只保存轻量、项目专用的资产：源码、题库与许可、已编译的 `app/ui/glisse-controls.js`、配置、依赖锁文件和内置五子棋权重（约 38 MB）。Python 虚拟环境、PyTorch/CUDA、`node_modules`、KataGo 引擎与围棋网络、随包 `runtime/`、`dist/`、训练产物、日志和缓存不进入 Git，由环境检查脚本按需安装或由 Release 发布包补齐。
 
 `requirements.txt` 固定 NumPy 1.26.4、PyTorch 2.5.0+cpu，并通过 `-r requirements-paramiko.txt` 引用 Paramiko 5.1.0 及其锁定依赖（bcrypt 5.1.0、cryptography 51.0.1、invoke 3.0.3、PyNaCl 1.6.2、cffi 2.1.1、pycparser 3.12）；`requirements-cuda.txt` 在相同版本上仅把 PyTorch 改为 2.5.0+cu121。环境检测允许只读复用外部兼容的 Python 3.12、PyTorch 2.5.x、NumPy 1.26.4+ 或 2.0.x；Paramiko 及其传递依赖采用锁定版本，在当前选定环境中版本完全匹配且实际导入成功时直接复用，缺失、版本不兼容或导入失败时，不修改外部环境，从随包离线 wheel 安装到项目 `.venv`。外部环境已有兼容 NumPy/PyTorch 时，项目 `.venv` 通过受控的 `qixi_runtime_layer.py` 只读追加外部 site-packages 与 DLL 搜索目录，再把锁定 Paramiko wheel 离线安装到 `.venv`。安装后用目标 `.venv` 实际导入验证，失败时以随包完整 SSH 依赖栈强制覆盖并再次验证。
 
@@ -65,7 +65,7 @@ py -3.12 -B -X utf8 app/setup_katago.py
 
 发布包构建器 `tools/build_offline_zip.py` 构建两个功能完整、运行库轻量的发行版：
 
-- `cpu`（`棋习-Windows-x64-CPU版.zip`）：包含源码、预编译界面、题库、三档五子棋权重、启动脚本、`tools/check_env.py`、`tools/first_run.py`、`tools/paramiko_wheels.py`、依赖锁文件、锁定的 Paramiko 离线 wheel、CPU Eigen KataGo 与围棋网络，以及轻量 CPython `runtime/`（Tcl/Tk、venv、ensurepip 与 `_bundled/pip-*.whl`）。不含 PyTorch/CUDA，首次启动在需要时安装 CPU 版 PyTorch；Paramiko 始终从包内离线 wheel 安装。
+- `cpu`（`棋习-Windows-x64-CPU版.zip`）：包含源码、预编译界面、题库、内置五子棋权重（第 3、20、80、200 轮）、启动脚本、`tools/check_env.py`、`tools/first_run.py`、`tools/paramiko_wheels.py`、依赖锁文件、锁定的 Paramiko 离线 wheel、CPU Eigen KataGo 与围棋网络，以及轻量 CPython `runtime/`（Tcl/Tk、venv、ensurepip 与 `_bundled/pip-*.whl`）。不含 PyTorch/CUDA，首次启动在需要时安装 CPU 版 PyTorch；Paramiko 始终从包内离线 wheel 安装。
 - `nvidia`（`棋习-Windows-x64-NVIDIA版.zip`）：与 CPU 版共用同一份轻量 runtime、KataGo、权重、题库、界面和 Paramiko 离线 wheel，包内 `release-profile.json` 标记为 `nvidia`，首次启动按 NVIDIA 显卡准备 CUDA 版 PyTorch。
 
 仅克隆 Git 仓库不代表这些第三方/运行时资源都已存在。源码树需备齐 CPU Eigen KataGo 及 DLL、预训练网络、`runtime/` 与报告等清单文件。`runtime/` 需同时包含 Python 的 SSL/socket/hashlib 动态库（首次安装 PyTorch 需要 HTTPS）、Tcl/Tk 与 `_tkinter`、`Lib/venv`、`Lib/ensurepip` 与 `_bundled/pip-*.whl`。另外，`runtime/wheelhouse/paramiko/` 必须包含 `requirements-paramiko.txt` 锁定的 7 个 Windows x64 / CPython 3.12 wheel；该目录与 `runtime/` 一样不进入 Git，可先下载：
@@ -91,6 +91,6 @@ py -3.12 -B tools\build_offline_zip.py --variant all
 - `npm.cmd` 不存在或 UI 构建找不到依赖：只有修改前端源码时才需要安装 Node 24，然后执行 `npm.cmd --prefix app/ui ci` 与 `npm.cmd --prefix app/ui run build`。运行已提交的界面组件不需要 Node。
 - 浏览器提示未授权或服务无法连接：从 `app/desk.py` 启动正式应用，不要直接双击 `index.html`。本机页面依赖启动时注入的会话令牌和环回服务。
 - `QIXI_LEGACY_UI` 设置后仍开 Edge：确保变量设置在启动 Python 的同一个进程环境中，且值精确为 `1`。
-- 缺少内置五子棋权重：`app/models/gomoku-checkpoints/` 的 manifest 与三档权重属于仓库文件，从 Git 恢复即可；`tools/check_env.py` 会列出缺失文件。
+- 缺少内置五子棋权重：`app/models/gomoku-checkpoints/` 的 manifest 与内置权重属于仓库文件，从 Git 恢复即可；`tools/check_env.py` 会列出缺失文件。
 - 缺少 KataGo、DLL 或网络：运行 `tools/check_env.py` 查看缺失项，开发环境可用 `app/setup_katago.py`；其 OpenCL 产物不可替代发布包清单里的 CPU Eigen 产物。
-- 发布 ZIP 构建报告缺文件或 manifest 错误：查看构建器打印的相对路径，补齐对应发布资源并校验 manifest 的 20/80/200 轮次。两个版本都需要具备 `Lib/venv`、`Lib/ensurepip`、`_bundled/pip-*.whl`、Tcl/Tk 与 KataGo 的轻量 `runtime`。
+- 发布 ZIP 构建报告缺文件或 manifest 错误：查看构建器打印的相对路径，补齐对应发布资源并校验 manifest 的 3/20/80/200 轮次。两个版本都需要具备 `Lib/venv`、`Lib/ensurepip`、`_bundled/pip-*.whl`、Tcl/Tk 与 KataGo 的轻量 `runtime`。

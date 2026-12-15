@@ -74,7 +74,7 @@ class BuildReleaseTests(unittest.TestCase):
                         "file": f"round-{round_index:05d}.pt",
                         "round": round_index,
                     }
-                    for round_index in (20, 80, 200)
+                    for round_index in (3, 20, 80, 200)
                 },
             }),
             encoding="utf-8",
@@ -104,7 +104,9 @@ class BuildReleaseTests(unittest.TestCase):
         self.assertIn(prefix + "requirements-paramiko.txt", names)
         for wheel_name in PARAMIKO_WHEELS:
             self.assertIn(prefix + "runtime/wheelhouse/paramiko/" + wheel_name, names)
+        self.assertIn(prefix + "app/model_labels.py", names)
         self.assertIn(prefix + "app/parallel_search.py", names)
+        self.assertIn(prefix + "app/models/gomoku-checkpoints/round-00003.pt", names)
         self.assertIn(prefix + "app/ui/glisse-controls.js", names)
         self.assertIn(prefix + "app/models/katago/katago.exe", names)
         self.assertIn(prefix + "runtime/python.exe", names)

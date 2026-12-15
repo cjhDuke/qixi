@@ -119,6 +119,50 @@ class TrainingTests(unittest.TestCase):
             self.assertNotIn("boardSize", report)
             self.assertTrue((Path(output) / Path(report["manifest"]).name).is_file())
 
+    def test_generated_positions_include_final_side_samples(self):
+        with tempfile.TemporaryDirectory() as output:
+            service = Training(Path(output))
+            self.addCleanup(service.close)
+            with service.lock:
+                service.state["learning"] = {"stage": "selfplay", "positions": 0}
+                service.state["learner"] = {
+                    "generatedPositions": 4, "selfPlaySeconds": 1.0,
+                    "positionsPerSecond": 4.0,
+                }
+
+            def fake_play_round(_net, _plan, _rng, _cancel, publish, **_kwargs):
+                publish({
+                    "board": [0] * 81, "boardSize": 9, "gameId": "1-0", "ply": 1,
+                    "learning": {"positions": 14, "gamesBySize": {9: 0}},
+                    "gamesBySize": {9: 0},
+                })
+                return {
+                    "samples": {9: [([], [], 1.0)] * 15},
+                    "health": {}, "gamesBySize": {9: 1},
+                }
+
+            with patch("training.GAMES", 1), patch("training.VISITS", 2), \
+                    patch.object(
+                        training_profile,
+                        "quota_sizes",
+                        side_effect=lambda count: {
+                            size: count if size == 9 else 0
+                            for size in training_profile.TRAINING_SIZES
+                        },
+                    ), patch("training.training_selfplay.play_round",
+                             side_effect=fake_play_round):
+                samples, _health, counts = service._round_data(
+                    object(), np.random.default_rng(1), time.monotonic(), 1)
+            self.assertEqual(sum(len(items) for items in samples.values()), 15)
+            self.assertEqual(counts, {9: 1})
+            state = service.snapshot()
+            self.assertEqual(state["learning"]["positions"], 15)
+            self.assertEqual(state["learner"]["generatedPositions"], 19)
+            self.assertAlmostEqual(
+                state["learner"]["positionsPerSecond"],
+                state["learner"]["generatedPositions"] / state["learner"]["selfPlaySeconds"],
+            )
+
     def test_remote_snapshots_flow_into_training_view(self):
         payload = {"phase": "finished", "rounds": 1, "metrics": [{"round": 1, "policy": 2.0, "value": 0.5}],
                    "games": 4, "samples": 40, "elapsed": 3, "board": [0] * 81, "last": None,
@@ -400,7 +444,7 @@ class TrainingTests(unittest.TestCase):
                     self.assertEqual(catalog["ratingAnchor"], 1000)
                     self.assertEqual(catalog["models"][0]["kind"], "anchor")
                     self.assertEqual([model["round"] for model in catalog["models"]
-                                      if model["kind"] == "builtin"], [20, 80, 200])
+                                      if model["kind"] == "builtin"], [3, 20, 80, 200])
                     self.assertEqual(get("/api/training-reports/arbitrary.json", {"X-Qixi-Session": session})[0], 404)
                 finally:
                     close["WM_DELETE_WINDOW"]()

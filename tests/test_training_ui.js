@@ -160,7 +160,7 @@ test("从主导航进入报告时跟随当前训练，不被上次选择的历�
   view.openCurrentReport();
   await tick();
   assert.equal(nodes["run-report-select"].value, "live");
-  assert.equal(context.window.qixiWeightName(live, 1), "自训 def456 · 第 1 轮");
+  assert.equal(context.window.qixiWeightName(live, 1), "自训 第 1 轮 · 待评级");
 });
 
 test("网络训练进度按本轮累计显示，标明 epoch 且不随 epoch 重置", async () => {
@@ -558,18 +558,18 @@ test("搜索快照展示下一手候选，并兼容旧版上一手数据", async
 test("模型榜单保持单一综合排序且名称不带路数后缀", async () => {
   const catalog = [
     { id: "anchor:random", key: "", seedKey: "", kind: "anchor", category: "基准",
-      name: "随机落子基准", rating: 1000, boardSize: null, sizes: [9, 15] },
+      name: "随机落子基准 · 1000 Elo", rating: 1000, boardSize: null, sizes: [9, 15] },
     { id: "builtin:200", key: "builtin:200", seedKey: "builtin:200", kind: "builtin",
-      category: "内置模型", name: "内置第 200 轮", round: 200, rating: 1500,
+      category: "内置模型", name: "自训 2026-12-12 09:52 · 1500 Elo", round: 200, rating: 1500,
       boardSize: 9, sizes: [9, 15], seedable: true, playable: true },
     { id: "aaaaaaaaaaaa:1", key: "aaaaaaaaaaaa:1", seedKey: "aaaaaaaaaaaa:1", kind: "training",
-      category: "自训模型", name: "自训 aaaaaa · 第 1 轮", runId: "aaaaaaaaaaaa", round: 1,
+      category: "自训模型", name: "自训 2026-12-14 16:38 · 1600 Elo", runId: "aaaaaaaaaaaa", round: 1,
       rating: 1600, boardSize: null, sizes: [9, 15], seedable: true, playable: true, evaluable: true },
     { id: "bbbbbbbbbbbb:1", key: "bbbbbbbbbbbb:1", seedKey: "bbbbbbbbbbbb:1", kind: "training",
-      category: "自训模型", name: "自训 bbbbbb · 第 1 轮", runId: "bbbbbbbbbbbb", round: 1,
+      category: "自训模型", name: "自训 2026-12-14 16:38 · 待评级", runId: "bbbbbbbbbbbb", round: 1,
       rating: null, boardSize: null, sizes: [9, 15], seedable: true, playable: true, evaluable: true },
     { id: "cccccccccccc:1", key: "cccccccccccc:1", seedKey: "cccccccccccc:1", kind: "training",
-      category: "自训模型", name: "自训 cccccc · 第 1 轮", runId: "cccccccccccc", round: 1,
+      category: "自训模型", name: "自训 2026-12-14 16:38 · 1400 Elo", runId: "cccccccccccc", round: 1,
       rating: 1400, boardSize: 9, sizes: [9], seedable: true, playable: true, evaluable: true },
   ];
   const snapshot = { phase: "idle", rounds: 0, boardSize: 0, board: [], last: null,
@@ -588,11 +588,12 @@ test("模型榜单保持单一综合排序且名称不带路数后缀", async ()
   assert.doesNotMatch(textOf(header), /棋盘/);
   assert.equal(rows.length, 4);
   assert.deepEqual(rows.map(row => row.children[0].textContent),
-    ["自训 aaaaaa · 第 1 轮", "内置第 200 轮", "自训 cccccc · 第 1 轮", "自训 bbbbbb · 第 1 轮"]);
+    ["自训 2026-12-14 16:38 · 1600 Elo", "自训 2026-12-12 09:52 · 1500 Elo",
+      "自训 2026-12-14 16:38 · 1400 Elo", "自训 2026-12-14 16:38 · 待评级"]);
   assert.deepEqual(rows.map(row => row.children[2].textContent),
     ["1600 Elo", "1500 Elo", "1400 Elo", "待评级"]);
   assert.ok(rows.every(row => !/(9|15)\s*路/.test(row.children[0].textContent)));
-  assert.match(textOf(f.nodes["model-leaders"]), /自训 aaaaaa · 第 1 轮 · 综合 Elo/);
+  assert.match(textOf(f.nodes["model-leaders"]), /自训 2026-12-14 16:38 · 1600 Elo/);
   assert.doesNotMatch(textOf(f.nodes["model-leaders"]), /9 路和 15 路分开/);
   assert.ok(optionValues(f.nodes["training-seed"]).includes("aaaaaaaaaaaa:1"));
   assert.ok(optionValues(f.nodes["training-seed"]).includes("bbbbbbbbbbbb:1"));
@@ -734,7 +735,7 @@ test("混训报告顶部展示综合评级的完整汇总，分区局数放在�
 
   const summary = tiles(f.nodes["run-report-summary"]);
   assert.equal(summary.get("训练范围"), "9～15 路");
-  assert.match(summary.get("保留模型"), /第 2 轮/);
+  assert.equal(summary.get("保留模型"), "自训 2026-12-13 18:01 · 1530 Elo");
   assert.equal(summary.get("综合 Elo"), "1530 Elo");
   assert.equal(summary.get("完成轮数"), "2 / 2");
   assert.equal(summary.get("总轮数"), "2");

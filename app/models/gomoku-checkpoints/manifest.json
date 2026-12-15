@@ -1,22 +1,37 @@
 {
   "rules": "freestyle-9",
   "run_id": "fcn15_1797040332",
+  "trainedAt": "2026-12-12T01:52:12Z",
   "visits": 64,
   "levels": {
     "初级 · 第20轮": {
       "file": "round-00020.pt",
       "round": 20,
+      "trainedAt": "2026-12-12T01:52:12Z",
       "sha256": "8791969db04e86b3edc16a51ce0d056a0fb156f82bbdbc30aee0b37f5f179ec3"
     },
     "中级 · 第80轮": {
       "file": "round-00080.pt",
       "round": 80,
+      "trainedAt": "2026-12-12T01:52:12Z",
       "sha256": "4e845268d3cfdb970e8d7c943d5406e99f57e84e4dc9c5e79651a708e32a6b96"
     },
     "高级 · 第200轮": {
       "file": "round-00200.pt",
       "round": 200,
+      "trainedAt": "2026-12-12T01:52:12Z",
       "sha256": "3939dd03afac74ef8dbb38635a5b710fec19a0d70a2144b2f8a0eb3bf78c7a88"
+    },
+    "自训 · 第3轮": {
+      "file": "round-00003.pt",
+      "round": 3,
+      "trainedAt": "2026-12-14T16:38:34Z",
+      "rating": 1594,
+      "ratingVersion": 3,
+      "ratingSource": "training",
+      "random": "WWWWWWWWWWWW",
+      "sizes": [9, 10, 11, 12, 13, 14, 15],
+      "sha256": "ee2228f2548cd3c3611e492ba462df2e2108f4b1777073a6fff18714a02052d5"
     }
   }
 }

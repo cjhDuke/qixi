@@ -21,6 +21,7 @@
 !/app/models/gomoku-checkpoints/round-00020.pt
 !/app/models/gomoku-checkpoints/round-00080.pt
 !/app/models/gomoku-checkpoints/round-00200.pt
+!/app/models/gomoku-checkpoints/round-00003.pt
 /app/runs/*
 !/app/runs/local-4060/
 !/app/runs/gomoku-v2-50-125-200/

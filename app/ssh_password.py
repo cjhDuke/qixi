@@ -34,7 +34,8 @@ FINGERPRINT = re.compile(r"SHA256:[A-Za-z0-9+/]{43}\Z", re.ASCII)
 REMOTE_DIR = re.compile(r"/(?:[^\x00\r\n]*/)?\.qixi/workers/[a-f0-9]{20}(?:-[a-f0-9]{8})?\Z")
 BUNDLE_FILES = (
     "app/az.py", "app/rules.py", "app/training.py", "app/setup_katago.py",
-    "app/remote_compute.py", "app/compute_metrics.py", "app/go_analysis.cfg", "tools/remote_worker.py",
+    "app/model_labels.py", "app/remote_compute.py", "app/compute_metrics.py",
+    "app/go_analysis.cfg", "tools/remote_worker.py",
     "app/models/gomoku-checkpoints/manifest.json",
 )
 # Mixed training adds modules of its own; older checkouts simply do not ship them yet.

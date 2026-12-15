@@ -5,6 +5,7 @@ from copy import deepcopy
 
 from desk import (Desk, FOLLOW_OPPONENT, GAMES, MODEL_ANALYSIS_DEFAULTS, MODEL_DEBUG_DEFAULTS,
                   MODEL_WEIGHT_DEFAULTS, PASS, RESUME, label, replay)
+from model_labels import katago_weight_name, trained_model_name
 from rules import forbidden_mode, normalize_forbidden, replay_from
 from engines import GOMOKU_CUSTOM_PREFIX
 from game_library import is_record_id, is_record_revision
@@ -198,7 +199,7 @@ class WebDesk(Desk):
         if self.engines.remote is not None and getattr(self.engines.remote, "kind", "") != "password":
             return failure("当前对弈使用不支持上传权重的 SSH 别名远程；请先在「远程算力」中将对局改为本机，再导入本机训练权重。")
         try:
-            _, checkpoint = trained_checkpoint(self.training, run_id, index)
+            report, checkpoint = trained_checkpoint(self.training, run_id, index)
         except ValueError as error:
             return failure(str(error))
         except OSError:
@@ -209,6 +210,12 @@ class WebDesk(Desk):
             # Torch and the filesystem can attach internal paths to errors. Do
             # not publish those paths (or any untrusted content) to the UI.
             return failure("训练权重无法加载或复制，请检查文件是否完好、输出目录能否写入。")
+        number = index or report.get("checkpointRound", report.get("completedRounds"))
+        metrics = report.get("metrics") if isinstance(report.get("metrics"), list) else []
+        metric = metrics[number - 1] if type(number) is int and 1 <= number <= len(metrics) else {}
+        rating = metric.get("rating", metric.get("elo")) if isinstance(metric, dict) else None
+        self.engines.save_custom_model_label(
+            "gomoku", opponent, trained_model_name(report.get("finishedAt"), rating, number))
         return {"trainingWeight": opponent}
 
     def dispatch(self, action, args):
@@ -637,8 +644,10 @@ class WebDesk(Desk):
         self.update_board()
 
     def model_weight_label(self, game, value):
-        if game == "go" and value == "KataGo" and self.remote_compute.get("play"):
-            return "镜像 · b11c768nbttf.bin.gz"
+        if game == "go" and value == "KataGo":
+            remote = self.remote_compute.get("play")
+            if remote is not None and getattr(remote, "analysis_profile", None):
+                return f"KataGo · {katago_weight_name('b11c768nbttf.bin.gz')}"
         return super().model_weight_label(game, value)
 
     def snapshot(self):
@@ -655,6 +664,17 @@ class WebDesk(Desk):
                     if GAMES[name] == (s.game, s.size))
         go_opponents = self.opponent_choices("go")
         gomoku_opponents = self.opponent_choices("gomoku")
+        opponent_labels = {
+            "go19": {value: self.opponent_label("go", value) for value in go_opponents},
+            "go9": {value: self.opponent_label("go", value) for value in go_opponents},
+            "gomoku": {value: self.opponent_label("gomoku", value) for value in gomoku_opponents},
+            "gomoku15": {value: self.opponent_label("gomoku", value) for value in gomoku_opponents},
+        }
+        default_opponents = {
+            "go19": self.default_opponent_for("go"), "go9": self.default_opponent_for("go"),
+            "gomoku": self.default_opponent_for("gomoku"),
+            "gomoku15": self.default_opponent_for("gomoku"),
+        }
         marks = set(s.winning)
         if self.card and self.stage >= 2:
             marks.update(point for point in self.card.region
@@ -715,6 +735,9 @@ class WebDesk(Desk):
             "opponent": self.record["opponent"], "side": "执黑" if self.record["player"] == 1 else "执白",
             "opponents": {"go19": go_opponents, "go9": go_opponents,
                           "gomoku": gomoku_opponents, "gomoku15": gomoku_opponents},
+            "opponentLabel": self.opponent_label(s.game, self.record["opponent"]),
+            "opponentLabels": opponent_labels, "defaultOpponents": default_opponents,
+            "modelLabel": self.model_label(s.game, self.record["opponent"]),
             "canPrevious": practice is None and (cursor > 0 or bool(trial)),
             "canNext": practice is None and cursor < len(self.record["moves"]),
             "hintLabel": ("获取提示", "查看变化", "已显示变化")[step],

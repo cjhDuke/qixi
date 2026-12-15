@@ -18,7 +18,9 @@ CHECKPOINTS = {
     "初级 · 第20轮": 20,
     "中级 · 第80轮": 80,
     "高级 · 第200轮": 200,
+    "自训 · 第3轮": 3,
 }
+DEFAULT_GOMOKU_OPPONENT = "自训 · 第3轮"
 LEGACY_OPPONENTS = {
     "初级实验 · 第1轮": "初级 · 第20轮",
     "中级实验 · 第30轮": "中级 · 第80轮",
@@ -28,6 +30,40 @@ LEGACY_OPPONENTS = {
 }
 GO_CUSTOM_PREFIX = "KataGo · "
 GOMOKU_CUSTOM_PREFIX = "自选 · "
+_CUSTOM_LABEL_CACHE = {}
+
+
+def _custom_training_label(filename):
+    match = re.fullmatch(r"([a-f0-9]{12})-(?:latest|r(\d+))-[a-f0-9]{12}\.pt", filename, re.IGNORECASE)
+    if not match:
+        return None
+    run_id, round_text = match.group(1), match.group(2)
+    folder = ROOT / "runs" / "local-training"
+    try:
+        reports = sorted(folder.glob(f"*-{run_id}-result.json"))
+        if not reports:
+            return None
+        path = reports[-1]
+        stat = path.stat()
+        key = (str(path), stat.st_mtime_ns, stat.st_size, round_text)
+        if key in _CUSTOM_LABEL_CACHE:
+            return _CUSTOM_LABEL_CACHE[key] or None
+        if path.is_symlink() or path.stat().st_size > 1024 * 1024:
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+        requested = int(round_text) if round_text else None
+        number = requested or data.get("checkpointRound") or data.get("completedRounds")
+        metrics = data.get("metrics") if isinstance(data.get("metrics"), list) else []
+        metric = metrics[number - 1] if type(number) is int and 1 <= number <= len(metrics) else {}
+        rating = metric.get("rating", metric.get("elo")) if isinstance(metric, dict) else None
+        from model_labels import trained_model_name
+        label = trained_model_name(data.get("finishedAt"), rating, number)
+        if len(_CUSTOM_LABEL_CACHE) >= 64:
+            _CUSTOM_LABEL_CACHE.clear()
+        _CUSTOM_LABEL_CACHE[key] = label
+        return label
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def go_point(name, size=19):
@@ -297,6 +333,53 @@ class Engines:
         if game == "go":
             return self.custom_go / opponent[len(GO_CUSTOM_PREFIX):]
         return self.custom_gomoku / opponent[len(GOMOKU_CUSTOM_PREFIX):]
+
+    def custom_model_label(self, opponent):
+        if not isinstance(opponent, str) or not opponent.startswith(GOMOKU_CUSTOM_PREFIX):
+            return opponent
+        filename = opponent[len(GOMOKU_CUSTOM_PREFIX):]
+        sidecar = self.custom_gomoku / (Path(filename).stem + ".json")
+        try:
+            if sidecar.is_file() and not sidecar.is_symlink() and sidecar.stat().st_size <= 4096:
+                data = json.loads(sidecar.read_text(encoding="utf-8"))
+                name = data.get("name") if isinstance(data, dict) else None
+                if isinstance(name, str) and name.isprintable() and 1 <= len(name) <= 200:
+                    return name
+        except (OSError, ValueError):
+            pass
+        resolved = _custom_training_label(filename)
+        if resolved:
+            return resolved
+        from model_labels import imported_model_name
+        return imported_model_name(filename, None)
+
+    def save_custom_model_label(self, game, opponent, name):
+        if (game != "gomoku" or not isinstance(opponent, str)
+                or not opponent.startswith(GOMOKU_CUSTOM_PREFIX)
+                or not isinstance(name, str) or not name.isprintable() or not 1 <= len(name) <= 200):
+            return
+        filename = opponent[len(GOMOKU_CUSTOM_PREFIX):]
+        if Path(filename).name != filename or not filename.lower().endswith(".pt"):
+            return
+        folder = self.custom_gomoku
+        if not folder.is_dir() or folder.is_symlink():
+            return
+        target = folder / (Path(filename).stem + ".json")
+        if target.is_symlink():
+            return
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile("w", encoding="utf-8", prefix="label-",
+                                             suffix=".tmp", dir=folder, delete=False) as tmp:
+                temporary = Path(tmp.name)
+                json.dump({"name": name}, tmp, ensure_ascii=False)
+            temporary.replace(target)
+        except OSError:
+            if temporary is not None:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     def go_model(self, opponent):
         if opponent == "KataGo":

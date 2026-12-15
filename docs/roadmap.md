@@ -36,7 +36,7 @@ npm.cmd --prefix app/ui run build
 1. **升级 PyTorch 并验证权重导入**（`bug`／`testing`）
    - 当前行为：[开发依赖](../requirements.txt)固定 `2.5.0+cpu`，本机随包运行时也实测为 `2.5.0+cpu`。该版本受 CVE-2025-32434 影响。 [PyTorch 官方安全公告](https://github.com/pytorch/pytorch/security/advisories/GHSA-53q9-r3pm-6pq6)
    - 实现入口：同步更新开发依赖和 Windows x64 离线 CPU 运行时。权重加载见 [`az.load_net`](../app/az.py)，导入入口见 [`Desk.import_models`](../app/desk.py)。
-   - 完成条件：两套环境均加载现有三档内置权重并通过回归测试，覆盖旧棋谱进入复盘及另存续下、受信任的权重样例导入。发布前同步随包许可声明，重建并验收离线 ZIP。 [模型迁移测试](../tests/test_model_upgrade.py) · [离线构建说明](development.md)
+   - 完成条件：两套环境均加载现有内置权重并通过回归测试，覆盖旧棋谱进入复盘及另存续下、受信任的权重样例导入。发布前同步随包许可声明，重建并验收离线 ZIP。 [模型迁移测试](../tests/test_model_upgrade.py) · [离线构建说明](development.md)
 2. **处理棋谱自动保存失败**（`bug`／`testing`）
    - 已复现：给 `Desk.append_move` 的保存步骤模拟 `PermissionError` 后，本手已追加到内存棋谱，棋盘刷新和 AI 应手调度均未执行。`Desk.save` 先写同目录的 `.tmp`，再替换原 JSON。 [桌面实现](../app/desk.py)
    - 实现入口：先检查 `Desk.save`、`Desk.append_move` 和开新局、打开棋谱、关闭窗口等保存调用点。沿用 Python 的棋谱写入逻辑，由 Web 和 Tk 呈现保存状态。 [桌面实现](../app/desk.py) · [Web 界面适配](../app/web_desk.py)

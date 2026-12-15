@@ -43,6 +43,7 @@ APP_FILES = (
     "evaluation.py",
     "game_library.py",
     "mistakes.py",
+    "model_labels.py",
     "parallel_search.py",
     "puzzles.py",
     "recycle_bin.py",
@@ -95,6 +96,7 @@ CURRENT_REPORT_FILES = (
     "head-to-head-15x15-50-125-200.json",
 )
 GOMOKU_WEIGHTS = (
+    "round-00003.pt",
     "round-00020.pt",
     "round-00080.pt",
     "round-00200.pt",
@@ -274,7 +276,7 @@ def _validate_sources(variant: str = "cpu") -> None:
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         levels = manifest["levels"]
-        expected = {20, 80, 200}
+        expected = {3, 20, 80, 200}
         actual = {int(levels[key]["round"]) for key in levels}
         if actual != expected:
             raise ValueError(f"轮次应为 {sorted(expected)}，实际为 {sorted(actual)}")

@@ -9,6 +9,7 @@ import time
 from uuid import uuid4
 
 from az import load_net
+from model_labels import imported_model_name, trained_model_name
 from recycle_bin import recycle_file
 from training import (
     BOARD_SIZES, DEFAULT_BOARD_SIZE, RATING_ANCHOR, RATING_OPENINGS as OPENINGS,
@@ -18,7 +19,7 @@ from training import (
 
 
 BASELINE = REFERENCE
-BASELINE_NAME = "内置第 200 轮"
+BASELINE_NAME = "内置参考模型"
 BASELINE_ROUND = 200
 MAX_WEIGHTS = 32 * 1024 * 1024
 MAX_RESULT = 32 * 1024
@@ -81,12 +82,30 @@ def _reference_rating():
                 RATING_REFERENCE)
 
 
+def _baseline_name():
+    return next((model["name"] for model in builtin_models() if model["round"] == BASELINE_ROUND),
+                BASELINE_NAME)
+
+
 def _display_name(name):
     """Drop board-size suffixes from generated catalog names."""
     if not isinstance(name, str):
         return name
     cleaned = SIZE_SUFFIX.sub("", name).strip()
     return cleaned or name
+
+
+def _custom_label(path):
+    sidecar = path.with_suffix(".json")
+    try:
+        if sidecar.is_file() and not sidecar.is_symlink() and sidecar.stat().st_size <= 4096:
+            data = json.loads(sidecar.read_text(encoding="utf-8"))
+            name = data.get("name") if isinstance(data, dict) else None
+            if isinstance(name, str) and name.isprintable() and 1 <= len(name) <= 200:
+                return name
+    except (OSError, ValueError):
+        pass
+    return imported_model_name(path.name, None)
 
 
 def _digest(path):
@@ -145,7 +164,7 @@ def _merge_models(catalog):
 def _state(run_id="", status="idle", **extra):
     return {"runId": run_id, "status": status, "rounds": 0,
             "boardSize": DEFAULT_BOARD_SIZE,
-            "baseline": BASELINE_NAME + " + 随机落子基准",
+            "baseline": _baseline_name() + " + 随机落子基准",
             "visitsPerMove": VISITS, **_summary([]),
             "trainingSizes": list(RATING_SIZES),
             "totalGames": TOTAL_GAMES, "elapsed": 0, "results": [],
@@ -472,7 +491,7 @@ class TrainingEvaluation:
         catalog = []
         catalog.append(({
             "id": "anchor:random", "key": "", "seedKey": "", "kind": "anchor",
-            "category": "基准", "name": "随机落子基准", "rating": RATING_ANCHOR,
+            "category": "基准", "name": f"随机落子基准 · {RATING_ANCHOR} Elo", "rating": RATING_ANCHOR,
             "boardSize": None, "sizes": list(BOARD_SIZES),
             "ratingVersion": RATING_VERSION, "ratingSource": "anchor",
             "seedable": True, "playable": False, "evaluable": False,
@@ -492,8 +511,10 @@ class TrainingEvaluation:
                     "seedKey": f"{report['id']}:{weight['round']}",
                     "kind": "upload" if report.get("kind") == "upload" else "training",
                     "category": "导入模型" if report.get("kind") == "upload" else "自训模型",
-                    "name": _display_name(report.get("label")) if report.get("kind") == "upload"
-                            else f"自训 {report['id'][:6]} · 第 {weight['round']} 轮",
+                    "name": (imported_model_name(_display_name(report.get("label")), weight.get("rating"))
+                             if report.get("kind") == "upload" else
+                             trained_model_name(report.get("finishedAt"), weight.get("rating"),
+                                               weight["round"])),
                     "rating": weight.get("rating"), "ratingVersion": weight.get("ratingVersion", 1),
                     "ratingSource": weight.get("ratingSource", "training"),
                     "ratingAdjustment": weight.get("ratingAdjustment", 0),
@@ -513,7 +534,8 @@ class TrainingEvaluation:
                     catalog.append(({
                         "id": f"custom:{path.name}", "key": f"custom:{path.name}",
                         "seedKey": f"custom:{path.name}", "kind": "custom",
-                        "category": "已导入对局模型", "name": path.name, "file": path.name,
+                        "category": "已导入对局模型",
+                        "name": _custom_label(path), "file": path.name,
                         "opponent": "自选 · " + path.name, "rating": None, "ratingVersion": 0,
                         "boardSize": None, "sizes": list(BOARD_SIZES),
                         "ratingSource": "unrated", "seedable": True, "playable": True,

@@ -85,6 +85,7 @@ class TrainingWeightTests(unittest.TestCase):
         self.assertEqual(self.web.selected_model("gomoku"), opponent)
         self.assertEqual(self.web.record["opponent"], opponent)
         self.assertEqual(self.web.record["size"], 15)
+        self.assertEqual(self.web.snapshot()["modelLabel"], "自训 2026-12-11 11:00 · 待评级")
         self.assertNotEqual(self.web.record["id"], original["id"])
         self.assertEqual(self.web.model_debug_weights, {"go": "KataGo", "gomoku": desk.FOLLOW_OPPONENT})
         saved = self.folder / "games" / (original["id"] + ".json")
