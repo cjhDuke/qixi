@@ -43,6 +43,17 @@ ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 PROGRESS_CAP = 0.95
 
 
+def initial_window_geometry(screen_width, screen_height):
+    """Choose a centered first-run window that leaves room for the action buttons."""
+    screen_width = max(320, int(screen_width))
+    screen_height = max(240, int(screen_height))
+    width = min(760, screen_width, max(600, screen_width - 80))
+    height = min(680, screen_height, max(460, screen_height - 140))
+    x = max(0, (screen_width - width) // 2)
+    y = max(0, (screen_height - height) // 3)
+    return width, height, x, y
+
+
 @dataclass(frozen=True)
 class SetupPlan:
     edition: str
@@ -707,8 +718,12 @@ class FirstRunApp:
 
     def _configure_window(self) -> None:
         self.root.title("棋习 · 首次启动")
-        self.root.geometry("680x470")
-        self.root.minsize(620, 430)
+        width, height, x, y = initial_window_geometry(
+            self.root.winfo_screenwidth(), self.root.winfo_screenheight(),
+        )
+        self.root.geometry(f"{width}x{height}+{x}+{y}")
+        self.root.minsize(min(620, width), min(460, height))
+        self.wrap_length = max(420, width - 110)
         self.root.configure(bg="#f6f1e8")
         self.root.option_add("*Font", ("Microsoft YaHei UI", 10))
         style = ttk.Style(self.root)
@@ -766,9 +781,26 @@ class FirstRunApp:
         tk.Label(
             parent, textvariable=value, bg="#f6f1e8", fg="#4a4038",
             font=("Microsoft YaHei UI", 10), anchor="w", justify="left",
-            wraplength=600,
+            wraplength=getattr(self, "wrap_length", 600),
         ).pack(fill="x", pady=(0, 10))
         return value
+
+    def _detail_box(self, parent: tk.Widget, text: str) -> None:
+        container = tk.Frame(parent, bg="#fffdf8", highlightthickness=1,
+                             highlightbackground="#ded4c5", highlightcolor="#ded4c5")
+        container.pack(fill="both", expand=True, pady=(0, 4))
+        widget = tk.Text(
+            container, height=7, wrap="word", bg="#fffdf8", fg="#3e3731",
+            relief="flat", bd=0, padx=12, pady=10,
+            font=("Microsoft YaHei UI", 10),
+        )
+        scrollbar = ttk.Scrollbar(container, orient="vertical", command=widget.yview)
+        widget.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        widget.pack(side="left", fill="both", expand=True)
+        widget.insert("1.0", text)
+        widget.configure(state="disabled")
+        self.detail_text = None
 
     def _buttons(self, parent: tk.Widget, items: list[tuple[str, object, str]]) -> None:
         row = tk.Frame(parent, bg="#f6f1e8")
@@ -784,6 +816,7 @@ class FirstRunApp:
         self._clear()
         frame = self._frame()
         frame.pack(fill="both", expand=True)
+        self._buttons(frame, [("退出", self.root.destroy, "quiet")])
         self._title(frame, f"{EDITION_LABELS[self.edition]} · 首次启动环境检测")
         self.status_text = self._message(
             frame, text="正在检测本机 Python 与 PyTorch 环境…",
@@ -797,7 +830,6 @@ class FirstRunApp:
         )
         self.progress_bar.pack(fill="x", pady=(8, 12))
         self.progress_bar.start(12)
-        self._buttons(frame, [("退出", self.root.destroy, "quiet")])
         threading.Thread(
             target=self._detect_worker, args=(self.force_cpu, self.events), daemon=True,
         ).start()
@@ -846,6 +878,17 @@ class FirstRunApp:
         self._clear()
         frame = self._frame()
         frame.pack(fill="both", expand=True)
+        buttons: list[tuple[str, object, str]] = [("退出", self.root.destroy, "quiet")]
+        if plan.ready and plan.notice:
+            buttons.insert(0, ("继续使用 CPU 启动", self._continue_ready, "primary"))
+        elif plan.driver_blocked and not plan.force_cpu:
+            buttons.insert(0, ("以 CPU 模式继续", lambda: self.detect(force_cpu=True), "primary"))
+        elif plan.commands:
+            label = "以 CPU 模式安装并启动" if plan.no_nvidia else "自动安装并启动"
+            buttons.insert(0, (label, lambda: self.start_install(plan), "primary"))
+        elif plan.error:
+            buttons.insert(0, ("重新检测", lambda: self.detect(self.force_cpu), "quiet"))
+        self._buttons(frame, buttons)
         self._title(frame, plan.headline)
         self.status_text = self._message(frame, text=plan.summary)
         details = []
@@ -863,18 +906,7 @@ class FirstRunApp:
             details.append("启动成功后会记录本机环境，下次直接打开棋习，不再重复检测。")
         elif plan.commands:
             details.append("安装成功后会自动启动棋习；下次双击启动将直接打开，不再重复检测。")
-        self.detail_text = self._message(frame, text="\n\n".join(details) or "没有需要处理的问题。")
-        buttons: list[tuple[str, object, str]] = [("退出", self.root.destroy, "quiet")]
-        if plan.ready and plan.notice:
-            buttons.insert(0, ("继续使用 CPU 启动", self._continue_ready, "primary"))
-        elif plan.driver_blocked and not plan.force_cpu:
-            buttons.insert(0, ("以 CPU 模式继续", lambda: self.detect(force_cpu=True), "primary"))
-        elif plan.commands:
-            label = "以 CPU 模式安装并启动" if plan.no_nvidia else "自动安装并启动"
-            buttons.insert(0, (label, lambda: self.start_install(plan), "primary"))
-        elif plan.error:
-            buttons.insert(0, ("重新检测", lambda: self.detect(self.force_cpu), "quiet"))
-        self._buttons(frame, buttons)
+        self._detail_box(frame, "\n\n".join(details) or "没有需要处理的问题。")
 
     def _continue_ready(self) -> None:
         if self.last_inspection is not None:
@@ -907,6 +939,13 @@ class FirstRunApp:
         self.progress_text.set("0%")
         frame = self._frame()
         frame.pack(fill="both", expand=True)
+        self.install_buttons = tk.Frame(frame, bg="#f6f1e8")
+        self.install_buttons.pack(fill="x", side="bottom", pady=(16, 0))
+        self.cancel_button = ttk.Button(
+            self.install_buttons, text="取消安装", command=self.cancel_install,
+            style="Quiet.TButton",
+        )
+        self.cancel_button.pack(side="right")
         self._title(frame, "正在准备棋习运行环境")
         self.status_text = self._message(frame, text="准备开始安装…")
         install_detail = (
@@ -928,13 +967,6 @@ class FirstRunApp:
             bar_row, textvariable=self.progress_text, width=7, anchor="e",
             bg="#f6f1e8", fg="#4a4038",
         ).pack(side="left", padx=(10, 0))
-        self.install_buttons = tk.Frame(frame, bg="#f6f1e8")
-        self.install_buttons.pack(fill="x", side="bottom", pady=(16, 0))
-        self.cancel_button = ttk.Button(
-            self.install_buttons, text="取消安装", command=self.cancel_install,
-            style="Quiet.TButton",
-        )
-        self.cancel_button.pack(side="right")
         self.events = queue.Queue()
         self.worker = InstallWorker(
             plan.commands, self.last_inspection, root=self.root_dir,
@@ -1008,6 +1040,13 @@ class FirstRunApp:
         self._clear()
         frame = self._frame()
         frame.pack(fill="both", expand=True)
+        row = tk.Frame(frame, bg="#f6f1e8")
+        row.pack(fill="x", side="bottom", pady=(12, 0))
+        for index, (label, command) in enumerate(buttons):
+            style = "Qixi.TButton" if index == 0 else "Quiet.TButton"
+            ttk.Button(row, text=label, command=command, style=style).pack(
+                side="right", padx=(8, 0),
+            )
         self._title(frame, title)
         text = tk.Text(
             frame, height=10, wrap="word", bg="#fffdf8", fg="#3e3731",
@@ -1016,13 +1055,6 @@ class FirstRunApp:
         text.insert("1.0", message)
         text.configure(state="disabled")
         text.pack(fill="both", expand=True, pady=(0, 8))
-        row = tk.Frame(frame, bg="#f6f1e8")
-        row.pack(fill="x", side="bottom", pady=(12, 0))
-        for index, (label, command) in enumerate(buttons):
-            style = "Qixi.TButton" if index == 0 else "Quiet.TButton"
-            ttk.Button(row, text=label, command=command, style=style).pack(
-                side="right", padx=(8, 0),
-            )
 
     def on_close(self) -> None:
         if self.worker is not None:

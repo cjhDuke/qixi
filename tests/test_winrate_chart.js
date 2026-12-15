@@ -238,11 +238,19 @@ test("复盘分析期间显示增长中的曲线，也允许点击跳转查看�
   render([{ ply: 0, winrate: 0.5 }, { ply: 1, winrate: 0.7 }], 1, true, 10);
   assert.equal(container.hidden, false);
   assert.equal(container.dataset.clickable, "true");
-  assert.equal(container.children[0].children[0].textContent, "胜率走势 · 分析中…");
+  assert.equal(container.children[0].children[0].textContent, "胜率走势");
   pointer(container, "pointerdown", 140);
   pointer(container, "pointerup", 140);
   await tick();
   assert.deepEqual(jumps, [5]);
+});
+
+test("复盘当前手尚未采样时显示分析中，已有采样后不一直显示分析中", () => {
+  const { container, render } = chartFixture("review", [], true);
+  render([{ ply: 0, winrate: 0.5 }], 1, true, 10);
+  assert.equal(container.children[0].children[0].textContent, "胜率走势 · 分析中…");
+  render([{ ply: 0, winrate: 0.5 }, { ply: 1, winrate: 0.7 }], 1, true, 10);
+  assert.equal(container.children[0].children[0].textContent, "胜率走势");
 });
 
 test("人机初始局面显示玩家一方，练习中隐藏曲线", () => {

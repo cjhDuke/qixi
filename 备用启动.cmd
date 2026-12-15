@@ -41,6 +41,10 @@ set "TCL_LIBRARY=%ROOT%runtime\tcl\tcl8.6"
 set "TK_LIBRARY=%ROOT%runtime\tcl\tk8.6"
 "%ROOT%runtime\python.exe" -E -B -c "import tkinter, venv, ensurepip" >nul 2>nul
 if errorlevel 1 goto :try_venv
+if exist "%ROOT%runtime\pythonw.exe" (
+  start "" "%ROOT%runtime\pythonw.exe" -E -B -X utf8 "%FIRST_RUN%"
+  exit /b 0
+)
 "%ROOT%runtime\python.exe" -E -B -X utf8 "%FIRST_RUN%"
 exit /b %errorlevel%
 
@@ -50,6 +54,10 @@ set "TCL_LIBRARY="
 set "TK_LIBRARY="
 "%ROOT%.venv\Scripts\python.exe" -E -B -c "import tkinter" >nul 2>nul
 if errorlevel 1 goto :try_launcher
+if exist "%ROOT%.venv\Scripts\pythonw.exe" (
+  start "" "%ROOT%.venv\Scripts\pythonw.exe" -E -B -X utf8 "%FIRST_RUN%"
+  exit /b 0
+)
 "%ROOT%.venv\Scripts\python.exe" -E -B -X utf8 "%FIRST_RUN%"
 exit /b %errorlevel%
 

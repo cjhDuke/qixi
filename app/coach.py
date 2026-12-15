@@ -462,7 +462,7 @@ def stream_position_variations(engines, state, history, *, net=None, go_model_pa
     remote = hasattr(type(net), "remote_search")
     while not stopped():
         # 远端协议按批返回搜索树；本机可在同一棵搜索树上周期性发布。
-        searches(net, [state], 128 if remote else 100000, max_time=3 if remote else 0,
+        searches(net, [state], 128 if remote else 100000, max_time=1.5 if remote else 0,
                  cancelled=stopped, progress=publish)
 
 

@@ -102,6 +102,8 @@ class KataGo:
         self.winrates_black = True
         self.log = None
         self.start_lock = threading.Lock()
+        self._io_lock = threading.Lock()
+        self._active_query = None
         self.stopping = False
         self.model_key = None
         self.ready_model_key = None
@@ -194,7 +196,7 @@ class KataGo:
         if max_time:
             query["overrideSettings"] = {"maxTime": max_time}
         if progress is not None:
-            query["reportDuringSearchEvery"] = 0.05
+            query["reportDuringSearchEvery"] = 0.1
         if policy_temperature:
             query["rootPolicyTemperature"] = policy_temperature
         if initial_stones is not None:
@@ -205,35 +207,73 @@ class KataGo:
             else:
                 query["initialPlayer"] = str(initial_player).upper()
         process = self.process
-        process.stdin.write(json.dumps(query) + "\n")
-        process.stdin.flush()
-        terminate_sent = False
-        for raw in process.stdout:
-            reply = json.loads(raw)
-            if cancelled and cancelled():
-                if progress is None or (reply.get("id") == query["id"] and not reply.get("isDuringSearch")):
-                    raise RuntimeError("模型任务已停止")
-                if not terminate_sent:
-                    command = {"id": "stop-" + query["id"], "action": "terminate", "terminateId": query["id"]}
-                    process.stdin.write(json.dumps(command) + "\n")
-                    process.stdin.flush()
-                    terminate_sent = True
-                # 等待原搜索的最终响应；后续搜索不会接收到旧局面结果。
-                continue
-            if "error" in reply or "warning" in reply:
-                raise RuntimeError(str(reply))
-            if reply.get("id") == query["id"] and reply.get("isDuringSearch") and progress is not None:
-                root = reply.get("rootInfo") or {}
-                if reply.get("moveInfos") and root.get("visits", 0) > 0:
-                    self.ready_model_key = self.model_key
-                progress(reply)
-            if reply["id"] == query["id"] and not reply.get("isDuringSearch"):
-                root = reply.get("rootInfo") or {}
-                self.ready_model_key = self.model_key if reply.get("moveInfos") and root.get("visits", 0) > 0 else None
-                return reply
+        state = {"process": process, "id": query["id"], "terminated": False, "finished": False}
+        with self._io_lock:
+            self._active_query = state
+            process.stdin.write(json.dumps(query) + "\n")
+            process.stdin.flush()
+        try:
+            for raw in process.stdout:
+                reply = json.loads(raw)
+                if cancelled and cancelled():
+                    if reply.get("id") == query["id"] and not reply.get("isDuringSearch"):
+                        with self._io_lock:
+                            state["finished"] = True
+                            if self._active_query is state:
+                                self._active_query = None
+                        raise RuntimeError("模型任务已停止")
+                    with self._io_lock:
+                        self._terminate_locked(state)
+                    # 等待原搜索的最终响应；后续搜索不会接收到旧局面结果。
+                    continue
+                if "error" in reply or "warning" in reply:
+                    raise RuntimeError(str(reply))
+                if reply.get("id") == query["id"] and reply.get("isDuringSearch") and progress is not None:
+                    root = reply.get("rootInfo") or {}
+                    if reply.get("moveInfos") and root.get("visits", 0) > 0:
+                        self.ready_model_key = self.model_key
+                    progress(reply)
+                if reply.get("id") == query["id"] and not reply.get("isDuringSearch"):
+                    root = reply.get("rootInfo") or {}
+                    self.ready_model_key = self.model_key if reply.get("moveInfos") and root.get("visits", 0) > 0 else None
+                    with self._io_lock:
+                        state["finished"] = True
+                        if self._active_query is state:
+                            self._active_query = None
+                    return reply
+        finally:
+            with self._io_lock:
+                if self._active_query is state:
+                    self._active_query = None
         if self.remote is not None:
             raise RuntimeError(f"远程 KataGo 无响应，请核对 SSH 和远程引擎，日志位于 {ASSETS / 'remote-engine.log'}")
         raise RuntimeError(f"KataGo 已退出，日志位于 {ASSETS / 'engine.log'}")
+
+    def cancel_current_search(self):
+        """Immediately request termination of the active search without restarting KataGo."""
+        with self._io_lock:
+            state = self._active_query
+            if state is not None:
+                self._terminate_locked(state)
+
+    def _terminate_locked(self, state):
+        if state.get("terminated") or state.get("finished"):
+            return
+        process = state.get("process")
+        if process is None:
+            state["terminated"] = True
+            return
+        poll = getattr(process, "poll", None)
+        if poll is not None and poll() is not None:
+            state["terminated"] = True
+            return
+        try:
+            command = {"id": "stop-" + state["id"], "action": "terminate", "terminateId": state["id"]}
+            process.stdin.write(json.dumps(command) + "\n")
+            process.stdin.flush()
+        except (OSError, ValueError):
+            pass
+        state["terminated"] = True
 
     def _model_key(self, model_path=None):
         path = Path(model_path or ASSETS / NETWORK).resolve()
@@ -258,6 +298,8 @@ class KataGo:
     def stop(self):
         with self.start_lock:
             self.stopping = True
+            with self._io_lock:
+                self._active_query = None
             if self.process and self.process.poll() is None:
                 self.process.terminate()
 
@@ -268,6 +310,8 @@ class KataGo:
             # must reap this process instead of treating it as a reusable model.
             self.model_key = None
             self.ready_model_key = None
+            with self._io_lock:
+                self._active_query = None
             process = self.process
             if process and process.poll() is None:
                 try:
@@ -285,6 +329,8 @@ class KataGo:
             self.process = None
         self.model_key = None
         self.ready_model_key = None
+        with self._io_lock:
+            self._active_query = None
 
     def close(self):
         self.stop()

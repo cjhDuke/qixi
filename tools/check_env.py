@@ -14,6 +14,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 
+def run_hidden(command, **kwargs):
+    """Run a console helper without flashing a console window on Windows."""
+    if os.name == "nt":
+        kwargs.setdefault("creationflags", getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return subprocess.run(command, **kwargs)
+
+
 ROOT = Path(__file__).resolve().parents[1]
 APP_DIR = ROOT / "app"
 if str(APP_DIR) not in sys.path:
@@ -582,7 +589,7 @@ def parse_py_list_paths(text: str) -> list[Path]:
 
 
 def py_launcher_paths(
-    *, which=shutil.which, run=subprocess.run,
+    *, which=shutil.which, run=run_hidden,
 ) -> list[Path]:
     if os.name != "nt":
         return []
@@ -623,7 +630,7 @@ def _read_environment_list(path: Path) -> list[Path]:
 
 
 def conda_python_paths(
-    *, which=shutil.which, run=subprocess.run,
+    *, which=shutil.which, run=run_hidden,
 ) -> list[Path]:
     prefixes: list[Path] = []
 
@@ -755,7 +762,7 @@ def discover_python_candidates(
     root: Path = ROOT, *, current: str | Path | None = None,
     explicit: str | Path | None = None,
     include_external: bool = True,
-    which=shutil.which, run=subprocess.run,
+    which=shutil.which, run=run_hidden,
 ) -> list[PythonCandidate]:
     items: list[PythonCandidate] = []
 
@@ -831,7 +838,7 @@ def _python_subprocess_env(python: str | Path) -> dict[str, str]:
     return env
 
 
-def probe_python(python: Path, *, run=subprocess.run) -> PythonProbe:
+def probe_python(python: Path, *, run=run_hidden) -> PythonProbe:
     executable = Path(python)
     env = _python_subprocess_env(executable)
     try:
@@ -882,7 +889,7 @@ def probe_python(python: Path, *, run=subprocess.run) -> PythonProbe:
         return PythonProbe(executable=executable, error=f"环境探测输出无效：{exc}")
 
 
-def interpreter_version(python: Path, *, run=subprocess.run) -> tuple[int, int, int] | None:
+def interpreter_version(python: Path, *, run=run_hidden) -> tuple[int, int, int] | None:
     try:
         completed = run(
             [str(python), "-E", "-B", "-c",
@@ -903,7 +910,7 @@ def interpreter_version(python: Path, *, run=subprocess.run) -> tuple[int, int, 
     return parts if len(parts) == 3 else None
 
 
-def interpreter_has_tkinter(python: Path, *, run=subprocess.run) -> bool:
+def interpreter_has_tkinter(python: Path, *, run=run_hidden) -> bool:
     env = _python_subprocess_env(python)
     try:
         completed = run(
@@ -916,7 +923,7 @@ def interpreter_has_tkinter(python: Path, *, run=subprocess.run) -> bool:
     return completed.returncode == 0
 
 
-def interpreter_can_create_venv(python: Path, *, run=subprocess.run) -> bool:
+def interpreter_can_create_venv(python: Path, *, run=run_hidden) -> bool:
     env = _python_subprocess_env(python)
     try:
         completed = run(
@@ -933,7 +940,7 @@ def interpreter_can_create_venv(python: Path, *, run=subprocess.run) -> bool:
 
 def find_python312(
     current: str | Path, *, root: Path = ROOT,
-    which=shutil.which, run=subprocess.run,
+    which=shutil.which, run=run_hidden,
 ) -> Path | None:
     current_path = Path(current)
     first_match = None
@@ -978,7 +985,7 @@ def parse_nvidia_smi(text: str) -> list[str]:
     return names
 
 
-def nvidia_smi_names(*, which=shutil.which, run=subprocess.run) -> list[str]:
+def nvidia_smi_names(*, which=shutil.which, run=run_hidden) -> list[str]:
     candidates = [which("nvidia-smi")]
     if os.name == "nt":
         system_root = os.environ.get("SystemRoot", r"C:\Windows")
@@ -1031,7 +1038,7 @@ def windows_display_adapters() -> list[str]:
         return []
 
 
-def posix_display_adapters(*, run=subprocess.run) -> list[str]:
+def posix_display_adapters(*, run=run_hidden) -> list[str]:
     if Path("/proc/driver/nvidia/version").is_file():
         return ["NVIDIA GPU"]
     executable = shutil.which("lspci")
@@ -1053,14 +1060,14 @@ def posix_display_adapters(*, run=subprocess.run) -> list[str]:
     return names
 
 
-def display_adapters(*, which=shutil.which, run=subprocess.run) -> list[str]:
+def display_adapters(*, which=shutil.which, run=run_hidden) -> list[str]:
     if os.name == "nt":
         return windows_display_adapters()
     return posix_display_adapters(run=run)
 
 
 def detect_nvidia(
-    *, smi_names=None, adapters=None, which=shutil.which, run=subprocess.run,
+    *, smi_names=None, adapters=None, which=shutil.which, run=run_hidden,
 ) -> list[str]:
     if smi_names is None:
         smi_names = nvidia_smi_names(which=which, run=run)
@@ -1074,7 +1081,7 @@ def detect_nvidia(
 
 
 def command_info(
-    name: str, *, which=shutil.which, run=subprocess.run,
+    name: str, *, which=shutil.which, run=run_hidden,
 ) -> tuple[str, str] | None:
     executable = which(name)
     if not executable:
@@ -1208,7 +1215,7 @@ def inspect_environment(
     *, root: Path = ROOT, force_cpu: bool = False,
     python: Path | None = None, python_source: str | None = None,
     probe: PythonProbe | None = None, nvidia_adapters: list[str] | None = None,
-    node_info=_UNSET, npm_info=_UNSET, run=subprocess.run,
+    node_info=_UNSET, npm_info=_UNSET, run=run_hidden,
 ) -> Inspection:
     if python is None or python_source is None:
         python, python_source = candidate_python(root)
@@ -1300,7 +1307,7 @@ def select_environment(
     explicit: str | Path | None = None, force_cpu: bool = False,
     candidates: list[PythonCandidate] | None = None,
     check_dev_tools: bool = True,
-    which=shutil.which, run=subprocess.run,
+    which=shutil.which, run=run_hidden,
 ) -> tuple[Inspection, list[Inspection]]:
     nvidia_adapters = detect_nvidia(which=which, run=run)
     if check_dev_tools:
@@ -1490,7 +1497,7 @@ def forced_ssh_install_command(
 
 
 def verify_ssh_stack(
-    python: str | Path, *, run=subprocess.run,
+    python: str | Path, *, run=run_hidden,
 ) -> tuple[bool, dict[str, str]]:
     executable = Path(python)
     if not executable.is_file():
@@ -1907,7 +1914,7 @@ def main(argv=None) -> int:
     for command in install_commands:
         print(f"$ {format_command(command)}", flush=True)
         try:
-            subprocess.run(command, cwd=ROOT, check=True)
+            run_hidden(command, cwd=ROOT, check=True)
         except (OSError, subprocess.CalledProcessError) as exc:
             print(f"安装失败：{exc}", file=sys.stderr)
             return 1
@@ -1920,7 +1927,7 @@ def main(argv=None) -> int:
                 print("目标 .venv 的 Paramiko 导入校验失败，正在使用随包完整 SSH 依赖覆盖…",
                       flush=True)
                 try:
-                    subprocess.run(retry, cwd=ROOT, check=True)
+                    run_hidden(retry, cwd=ROOT, check=True)
                 except (OSError, subprocess.CalledProcessError) as exc:
                     print(f"强制覆盖 SSH 依赖失败：{exc}", file=sys.stderr)
                     return 1

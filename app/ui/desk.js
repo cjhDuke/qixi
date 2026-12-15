@@ -2119,7 +2119,7 @@ function renderWinrateChart(containerId, curve, currentPly, interactive, totalPl
   head.className = "winrate-chart-head";
   const labelSpan = head.firstElementChild || document.createElement("span");
   labelSpan.textContent = interactive
-    ? (state?.busy ? "胜率走势 · 分析中…"
+    ? (state?.busy ? (curPt ? "胜率走势" : "胜率走势 · 分析中…")
       : points.length ? "胜率走势" : "胜率走势 · 等待分析")
     : state?.busy ? "实时胜率 · 分析中"
       : recentPt ? "实时胜率 · 最近分析" : "实时胜率 · 等待分析";
