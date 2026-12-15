@@ -1,0 +1,7 @@
+paramiko==5.1.0
+bcrypt==5.1.0
+cryptography==51.0.1
+invoke==3.0.3
+pynacl==1.6.2
+cffi==2.1.1
+pycparser==3.12

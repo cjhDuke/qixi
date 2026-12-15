@@ -1,10 +1,10 @@
-CPython 3.12.6（含 Tcl/Tk），https://www.python.org/。许可在 runtime/LICENSE.txt 和 runtime/tcl。
-PyTorch 2.5.0+cpu，https://pytorch.org/。NumPy 与其余 Python 组件的版本、许可证存放在 runtime/Lib/site-packages 下的 dist-info 目录。
-远程密码 SSH 使用 Paramiko 5.1.0，https://www.paramiko.org/；其依赖和许可证随运行环境的 dist-info 目录提供。
+CPython 3.12（含 Tcl/Tk、venv、ensurepip 与 pip 引导），https://www.python.org/。随 CPU版和 NVIDIA版提供轻量 runtime，许可在 runtime/LICENSE.txt 和 runtime/tcl。
+PyTorch 2.5.0+cpu / 2.5.0+cu121，https://pytorch.org/。发布包不直接打包 PyTorch/CUDA 大运行库：首次启动按本机检测只读复用已有 PyTorch 2.5.x 环境，或在项目 .venv 安装 requirements.txt / requirements-cuda.txt 锁定的版本。NumPy、PyTorch 等 Python 组件的版本和许可证存放在对应 site-packages 下的 dist-info 目录。
+远程密码 SSH 使用 Paramiko 5.1.0，https://www.paramiko.org/。CPU版和 NVIDIA版均随包携带 requirements-paramiko.txt 锁定的离线 wheel（paramiko、bcrypt、cryptography、invoke、pynacl、cffi、pycparser）作为兜底；当前选定环境的 Paramiko 及依赖版本兼容且实际导入成功时直接复用，否则离线安装到项目 .venv，并在安装后实际导入验证、失败时以完整随包 SSH 依赖栈覆盖。各组件版本和许可证随安装后的 dist-info 目录提供。
 远端按需安装的 Python 使用 Astral Python Build Standalone，https://github.com/astral-sh/python-build-standalone/；CPython 和其内含组件的许可证见下载包。
 KataGo v1.16.3（CPU / Eigen） https://github.com/lightvector/KataGo/releases/download/v1.16.3/katago-v1.16.3-eigen-windows-x64.zip
 围棋预训练模型 https://github.com/lightvector/KataGo/releases/tag/v1.4.5
-五子棋三个内置权重为第 20、80、200 轮全卷积模型，可用于 9 路和 15 路。原有训练报告保留历史实验结果。
+五子棋内置权重为第 3、20、80、200 轮全卷积模型（第 3 轮为 2026-12-15 00:38 训练的 1594 Elo 权重），可用于 9 路和 15 路。原有训练报告保留历史实验结果。
 离线界面使用 Glisse、React、React DOM 与 Scheduler。随包许可证见 ui/THIRD-PARTY-NOTICES.txt。新版界面使用系统已有 Microsoft Edge 作为窗口宿主。
 围棋“每周一题”来自 Go Game Guru 的 An Younggil 和 David Ormerod。
 原题 https://github.com/gogameguru/go-problems/tree/eee12b2e39d59dbe81a8b9eaa7d4f103978d9224

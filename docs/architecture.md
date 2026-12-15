@@ -20,11 +20,11 @@
 
 ## 数据与打包
 
-- 源码仓库只保留轻量、项目专用资产：源码、题库与许可、已编译的 `app/ui/glisse-controls.js`、配置、锁文件和内置五子棋权重。`tools/check_env.py` 复用项目 `.venv`、离线 `runtime` 或本机 CPython 3.12，按是否存在 NVIDIA 显卡选择 CPU 或 CUDA 版 PyTorch 安装清单，并检查 Tcl/Tk、Node/npm、权重、已编译界面与 KataGo；重型运行环境和第三方引擎不进入 Git。
+- 源码仓库只保留轻量、项目专用资产：源码、题库与许可、已编译的 `app/ui/glisse-controls.js`、配置、锁文件和内置五子棋权重。`tools/check_env.py` 按优先级发现项目 `.venv`、随包 `runtime`、当前解释器、`py` 启动器、Conda、uv 与 PATH 中的兼容 Python 3.12；外部环境只读复用兼容 NumPy/PyTorch 以及版本匹配且实际导入成功的 Paramiko，不满足时项目 `.venv` 通过受控环境层复用核心依赖，并从随包离线 wheel 安装 Paramiko、做实际导入验证与失败覆盖重试。按是否存在 NVIDIA 显卡选择 CPU 或 CUDA 版 PyTorch 安装清单，并检查 Tcl/Tk、venv/ensurepip、Node/npm、权重、已编译界面与 KataGo。PyTorch/CUDA、虚拟环境、随包 runtime 与第三方引擎不进入 Git。
 - 用户棋谱 JSON 存放于 `app/games/`。读入时验证棋种规则、落子回放、分支起点和死子坐标。复盘分支与原对局数据分开维护。
 - 内置五子棋权重与清单在 `app/models/gomoku-checkpoints/`。训练/评测报告位于 `app/runs/`。Web 报告只通过主机允许名单中的静态文件提供。
 - Web 会话状态是从 `Desk` 生成的内存快照。棋谱和模型等文件各自仍由业务层管理，本机 HTTP 服务只用于桌面界面。用户可选配 SSH 算力运行对弈、分析或训练；`app/remote_compute.py` 与 `tools/remote_worker.py` 负责远程通信，棋谱仍留在 Windows。
 - `app/training.py` 管理五子棋自对弈训练，`app/cloud_training.py` 管理官方 KataGo 贡献客户端；两者与对局界面和模型分析分别管理，贡献客户端需要联网。
-- `tools/build_offline_zip.py` 从源码树的显式资源清单及 `runtime/` 收集文件，验证后生成离线 ZIP。它要求预先存在嵌入式 CPython、Tcl/Tk、CPU PyTorch、CPU Eigen KataGo 等资源。源码仓库本身不保证这些第三方二进制均随 Git 克隆提供。
+- `tools/build_offline_zip.py` 支持 `cpu` 与 `nvidia` 两个完整功能版：两包共用源码、预编译界面、题库、内置权重、启动脚本、首次引导、依赖锁文件、CPU Eigen KataGo、薄 `runtime/`（CPython 3.12、Tcl/Tk、venv、ensurepip 与 pip wheel，不含 PyTorch/CUDA）和锁定的 Paramiko 离线 wheel；仅通过包内 `release-profile.json` 区分安装目标。首次启动由 `tools/first_run.py` 检测并复用兼容可导入的环境；NumPy/PyTorch 可只读复用，Paramiko 及依赖不满足时从随包离线 wheel 安装到 `.venv` 并验证导入，缺少 PyTorch 时才联网安装；成功后写入 `.qixi-launcher.txt`，后续双击直接启动、不再检测。源码仓库本身不保证这些第三方二进制均随 Git 克隆提供。
 
 开发 KataGo 安装脚本 `app/setup_katago.py` 下载 OpenCL 包。离线分发清单使用 Eigen CPU KataGo，二者用途和产物不同，官方 CPU 发布链接见 [第三方说明](../app/第三方说明.txt)。源码开发与离线构建命令见[开发指南](development.md)，界面组件约定见 [UI 组件](ui-components.md)，关键文件导航见 [代码索引](ai/INDEX.md)。

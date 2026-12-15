@@ -49,11 +49,7 @@ git switch -c "feat/$ISSUE-save-game"
 .\.venv\Scripts\python.exe -B -m unittest discover -s tests -v
 ```
 
-离线包内的 Python 也可用：
-
-```powershell
-.\runtime\python.exe -B -m unittest discover -s tests -v
-```
+发布包内的轻量 `runtime/` 不含 PyTorch，完整回归测试请使用项目 `.venv` 或已配置 PyTorch 的本机 Python 3.12。
 
 若改动界面组件源 `app/ui/components.jsx`，在 Windows 上运行依赖安装和构建：
 

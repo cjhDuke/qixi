@@ -20,24 +20,40 @@ if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 
 from setup_katago import ASSETS as KATAGO_ASSETS, NETWORK as KATAGO_NETWORK
+import paramiko_wheels
 
 
 PYTHON_TARGET = (3, 12)
 CPU_REQUIREMENTS = ROOT / "requirements.txt"
 CUDA_REQUIREMENTS = ROOT / "requirements-cuda.txt"
+PARAMIKO_REQUIREMENTS = ROOT / "requirements-paramiko.txt"
 UI_DIR = ROOT / "app" / "ui"
 UI_BUNDLE = UI_DIR / "glisse-controls.js"
 MODELS_DIR = ROOT / "app" / "models" / "gomoku-checkpoints"
 MODEL_MANIFEST = MODELS_DIR / "manifest.json"
 GO_CONFIG = ROOT / "app" / "go_analysis.cfg"
-PACKAGE_NAMES = ("numpy", "torch", "paramiko")
+CORE_PACKAGE_NAMES = ("numpy", "torch")
+SSH_PACKAGE_NAMES = (
+    "paramiko",
+    "bcrypt",
+    "cryptography",
+    "invoke",
+    "pynacl",
+    "cffi",
+    "pycparser",
+)
+PACKAGE_NAMES = (*CORE_PACKAGE_NAMES, *SSH_PACKAGE_NAMES)
 NVIDIA_ADAPTER = re.compile(r"\b(?:nvidia|geforce|quadro|tesla|rtx)\b", re.IGNORECASE)
 _UNSET = object()
 
 
 PYTHON_PROBE = """
+import importlib
 import importlib.metadata as metadata
+import importlib.util
 import json
+import os
+import site
 import sys
 
 
@@ -50,16 +66,75 @@ def package_version(name):
 
 result = {
     "version": list(sys.version_info[:3]),
+    "prefix": sys.prefix,
+    "basePrefix": sys.base_prefix,
+    "sitePackages": [],
     "packages": {},
     "tkinter": False,
+    "venv": False,
+    "ensurepip": False,
+    "pip": False,
     "torchCuda": "",
     "cudaAvailable": False,
     "cudaDevices": [],
+    "sshImports": {},
+    "sshImportErrors": {},
 }
-for name in ("numpy", "torch", "paramiko"):
+site_packages = []
+try:
+    candidates = list(site.getsitepackages())
+    try:
+        candidates.append(site.getusersitepackages())
+    except Exception:
+        pass
+    for path in [*candidates, *sys.path]:
+        if not path or not os.path.isdir(path):
+            continue
+        if os.path.basename(path).casefold() != "site-packages":
+            continue
+        if path not in site_packages:
+            site_packages.append(path)
+except Exception:
+    pass
+result["sitePackages"] = site_packages
+for module_name in ("venv", "ensurepip", "pip"):
+    try:
+        result[module_name] = importlib.util.find_spec(module_name) is not None
+    except Exception:
+        result[module_name] = False
+for name in (
+    "numpy", "torch",
+    "paramiko", "bcrypt", "cryptography", "invoke", "pynacl", "cffi", "pycparser",
+):
     version = package_version(name)
     if version:
         result["packages"][name] = version
+ssh_modules = {
+    "paramiko": "paramiko",
+    "bcrypt": "bcrypt",
+    "cryptography": "cryptography",
+    "invoke": "invoke",
+    "pynacl": "nacl",
+    "cffi": "cffi",
+    "pycparser": "pycparser",
+}
+for package_name, module_name in ssh_modules.items():
+    if package_name not in result["packages"]:
+        result["sshImports"][package_name] = False
+        continue
+    try:
+        importlib.import_module(module_name)
+        result["sshImports"][package_name] = True
+    except Exception as exc:
+        result["sshImports"][package_name] = False
+        result["sshImportErrors"][package_name] = f"{type(exc).__name__}: {exc}"
+if result["sshImports"].get("paramiko"):
+    try:
+        import paramiko
+        paramiko.SSHClient()
+    except Exception as exc:
+        result["sshImports"]["paramiko"] = False
+        result["sshImportErrors"]["paramiko"] = f"{type(exc).__name__}: {exc}"
 try:
     import tkinter
     result["tkinter"] = True
@@ -81,17 +156,60 @@ print(json.dumps(result, ensure_ascii=True))
 """
 
 
+SSH_IMPORT_PROBE = """
+import importlib
+import json
+
+errors = {}
+modules = {
+    "paramiko": "paramiko",
+    "bcrypt": "bcrypt",
+    "cryptography": "cryptography",
+    "invoke": "invoke",
+    "pynacl": "nacl",
+    "cffi": "cffi",
+    "pycparser": "pycparser",
+}
+for package_name, module_name in modules.items():
+    try:
+        importlib.import_module(module_name)
+    except Exception as exc:
+        errors[package_name] = f"{type(exc).__name__}: {exc}"
+if "paramiko" not in errors:
+    try:
+        import paramiko
+        paramiko.SSHClient()
+    except Exception as exc:
+        errors["paramiko"] = f"{type(exc).__name__}: {exc}"
+print(json.dumps({"ok": not errors, "errors": errors}, ensure_ascii=True))
+"""
+
+
 @dataclass
 class PythonProbe:
     executable: Path
     version: tuple[int, int, int] | None = None
+    prefix: str = ""
+    base_prefix: str = ""
+    site_packages: list[str] = field(default_factory=list)
     packages: dict[str, str] = field(default_factory=dict)
+    ssh_imports: dict[str, bool] = field(default_factory=dict)
+    ssh_import_errors: dict[str, str] = field(default_factory=dict)
     tkinter: bool = False
+    venv_ok: bool = False
+    ensurepip_ok: bool = False
+    pip_ok: bool = False
     torch_cuda: str = ""
     cuda_available: bool = False
     cuda_devices: list[str] = field(default_factory=list)
     torch_error: str = ""
     error: str = ""
+
+
+@dataclass(frozen=True)
+class PythonCandidate:
+    path: Path
+    source: str
 
 
 @dataclass(frozen=True)
@@ -135,7 +253,39 @@ class Inspection:
         return not self.missing and self.torch.ready and not self.probe.torch_error
 
     @property
+    def core_missing(self) -> list[str]:
+        return [name for name in self.missing if name in CORE_PACKAGE_NAMES]
+
+    @property
+    def core_package_ok(self) -> bool:
+        return not self.core_missing and self.torch.ready and not self.probe.torch_error
+
+    @property
+    def has_core_packages(self) -> bool:
+        return (
+            any(name in self.probe.packages for name in CORE_PACKAGE_NAMES)
+            or bool(self.probe.torch_error)
+        )
+
+    @property
+    def install_base_ok(self) -> bool:
+        return (self.python_ok and self.tkinter_ok
+                and self.probe.venv_ok and self.probe.ensurepip_ok)
+
+    @property
+    def uses_project_venv(self) -> bool:
+        return (
+            self.python_source == "venv"
+            or _normalized_path(self.python) == _normalized_path(venv_python(self.root))
+        )
+
+    @property
     def required_ok(self) -> bool:
+        return (self.python_ok and self.tkinter_ok and self.package_ok
+                and self.models_ok and self.ui_bundle_ok)
+
+    @property
+    def launch_ok(self) -> bool:
         return (self.python_ok and self.tkinter_ok and self.package_ok
                 and self.models_ok and self.ui_bundle_ok)
 
@@ -153,10 +303,28 @@ def version_matches(version: tuple[int, ...] | None) -> bool:
 
 
 def parse_requirements(path: Path) -> dict[str, str]:
+    return _parse_requirements(Path(path), ())
+
+
+def _parse_requirements(path: Path, stack: tuple[Path, ...]) -> dict[str, str]:
+    resolved = Path(path).resolve()
+    if resolved in stack:
+        raise ValueError(f"依赖锁文件存在循环引用：{path}")
     values: dict[str, str] = {}
     for raw in Path(path).read_text(encoding="utf-8").splitlines():
         line = raw.split("#", 1)[0].strip()
-        if not line or line.startswith("-"):
+        if not line:
+            continue
+        if line.startswith("-r"):
+            if len(line) == 2 or not line[2:3].isspace():
+                raise ValueError(f"依赖锁文件格式不受支持：{line}")
+            nested = line[2:].strip().strip("\"'")
+            if not nested:
+                raise ValueError("依赖锁文件的 -r 缺少路径")
+            nested_path = Path(path).parent / nested
+            values.update(_parse_requirements(nested_path, (*stack, resolved)))
+            continue
+        if line.startswith("--extra-index-url") or line.startswith("-"):
             continue
         if "==" not in line:
             raise ValueError(f"依赖锁文件格式不受支持：{line}")
@@ -165,8 +333,52 @@ def parse_requirements(path: Path) -> dict[str, str]:
     return values
 
 
+def parse_extra_index_urls(path: Path) -> list[str]:
+    urls: list[str] = []
+    try:
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return urls
+    for raw in lines:
+        line = raw.split("#", 1)[0].strip()
+        if not line.startswith("--extra-index-url"):
+            continue
+        parts = line.split(None, 1)
+        if len(parts) == 2 and parts[1].strip() not in urls:
+            urls.append(parts[1].strip())
+    return urls
+
+
 def base_version(version: str) -> str:
     return str(version).split("+", 1)[0]
+
+
+def version_tuple(version: str) -> tuple[int, int, int] | None:
+    match = re.match(r"^\s*(\d+)(?:\.(\d+))?(?:\.(\d+))?", str(version))
+    if not match:
+        return None
+    return tuple(int(part) if part is not None else 0 for part in match.groups())
+
+
+def compatible_version(name: str, installed: str | None, expected: str) -> bool:
+    if not installed:
+        return False
+    if installed == expected:
+        return True
+    current = version_tuple(installed)
+    wanted = version_tuple(expected)
+    if current is None or wanted is None:
+        return False
+    if name == "torch":
+        return current[:2] == wanted[:2] and current >= wanted
+    if name == "numpy":
+        return (
+            (current[0] == 1 and current[1] == 26 and current >= wanted)
+            or (current[0] == 2 and current[1] == 0)
+        )
+    if name in SSH_PACKAGE_NAMES:
+        return False
+    return False
 
 
 def missing_packages(installed: dict[str, str], expected: dict[str, str]) -> list[str]:
@@ -176,11 +388,143 @@ def missing_packages(installed: dict[str, str], expected: dict[str, str]) -> lis
         if not current:
             missing.append(name)
             continue
-        wanted_value = base_version(wanted) if name == "torch" else wanted
-        current_value = base_version(current) if name == "torch" else current
-        if current_value != wanted_value:
+        if not compatible_version(name, current, wanted):
             missing.append(name)
     return missing
+
+
+def ssh_import_ok(probe: PythonProbe, name: str) -> bool:
+    if name not in probe.packages:
+        return False
+    if name in probe.ssh_imports:
+        return bool(probe.ssh_imports[name])
+    return True
+
+
+def paramiko_lock_path(root: Path = ROOT) -> Path:
+    candidate = Path(root) / "requirements-paramiko.txt"
+    return candidate if candidate.is_file() else Path(PARAMIKO_REQUIREMENTS)
+
+
+def paramiko_wheelhouse_path(root: Path = ROOT) -> Path:
+    return Path(root) / "runtime" / "wheelhouse" / "paramiko"
+
+
+def validate_bundled_paramiko(root: Path = ROOT) -> tuple[list[Path], list[str], Path, Path]:
+    lock = paramiko_lock_path(root)
+    wheelhouse = paramiko_wheelhouse_path(root)
+    wheels, problems = paramiko_wheels.validate_wheelhouse(wheelhouse, lock)
+    return wheels, problems, wheelhouse, lock
+
+
+def is_offline_install(command: list[str] | tuple[str, ...]) -> bool:
+    values = [str(part) for part in command]
+    return "--no-index" in values and "--find-links" in values
+
+
+def _path_inside(path: Path, parent: Path) -> bool:
+    try:
+        Path(path).resolve().relative_to(Path(parent).resolve())
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def external_runtime_layer_paths(
+    target_prefix: Path, source_probe: PythonProbe, *, windows: bool | None = None,
+) -> tuple[list[str], list[str]]:
+    if windows is None:
+        windows = os.name == "nt"
+    target = Path(target_prefix)
+    sys_paths: list[str] = []
+    for raw in source_probe.site_packages:
+        candidate = Path(raw)
+        if not candidate.is_dir() or _path_inside(candidate, target):
+            continue
+        value = str(candidate.resolve())
+        if value not in sys_paths:
+            sys_paths.append(value)
+    dll_directories: list[str] = []
+    if windows:
+        prefixes: list[Path] = []
+        for raw in (source_probe.prefix, source_probe.base_prefix):
+            if raw:
+                prefixes.append(Path(raw))
+        for raw in sys_paths:
+            candidate = Path(raw)
+            if candidate.name.casefold() == "site-packages":
+                prefixes.append(candidate.parent.parent)
+        for prefix in prefixes:
+            for folder in (prefix / "Library" / "bin", prefix / "DLLs", prefix):
+                try:
+                    if not folder.is_dir() or _path_inside(folder, target):
+                        continue
+                    value = str(folder.resolve())
+                except OSError:
+                    continue
+                if value not in dll_directories:
+                    dll_directories.append(value)
+    return sys_paths, dll_directories
+
+
+RUNTIME_LAYER_MODULE = """import json
+import os
+import sys
+from pathlib import Path
+
+_CONFIG = Path(__file__).with_name("qixi-external-runtime.json")
+try:
+    _PAYLOAD = json.loads(_CONFIG.read_text(encoding="utf-8"))
+except (OSError, ValueError):
+    _PAYLOAD = {}
+for _ENTRY in _PAYLOAD.get("sysPaths", []):
+    if isinstance(_ENTRY, str) and _ENTRY and _ENTRY not in sys.path:
+        sys.path.append(_ENTRY)
+if os.name == "nt":
+    _DLL_HANDLES = []
+    for _ENTRY in _PAYLOAD.get("dllDirectories", []):
+        try:
+            if isinstance(_ENTRY, str) and os.path.isdir(_ENTRY):
+                _DLL_HANDLES.append(os.add_dll_directory(_ENTRY))
+        except OSError:
+            pass
+"""
+
+
+def write_external_runtime_layer(
+    target_prefix: Path, source_probe: PythonProbe, *, windows: bool | None = None,
+) -> Path:
+    if windows is None:
+        windows = os.name == "nt"
+    target_prefix = Path(target_prefix)
+    version = source_probe.version or PYTHON_TARGET
+    if windows:
+        site_packages = target_prefix / "Lib" / "site-packages"
+    else:
+        site_packages = target_prefix / "lib" / f"python{version[0]}.{version[1]}" / "site-packages"
+    site_packages.mkdir(parents=True, exist_ok=True)
+    sys_paths, dll_directories = external_runtime_layer_paths(
+        target_prefix, source_probe, windows=windows,
+    )
+    payload = {"sysPaths": sys_paths, "dllDirectories": dll_directories}
+    config = site_packages / "qixi-external-runtime.json"
+    config.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
+    )
+    (site_packages / "qixi_runtime_layer.py").write_text(
+        RUNTIME_LAYER_MODULE, encoding="utf-8",
+    )
+    pth = site_packages / "qixi-external-runtime.pth"
+    pth.write_text("import qixi_runtime_layer\n", encoding="utf-8")
+    return pth
+
+
+def external_layer_command(target_python: str | Path, source_python: str | Path) -> list[str]:
+    return [
+        str(target_python), "-B", "-X", "utf8",
+        str(Path(__file__).resolve()),
+        "--write-external-layer", str(source_python),
+    ]
 
 
 def venv_python(root: Path = ROOT) -> Path:
@@ -189,6 +533,28 @@ def venv_python(root: Path = ROOT) -> Path:
 
 def runtime_python(root: Path = ROOT) -> Path:
     return root / ("runtime/python.exe" if os.name == "nt" else "runtime/bin/python")
+
+
+def python_in_prefix(prefix: str | Path) -> Path:
+    prefix = Path(prefix)
+    return prefix / ("python.exe" if os.name == "nt" else "bin/python")
+
+
+def pythonw_for(python: str | Path) -> Path:
+    python = Path(python)
+    if os.name == "nt":
+        candidate = python.with_name("pythonw.exe")
+        if candidate.is_file():
+            return candidate
+    return python
+
+
+def _normalized_path(path: str | Path) -> str:
+    candidate = Path(path).expanduser()
+    try:
+        return os.path.normcase(str(candidate.resolve()))
+    except OSError:
+        return os.path.normcase(str(candidate.absolute()))
 
 
 def candidate_python(
@@ -200,12 +566,279 @@ def candidate_python(
     return Path(current or sys.executable), "current"
 
 
-def probe_python(python: Path, *, run=subprocess.run) -> PythonProbe:
-    executable = Path(python)
+def parse_py_list_paths(text: str) -> list[Path]:
+    paths = []
+    for raw in str(text).splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        match = re.match(r"^-V:\S+(?:\s+\*)?\s+(.+)$", line)
+        if not match:
+            continue
+        value = match.group(1).strip()
+        if value:
+            paths.append(Path(value))
+    return paths
+
+
+def py_launcher_paths(
+    *, which=shutil.which, run=subprocess.run,
+) -> list[Path]:
+    if os.name != "nt":
+        return []
+    launcher = which("py")
+    if not launcher:
+        return []
+    for args in (["--list-paths"], ["-0p"]):
+        try:
+            completed = run(
+                [launcher, *args], capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=15,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if completed.returncode == 0:
+            paths = parse_py_list_paths(completed.stdout or "")
+            if paths:
+                return paths
     try:
         completed = run(
-            [str(executable), "-B", "-X", "utf8", "-c", PYTHON_PROBE],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90,
+            [launcher, "-3.12", "-c", "import sys; print(sys.executable)"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if completed.returncode != 0:
+        return []
+    lines = [line.strip() for line in (completed.stdout or "").splitlines() if line.strip()]
+    return [Path(lines[-1])] if lines else []
+
+
+def _read_environment_list(path: Path) -> list[Path]:
+    try:
+        lines = Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    return [Path(line.strip()) for line in lines if line.strip() and not line.strip().startswith("#")]
+
+
+def conda_python_paths(
+    *, which=shutil.which, run=subprocess.run,
+) -> list[Path]:
+    prefixes: list[Path] = []
+
+    def add_prefix(value: str | Path | None) -> None:
+        if value:
+            prefixes.append(Path(value))
+
+    add_prefix(os.environ.get("CONDA_PREFIX"))
+    home = Path.home()
+    listed_prefixes: list[Path] = []
+    for listing in (home / ".conda" / "environments.txt",):
+        for prefix in _read_environment_list(listing):
+            listed_prefixes.append(prefix)
+            add_prefix(prefix)
+
+    conda = os.environ.get("CONDA_EXE") or which("conda") or which("conda.exe")
+    if conda and not listed_prefixes:
+        command = [conda, "env", "list", "--json"]
+        if os.name == "nt" and Path(conda).suffix.lower() in {".bat", ".cmd"}:
+            command = ["cmd.exe", "/c", *command]
+        try:
+            completed = run(
+                command, capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=20,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            completed = None
+        if completed is not None and completed.returncode == 0:
+            try:
+                payload = json.loads(completed.stdout or "{}")
+            except (TypeError, ValueError, json.JSONDecodeError):
+                payload = {}
+            for prefix in payload.get("envs", []):
+                add_prefix(prefix)
+
+    if os.name == "nt":
+        roots = []
+        for env_name in ("LOCALAPPDATA", "USERPROFILE", "ProgramData"):
+            base = os.environ.get(env_name)
+            if base:
+                roots.extend([
+                    Path(base) / "miniconda3",
+                    Path(base) / "anaconda3",
+                    Path(base) / "miniforge3",
+                    Path(base) / "mambaforge",
+                ])
+        for root in roots:
+            add_prefix(root)
+            envs = root / "envs"
+            if envs.is_dir():
+                try:
+                    for child in envs.iterdir():
+                        if child.is_dir():
+                            add_prefix(child)
+                except OSError:
+                    pass
+    else:
+        for root in (
+            home / "miniconda3", home / "anaconda3",
+            home / "miniforge3", home / "mambaforge",
+            Path("/opt/conda"), Path("/opt/miniconda3"), Path("/opt/anaconda3"),
+        ):
+            add_prefix(root)
+            envs = root / "envs"
+            if envs.is_dir():
+                try:
+                    for child in envs.iterdir():
+                        if child.is_dir():
+                            add_prefix(child)
+                except OSError:
+                    pass
+
+    paths = []
+    for prefix in prefixes:
+        python = python_in_prefix(prefix)
+        if python.is_file():
+            paths.append(python)
+    return paths
+
+
+def uv_python_paths() -> list[Path]:
+    roots = []
+    configured = os.environ.get("UV_PYTHON_INSTALL_DIR")
+    if configured:
+        roots.append(Path(configured))
+    if os.name == "nt":
+        appdata = os.environ.get("APPDATA")
+        if appdata:
+            roots.append(Path(appdata) / "uv" / "python")
+    else:
+        roots.append(Path.home() / ".local" / "share" / "uv" / "python")
+    paths = []
+    for root in roots:
+        if not root.is_dir():
+            continue
+        try:
+            entries = sorted(root.glob("cpython-3.12*"))
+        except OSError:
+            continue
+        for entry in entries:
+            for candidate in (python_in_prefix(entry), entry / "bin/python3.12"):
+                if candidate.is_file():
+                    paths.append(candidate)
+                    break
+    return paths
+
+
+def common_python_paths(*, which=shutil.which) -> list[Path]:
+    paths: list[Path] = []
+    for name in ("python3.12", "python3", "python"):
+        found = which(name)
+        if found:
+            paths.append(Path(found))
+    if os.name == "nt":
+        local = os.environ.get("LOCALAPPDATA")
+        program_files = os.environ.get("ProgramFiles")
+        if local:
+            paths.append(Path(local) / "Programs" / "Python" / "Python312" / "python.exe")
+        if program_files:
+            paths.append(Path(program_files) / "Python312" / "python.exe")
+        paths.append(Path(r"C:\Python312\python.exe"))
+    else:
+        for value in ("/usr/bin/python3.12", "/usr/local/bin/python3.12"):
+            paths.append(Path(value))
+    return paths
+
+
+def discover_python_candidates(
+    root: Path = ROOT, *, current: str | Path | None = None,
+    explicit: str | Path | None = None,
+    include_external: bool = True,
+    which=shutil.which, run=subprocess.run,
+) -> list[PythonCandidate]:
+    items: list[PythonCandidate] = []
+
+    def add(path: str | Path | None, source: str) -> None:
+        if path:
+            candidate = Path(path).expanduser()
+            if candidate.is_file():
+                if _normalized_path(candidate) == _normalized_path(venv_python(root)):
+                    source = "venv"
+                items.append(PythonCandidate(candidate, source))
+
+    if explicit:
+        explicit_path = Path(explicit).expanduser()
+        if explicit_path.is_dir():
+            options = [
+                python_in_prefix(explicit_path),
+                explicit_path / "Scripts" / "python.exe",
+                explicit_path / "bin" / "python",
+            ]
+            chosen = next((path for path in options if path.is_file()), options[0])
+            add(chosen, "explicit")
+        else:
+            add(explicit_path, "explicit")
+    add(venv_python(root), "venv")
+    add(runtime_python(root), "runtime")
+    add(current or sys.executable, "current")
+    if include_external:
+        for path in py_launcher_paths(which=which, run=run):
+            add(path, "py-launcher")
+        for path in conda_python_paths(which=which, run=run):
+            add(path, "conda")
+        for path in uv_python_paths():
+            add(path, "uv")
+        for path in common_python_paths(which=which):
+            add(path, "path")
+
+    seen = set()
+    result = []
+    for candidate in items:
+        key = _normalized_path(candidate.path)
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(candidate)
+    return result
+
+
+def _python_subprocess_env(python: str | Path) -> dict[str, str]:
+    env = dict(os.environ)
+    env.pop("TCL_LIBRARY", None)
+    env.pop("TK_LIBRARY", None)
+    executable = Path(python)
+    runtime = executable.parent
+    if not (runtime / "tcl" / "tcl8.6").is_dir():
+        runtime = None
+        cfg = executable.parent.parent / "pyvenv.cfg"
+        try:
+            lines = cfg.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            lines = []
+        for line in lines:
+            if "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            if key.strip().lower() == "home":
+                candidate = Path(value.strip())
+                if (candidate / "tcl" / "tcl8.6").is_dir():
+                    runtime = candidate
+                break
+    if runtime is not None:
+        env["TCL_LIBRARY"] = str(runtime / "tcl" / "tcl8.6")
+        env["TK_LIBRARY"] = str(runtime / "tcl" / "tk8.6")
+    return env
+
+
+def probe_python(python: Path, *, run=subprocess.run) -> PythonProbe:
+    executable = Path(python)
+    env = _python_subprocess_env(executable)
+    try:
+        completed = run(
+            [str(executable), "-E", "-B", "-X", "utf8", "-c", PYTHON_PROBE],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=90, env=env,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return PythonProbe(executable=executable, error=f"{type(exc).__name__}: {exc}")
@@ -221,8 +854,25 @@ def probe_python(python: Path, *, run=subprocess.run) -> PythonProbe:
         return PythonProbe(
             executable=executable,
             version=version,
+            prefix=str(data.get("prefix") or ""),
+            base_prefix=str(data.get("basePrefix") or ""),
+            site_packages=[
+                str(value) for value in (data.get("sitePackages") or [])
+                if isinstance(value, str) and value
+            ],
             packages={str(key): str(value) for key, value in (data.get("packages") or {}).items()},
+            ssh_imports={
+                str(key): bool(value)
+                for key, value in (data.get("sshImports") or {}).items()
+            },
+            ssh_import_errors={
+                str(key): str(value)
+                for key, value in (data.get("sshImportErrors") or {}).items()
+            },
             tkinter=bool(data.get("tkinter")),
+            venv_ok=bool(data.get("venv")),
+            ensurepip_ok=bool(data.get("ensurepip")),
+            pip_ok=bool(data.get("pip")),
             torch_cuda=str(data.get("torchCuda") or ""),
             cuda_available=bool(data.get("cudaAvailable")),
             cuda_devices=[str(value) for value in (data.get("cudaDevices") or [])],
@@ -235,7 +885,7 @@ def probe_python(python: Path, *, run=subprocess.run) -> PythonProbe:
 def interpreter_version(python: Path, *, run=subprocess.run) -> tuple[int, int, int] | None:
     try:
         completed = run(
-            [str(python), "-B", "-c",
+            [str(python), "-E", "-B", "-c",
              "import sys; print('%d.%d.%d' % sys.version_info[:3])"],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,
         )
@@ -253,35 +903,66 @@ def interpreter_version(python: Path, *, run=subprocess.run) -> tuple[int, int, 
     return parts if len(parts) == 3 else None
 
 
+def interpreter_has_tkinter(python: Path, *, run=subprocess.run) -> bool:
+    env = _python_subprocess_env(python)
+    try:
+        completed = run(
+            [str(python), "-E", "-B", "-c", "import tkinter"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=15, env=env,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return completed.returncode == 0
+
+
+def interpreter_can_create_venv(python: Path, *, run=subprocess.run) -> bool:
+    env = _python_subprocess_env(python)
+    try:
+        completed = run(
+            [str(python), "-E", "-B", "-c",
+             "import importlib.util as u; "
+             "print(int(bool(u.find_spec('venv') and u.find_spec('ensurepip'))))"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=15, env=env,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return completed.returncode == 0 and (completed.stdout or "").strip().endswith("1")
+
+
 def find_python312(
-    current: str | Path, *, which=shutil.which, run=subprocess.run,
+    current: str | Path, *, root: Path = ROOT,
+    which=shutil.which, run=subprocess.run,
 ) -> Path | None:
     current_path = Path(current)
-    if version_matches(interpreter_version(current_path, run=run)):
-        return current_path
-    candidates = []
-    if os.name == "nt":
-        launcher = which("py")
-        if launcher:
-            try:
-                completed = run(
-                    [launcher, "-3.12", "-c", "import sys; print(sys.executable)"],
-                    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,
-                )
-                if completed.returncode == 0:
-                    lines = [line.strip() for line in (completed.stdout or "").splitlines() if line.strip()]
-                    if lines:
-                        candidates.append(Path(lines[-1]))
-            except (OSError, subprocess.TimeoutExpired):
-                pass
-    else:
-        executable = which("python3.12")
-        if executable:
-            candidates.append(Path(executable))
+    first_match = None
+    tkinter_match = None
+    current_version = interpreter_version(current_path, run=run)
+    if version_matches(current_version):
+        first_match = current_path
+        if interpreter_has_tkinter(current_path, run=run):
+            tkinter_match = current_path
+            if interpreter_can_create_venv(current_path, run=run):
+                return current_path
+    candidates = discover_python_candidates(
+        root, current=current_path, which=which, run=run,
+    )
     for candidate in candidates:
-        if candidate.is_file() and version_matches(interpreter_version(candidate, run=run)):
-            return candidate
-    return None
+        path = candidate.path
+        if not path.is_file() or _normalized_path(path) == _normalized_path(current_path):
+            continue
+        if not version_matches(interpreter_version(path, run=run)):
+            continue
+        if first_match is None:
+            first_match = path
+        if not interpreter_has_tkinter(path, run=run):
+            continue
+        if tkinter_match is None:
+            tkinter_match = path
+        if interpreter_can_create_venv(path, run=run):
+            return path
+    return tkinter_match or first_match
 
 
 def is_nvidia_adapter(name: str) -> bool:
@@ -419,7 +1100,8 @@ def evaluate_torch(
     force_cpu: bool = False,
 ) -> TorchStatus:
     torch_version = probe.packages.get("torch")
-    expected_base = base_version(cpu_requirements.get("torch", "2.5.0"))
+    expected = cpu_requirements.get("torch", "2.5.0")
+    expected_base = base_version(expected)
     gpu_name = nvidia[0] if nvidia else ""
     if probe.torch_error:
         return TorchStatus(
@@ -436,16 +1118,16 @@ def evaluate_torch(
         return TorchStatus(
             "needs-cpu", "尚未安装 PyTorch", ready=False, needs_install=True,
         )
-    if base_version(torch_version) != expected_base:
+    if not compatible_version("torch", torch_version, expected):
         if nvidia and not force_cpu:
             return TorchStatus(
                 "needs-cuda",
-                f"检测到 NVIDIA 显卡（{gpu_name}），但 PyTorch {torch_version} 与锁定版本 {expected_base} 不一致；建议安装 CUDA 版",
+                f"检测到 NVIDIA 显卡（{gpu_name}），当前 PyTorch {torch_version} 不在兼容范围（{expected_base}.x）；建议安装 CUDA 版",
                 ready=False, needs_install=True,
             )
         return TorchStatus(
             "wrong-version",
-            f"PyTorch {torch_version} 与锁定版本 {expected_base} 不一致",
+            f"PyTorch {torch_version} 不在兼容范围（{expected_base}.x）",
             ready=False, needs_install=True,
         )
     if nvidia and not force_cpu:
@@ -474,7 +1156,7 @@ def evaluate_torch(
     if probe.torch_cuda:
         return TorchStatus(
             "cpu",
-            f"未检测到 NVIDIA 显卡，使用 CPU（PyTorch {torch_version} CUDA 构建）",
+            f"未检测到 NVIDIA 显卡，使用 CPU（PyTorch {torch_version}，CUDA 构建）",
             ready=True, needs_install=False,
         )
     return TorchStatus(
@@ -546,6 +1228,9 @@ def inspect_environment(
     missing = missing_packages(installed, expected)
     if (torch.needs_install or torch.code in ("broken", "wrong-version")) and "torch" not in missing:
         missing.append("torch")
+    for name in SSH_PACKAGE_NAMES:
+        if name in installed and name not in missing and not ssh_import_ok(probe, name):
+            missing.append(name)
     missing = [name for name in PACKAGE_NAMES if name in missing]
     models_ok, models_detail = check_gomoku_models(MODEL_MANIFEST)
     ui_bundle_ok = UI_BUNDLE.is_file() and UI_BUNDLE.stat().st_size > 0
@@ -576,60 +1261,397 @@ def inspect_environment(
     )
 
 
+def _inspect_candidates(
+    candidates: list[PythonCandidate], *, root: Path, force_cpu: bool,
+    nvidia_adapters: list[str], node_info, npm_info, run,
+    stop_when_ready: bool = False,
+) -> list[Inspection]:
+    inspections = []
+    for candidate in candidates:
+        path = Path(candidate.path)
+        if not path.is_file():
+            continue
+        probe = probe_python(path, run=run)
+        inspections.append(inspect_environment(
+            root=root,
+            force_cpu=force_cpu,
+            python=path,
+            python_source=candidate.source,
+            probe=probe,
+            nvidia_adapters=nvidia_adapters,
+            node_info=node_info,
+            npm_info=npm_info,
+            run=run,
+        ))
+        if stop_when_ready and inspections[-1].launch_ok:
+            break
+    return inspections
+
+
+def _ready_inspection(inspections: list[Inspection]) -> Inspection | None:
+    for inspection in inspections:
+        if inspection.launch_ok:
+            return inspection
+    return None
+
+
+def select_environment(
+    *, root: Path = ROOT, current: str | Path | None = None,
+    explicit: str | Path | None = None, force_cpu: bool = False,
+    candidates: list[PythonCandidate] | None = None,
+    check_dev_tools: bool = True,
+    which=shutil.which, run=subprocess.run,
+) -> tuple[Inspection, list[Inspection]]:
+    nvidia_adapters = detect_nvidia(which=which, run=run)
+    if check_dev_tools:
+        node_info = command_info("node", which=which, run=run)
+        npm_info = command_info("npm", which=which, run=run)
+    else:
+        node_info = None
+        npm_info = None
+    inspections: list[Inspection] = []
+
+    if candidates is not None:
+        inspections.extend(_inspect_candidates(
+            candidates, root=root, force_cpu=force_cpu,
+            nvidia_adapters=nvidia_adapters, node_info=node_info,
+            npm_info=npm_info, run=run,
+        ))
+    else:
+        local = discover_python_candidates(
+            root, current=current, explicit=explicit,
+            include_external=False, which=which, run=run,
+        )
+        inspections.extend(_inspect_candidates(
+            local, root=root, force_cpu=force_cpu,
+            nvidia_adapters=nvidia_adapters, node_info=node_info,
+            npm_info=npm_info, run=run, stop_when_ready=True,
+        ))
+        ready = _ready_inspection(inspections)
+        if ready is not None:
+            return ready, inspections
+        external = discover_python_candidates(
+            root, current=current, explicit=explicit,
+            include_external=True, which=which, run=run,
+        )
+        seen = {_normalized_path(item.python) for item in inspections}
+        remaining = [
+            candidate for candidate in external
+            if _normalized_path(candidate.path) not in seen
+        ]
+        inspections.extend(_inspect_candidates(
+            remaining, root=root, force_cpu=force_cpu,
+            nvidia_adapters=nvidia_adapters, node_info=node_info,
+            npm_info=npm_info, run=run, stop_when_ready=True,
+        ))
+
+    ready = _ready_inspection(inspections)
+    if ready is not None:
+        return ready, inspections
+    for inspection in inspections:
+        if (inspection.python_source == "venv" and inspection.python_ok
+                and inspection.tkinter_ok
+                and (inspection.core_package_ok or inspection.has_core_packages)):
+            return inspection, inspections
+    for inspection in inspections:
+        if (inspection.core_package_ok and inspection.python_ok
+                and inspection.tkinter_ok):
+            return inspection, inspections
+    for inspection in inspections:
+        if (inspection.python_source == "venv" and inspection.python_ok
+                and inspection.tkinter_ok):
+            return inspection, inspections
+    for inspection in inspections:
+        if inspection.install_base_ok:
+            return inspection, inspections
+    for inspection in inspections:
+        if inspection.python_ok and inspection.tkinter_ok:
+            return inspection, inspections
+    for inspection in inspections:
+        if inspection.python_ok:
+            return inspection, inspections
+    if inspections:
+        return inspections[0], inspections
+    fallback = Path(current or sys.executable)
+    missing = inspect_environment(
+        root=root, force_cpu=force_cpu, python=fallback, python_source="current",
+        probe=PythonProbe(executable=fallback, error="未找到可用的 Python 解释器"),
+        nvidia_adapters=nvidia_adapters, node_info=node_info, npm_info=npm_info,
+        run=run,
+    )
+    return missing, [missing]
+
+
+def launch_interpreter(
+    python: str | Path, *, source: str = "venv", root: Path = ROOT,
+) -> int:
+    python = Path(python)
+    executable = pythonw_for(python)
+    env = dict(os.environ)
+    for name in ("PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP"):
+        env.pop(name, None)
+    runtime = root / "runtime"
+    if uses_runtime_tcl(python, source=source, root=root):
+        env["TCL_LIBRARY"] = str(runtime / "tcl" / "tcl8.6")
+        env["TK_LIBRARY"] = str(runtime / "tcl" / "tk8.6")
+    else:
+        env.pop("TCL_LIBRARY", None)
+        env.pop("TK_LIBRARY", None)
+    command = [str(executable), "-E", "-B", "-X", "utf8", "desk.py"]
+    options = {
+        "cwd": str(root / "app"),
+        "env": env,
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+    }
+    if os.name == "nt":
+        flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        flags |= getattr(subprocess, "DETACHED_PROCESS", 0)
+        if executable.name.lower() != "pythonw.exe":
+            flags |= getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        options["creationflags"] = flags
+    else:
+        options["start_new_session"] = True
+    process = subprocess.Popen(command, **options)
+    return int(process.pid)
+
+
+def uses_runtime_tcl(
+    python: str | Path, *, source: str = "venv", root: Path = ROOT,
+) -> bool:
+    if source == "runtime":
+        return True
+    if source != "venv":
+        return False
+    runtime = root / "runtime"
+    try:
+        cfg = (root / ".venv" / "pyvenv.cfg").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return str(runtime.resolve()).casefold() in cfg.casefold()
+
+
+def launch_app(inspection: Inspection, *, root: Path = ROOT) -> int:
+    return launch_interpreter(
+        inspection.python, source=inspection.python_source, root=root,
+    )
+
+
+def _core_install_command(
+    target: str, requirements_path: Path, expected: dict[str, str], names: list[str],
+) -> list[str]:
+    selected = [name for name in names if name in expected]
+    if not selected:
+        return []
+    command = [target, "-m", "pip", "install"]
+    if "torch" in selected:
+        for url in parse_extra_index_urls(requirements_path):
+            command.extend(["--extra-index-url", url])
+    command.extend(f"{name}=={expected[name]}" for name in selected)
+    return command
+
+
+def _ssh_install_command(target: str, root: Path) -> tuple[list[str] | None, str]:
+    wheels, problems, wheelhouse, lock = validate_bundled_paramiko(root)
+    if wheels and not problems:
+        return [
+            target, "-m", "pip", "install",
+            "--no-index",
+            "--find-links", str(wheelhouse),
+            "--only-binary=:all:",
+            "--ignore-installed",
+            "-r", str(lock),
+        ], ""
+    release_tree = (Path(root) / "release-profile.json").is_file()
+    if release_tree or wheelhouse.exists():
+        detail = "；".join(problems) or "未找到锁定的离线 wheel"
+        return None, "随包 Paramiko 离线依赖不完整：" + detail
+    if not Path(lock).is_file():
+        return None, "缺少 requirements-paramiko.txt"
+    return [target, "-m", "pip", "install", "-r", str(lock)], ""
+
+
+def forced_ssh_install_command(
+    target_python: str | Path, root: Path = ROOT,
+) -> list[str] | None:
+    wheels, problems, wheelhouse, lock = validate_bundled_paramiko(root)
+    if problems or not wheels:
+        return None
+    return [
+        str(target_python), "-m", "pip", "install",
+        "--no-index",
+        "--find-links", str(wheelhouse),
+        "--only-binary=:all:",
+        "--force-reinstall",
+        "-r", str(lock),
+    ]
+
+
+def verify_ssh_stack(
+    python: str | Path, *, run=subprocess.run,
+) -> tuple[bool, dict[str, str]]:
+    executable = Path(python)
+    if not executable.is_file():
+        return False, {"python": f"目标解释器不存在：{executable}"}
+    env = _python_subprocess_env(executable)
+    try:
+        completed = run(
+            [str(executable), "-E", "-B", "-X", "utf8", "-c", SSH_IMPORT_PROBE],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=60, env=env,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, {"python": f"{type(exc).__name__}: {exc}"}
+    lines = [line.strip() for line in (completed.stdout or "").splitlines() if line.strip()]
+    if completed.returncode != 0 or not lines:
+        detail = [line.strip() for line in (completed.stderr or "").splitlines() if line.strip()]
+        return False, {"python": detail[-1] if detail else f"退出码 {completed.returncode}"}
+    try:
+        data = json.loads(lines[-1])
+    except (TypeError, ValueError, json.JSONDecodeError) as exc:
+        return False, {"python": f"导入验证输出无效：{exc}"}
+    errors = {
+        str(key): str(value)
+        for key, value in (data.get("errors") or {}).items()
+    }
+    if data.get("ok") and not errors:
+        return True, {}
+    return False, errors or {"ssh": "Paramiko 导入验证未通过"}
+
+
+def _missing_by_group(
+    names: list[str],
+) -> tuple[list[str], list[str]]:
+    core_names = [name for name in names if name in CORE_PACKAGE_NAMES]
+    ssh_names = [name for name in names if name in SSH_PACKAGE_NAMES]
+    return core_names, ssh_names
+
+
 def build_install_plan(
     inspection: Inspection, *, root: Path = ROOT, base_python: str | Path | None = None,
 ) -> tuple[list[list[str]], str]:
     driver_error = "CUDA 版 PyTorch 已安装但显卡驱动不可用；请更新 NVIDIA 驱动，或加 --cpu 使用 CPU。"
+    if inspection.torch.code == "driver":
+        return [], driver_error
+    missing_assets = []
+    if not inspection.models_ok:
+        missing_assets.append(
+            f"内置五子棋权重不完整（{inspection.models_detail}），"
+            "请恢复 app/models/gomoku-checkpoints/ 下的跟踪文件"
+        )
+    if not inspection.ui_bundle_ok:
+        missing_assets.append(
+            "缺少 app/ui/glisse-controls.js，请恢复跟踪文件或运行 npm.cmd --prefix app/ui run build"
+        )
+    if missing_assets:
+        return [], "；".join(missing_assets)
+    requirements = CUDA_REQUIREMENTS if inspection.use_cuda else CPU_REQUIREMENTS
     if inspection.python_source == "venv":
         if not inspection.python_ok:
             return [], "项目 .venv 的 Python 不是 3.12；请将 .venv 移到回收站后重新运行 py -3.12 -B -X utf8 tools/check_env.py --install。"
         if not inspection.tkinter_ok:
             return [], "项目 .venv 缺少 Tcl/Tk；请重新创建包含 Tcl/Tk 的 CPython 3.12 虚拟环境。"
-        if inspection.torch.code == "driver":
-            return [], driver_error
         target = str(inspection.python)
-        if inspection.torch.needs_install or "torch" in inspection.missing:
-            requirements = CUDA_REQUIREMENTS if inspection.use_cuda else CPU_REQUIREMENTS
-            return [[target, "-m", "pip", "install", "-r", str(requirements)]], ""
-        if inspection.missing:
-            specs = [f"{name}=={inspection.expected[name]}" for name in inspection.missing]
-            return [[target, "-m", "pip", "install", *specs]], ""
-        return [], ""
+        commands = []
+        if not inspection.probe.pip_ok:
+            if not inspection.probe.ensurepip_ok:
+                return [], "项目 .venv 缺少 pip/ensurepip；请将 .venv 移到回收站后重新安装。"
+            commands.append([target, "-m", "ensurepip"])
+        core_missing, ssh_missing = _missing_by_group(inspection.missing)
+        if ("torch" in core_missing or inspection.torch.needs_install
+                or inspection.torch.code in ("broken", "wrong-version")):
+            commands.append(_core_install_command(
+                target, requirements, inspection.expected, list(CORE_PACKAGE_NAMES),
+            ))
+        elif core_missing:
+            commands.append(_core_install_command(
+                target, requirements, inspection.expected, core_missing,
+            ))
+        if ssh_missing:
+            ssh_command, error = _ssh_install_command(target, root)
+            if error:
+                return [], error
+            if ssh_command:
+                commands.append(ssh_command)
+        return [command for command in commands if command], ""
     if inspection.required_ok:
         return [], ""
-    if inspection.python_source == "runtime":
-        return [], "离线运行时不完整；请重新解压完整离线包，或在开发环境运行 py -3.12 -B -X utf8 tools/check_env.py --install。"
-    if inspection.torch.code == "driver":
-        return [], driver_error
-    python_ready = (
-        not inspection.probe.error
-        and inspection.python_ok
-        and inspection.tkinter_ok
-        and inspection.package_ok
-    )
-    if python_ready:
-        missing_assets = []
-        if not inspection.models_ok:
-            missing_assets.append(
-                f"内置五子棋权重不完整（{inspection.models_detail}），"
-                "请恢复 app/models/gomoku-checkpoints/ 下的跟踪文件"
-            )
-        if not inspection.ui_bundle_ok:
-            missing_assets.append(
-                "缺少 app/ui/glisse-controls.js，请恢复跟踪文件或运行 npm.cmd --prefix app/ui run build"
-            )
-        return [], "；".join(missing_assets)
+    if inspection.python_source == "runtime" and not inspection.install_base_ok:
+        return [], "随包轻量运行环境缺少 Tcl/Tk、venv 或 ensurepip；请补齐 runtime 后重新构建，或安装 CPython 3.12。"
     if version_matches(inspection.probe.version) and not inspection.probe.tkinter:
         return [], "当前 Python 缺少 Tcl/Tk；请安装包含 Tcl/Tk 的 CPython 3.12。"
     target = venv_python(root)
+    reuse_external_core = bool(
+        inspection.core_package_ok
+        and inspection.python_source != "venv"
+        and inspection.python_ok and inspection.tkinter_ok
+    )
+    if target.is_file():
+        existing = probe_python(target)
+        if (not existing.error and version_matches(existing.version)
+                and existing.tkinter and (existing.pip_ok or existing.ensurepip_ok)):
+            commands = []
+            if not existing.pip_ok:
+                commands.append([str(target), "-m", "ensurepip"])
+            existing_has_core = (
+                any(name in existing.packages for name in CORE_PACKAGE_NAMES)
+                or bool(existing.torch_error)
+            )
+            if reuse_external_core and not existing_has_core:
+                commands.append(external_layer_command(target, inspection.python))
+                ssh_command, error = _ssh_install_command(str(target), root)
+                if error:
+                    return [], error
+                if ssh_command:
+                    commands.append(ssh_command)
+                return commands, ""
+            existing_missing = missing_packages(existing.packages, inspection.expected)
+            core_missing, ssh_missing = _missing_by_group(existing_missing)
+            existing_torch = evaluate_torch(
+                existing, inspection.nvidia, parse_requirements(CPU_REQUIREMENTS),
+                force_cpu=inspection.force_cpu,
+            )
+            if ("torch" in core_missing or existing_torch.needs_install
+                    or existing_torch.code in ("broken", "wrong-version")):
+                commands.append(_core_install_command(
+                    str(target), requirements, inspection.expected, list(CORE_PACKAGE_NAMES),
+                ))
+            elif core_missing:
+                commands.append(_core_install_command(
+                    str(target), requirements, inspection.expected, core_missing,
+                ))
+            if ssh_missing:
+                ssh_command, error = _ssh_install_command(str(target), root)
+                if error:
+                    return [], error
+                if ssh_command:
+                    commands.append(ssh_command)
+            return [command for command in commands if command], ""
+        return [], "项目 .venv 不可用；请将 .venv 移到回收站后重新运行 py -3.12 -B -X utf8 tools/check_env.py --install。"
+    if (root / ".venv").exists():
+        return [], "项目 .venv 不完整或不可用；请将 .venv 移到回收站后重新运行 py -3.12 -B -X utf8 tools/check_env.py --install。"
     interpreter = find_python312(base_python or inspection.python)
     if interpreter is None:
         return [], "未找到 CPython 3.12；请先安装 CPython 3.12，再运行 py -3.12 -B -X utf8 tools/check_env.py --install。"
-    requirements = CUDA_REQUIREMENTS if inspection.use_cuda else CPU_REQUIREMENTS
-    return [
-        [str(interpreter), "-m", "venv", str(root / ".venv")],
-        [str(target), "-m", "pip", "install", "-r", str(requirements)],
-    ], ""
+    commands = [[str(interpreter), "-m", "venv", str(root / ".venv")]]
+    if reuse_external_core:
+        commands.append(external_layer_command(target, inspection.python))
+    else:
+        core_command = _core_install_command(
+            str(target), requirements, inspection.expected, list(CORE_PACKAGE_NAMES),
+        )
+        if core_command:
+            commands.append(core_command)
+    _, ssh_missing = _missing_by_group(inspection.missing)
+    if ssh_missing or reuse_external_core:
+        ssh_command, error = _ssh_install_command(str(target), root)
+        if error:
+            return [], error
+        if ssh_command:
+            commands.append(ssh_command)
+    return commands, ""
 
 
 def format_command(command: list[str]) -> str:
@@ -647,14 +1669,23 @@ def _display_path(path: Path, root: Path = ROOT) -> str:
 
 
 def _package_labels(names: list[str], use_cuda: bool) -> list[str]:
-    labels = {"numpy": "NumPy", "torch": "PyTorch（CUDA 版）" if use_cuda else "PyTorch",
-              "paramiko": "Paramiko"}
+    labels = {
+        "numpy": "NumPy",
+        "torch": "PyTorch（CUDA 版）" if use_cuda else "PyTorch",
+        "paramiko": "Paramiko",
+        "bcrypt": "bcrypt",
+        "cryptography": "cryptography",
+        "invoke": "invoke",
+        "pynacl": "PyNaCl",
+        "cffi": "cffi",
+        "pycparser": "pycparser",
+    }
     return [labels.get(name, name) for name in names]
 
 
 def render_report(
     inspection: Inspection, *, out=None, install_commands=(),
-    install_error: str = "",
+    install_error: str = "", candidate_count: int | None = None,
 ) -> None:
     out = out or sys.stdout
 
@@ -662,7 +1693,16 @@ def render_report(
         print(f"[{level}] {title}" + (f"  {detail}" if detail else ""), file=out)
 
     print("棋习开发环境检查", file=out)
-    source_labels = {"venv": "项目 .venv", "runtime": "离线 runtime", "current": "当前解释器"}
+    source_labels = {
+        "venv": "项目 .venv",
+        "runtime": "随包轻量 runtime",
+        "current": "当前解释器",
+        "explicit": "显式指定",
+        "py-launcher": "py 启动器",
+        "conda": "Conda 环境",
+        "uv": "uv 环境",
+        "path": "PATH 环境",
+    }
     if inspection.probe.error:
         status("缺失", "Python 运行时",
                f"{inspection.python} · {inspection.probe.error}")
@@ -677,9 +1717,11 @@ def render_report(
                    f"需要 CPython 3.12；当前 {inspection.python}（{source_label}）")
         status("完成" if inspection.tkinter_ok else "缺失", "Tcl/Tk",
                "tkinter 可用" if inspection.tkinter_ok else "当前 Python 缺少 tkinter")
-        if inspection.python_source == "current" and inspection.python_ok:
+        if inspection.python_source not in ("venv", "runtime") and inspection.python_ok:
             status("提示", "解释器复用",
-                   "当前复用本机 Python 3.12，不重复创建 .venv；启动脚本也可直接复用该环境")
+                   f"复用本机 Python 3.12（{source_label}），不修改该环境")
+    if candidate_count and candidate_count > 1:
+        status("提示", "候选环境", f"共发现 {candidate_count} 个候选解释器，已选择上述环境")
 
     if inspection.package_ok:
         versions = []
@@ -689,7 +1731,12 @@ def render_report(
         status("完成", "Python 依赖", "、".join(versions))
     else:
         missing_labels = _package_labels(inspection.missing, inspection.use_cuda)
-        detail = "缺少或需更新：" + ("、".join(missing_labels) if missing_labels else "PyTorch 环境未就绪")
+        import_failed = any(
+            name in inspection.missing and name in inspection.probe.ssh_import_errors
+            for name in inspection.missing
+        )
+        prefix = "缺少、版本不兼容或无法导入：" if import_failed else "缺少或需更新："
+        detail = prefix + ("、".join(missing_labels) if missing_labels else "PyTorch 环境未就绪")
         status("缺失", "Python 依赖", detail)
         if inspection.probe.packages:
             installed = "、".join(
@@ -698,6 +1745,18 @@ def render_report(
             )
             if installed:
                 print(f"       当前已安装：{installed}", file=out)
+        if (inspection.python_source not in ("venv", "runtime")
+                and inspection.python_ok and inspection.tkinter_ok):
+            print("       当前外部环境只读复用；补齐依赖将安装到项目 .venv，不修改该环境。",
+                  file=out)
+        for name, error in inspection.probe.ssh_import_errors.items():
+            if name in inspection.missing:
+                print(f"       SSH 导入失败：{name} · {error}", file=out)
+    if (not inspection.uses_project_venv and inspection.python_ok
+            and inspection.tkinter_ok and inspection.core_package_ok
+            and not inspection.package_ok):
+        status("提示", "项目环境隔离",
+               "外部环境只读复用 NumPy/PyTorch；缺失、版本不兼容或无法导入的 Paramiko 依赖从随包离线 wheel 安装到项目 .venv。")
 
     if inspection.torch.ready:
         status("完成", "本地算力", inspection.torch.message)
@@ -737,18 +1796,22 @@ def render_report(
         python_label = str(inspection.python)
         setup_command = [python_label, "-B", "-X", "utf8", str(APP_DIR / "setup_katago.py")]
         print(f"       安装入口：{format_command(setup_command)}", file=out)
-        print("       说明：app/setup_katago.py 安装 OpenCL 开发引擎；离线包请按 app/第三方说明.txt 准备 CPU Eigen 资源。",
+        print("       说明：app/setup_katago.py 安装 OpenCL 开发引擎；发布包请按 app/第三方说明.txt 准备 CPU Eigen 资源。",
               file=out)
 
     if install_error:
         status("缺失", "安装操作", install_error)
     elif install_commands:
+        offline_install = any(is_offline_install(command) for command in install_commands)
         cuda_install = inspection.use_cuda and any(
-            "requirements-cuda.txt" in str(part)
+            "requirements-cuda.txt" in str(part) or str(part).startswith("torch==")
             for command in install_commands for part in command
         )
         if cuda_install:
             print("       安装 CUDA 版 PyTorch wheel 约 2.34 GB，首次安装需要联网并留足磁盘空间。",
+                  file=out)
+        if offline_install:
+            print("       Paramiko 及依赖将从随包离线 wheel 安装到项目虚拟环境 .venv，不访问网络。",
                   file=out)
         print("       安装到项目虚拟环境 .venv：", file=out)
         for command in install_commands:
@@ -758,7 +1821,7 @@ def render_report(
         npm_command = "npm.cmd --prefix app/ui ci" if os.name == "nt" else "npm --prefix app/ui ci"
         print(f"[提示] 如需修改 app/ui/components.jsx，先执行：{npm_command}", file=out)
 
-    if inspection.required_ok:
+    if inspection.launch_ok:
         status("完成", "检查结果", "必需项已就绪。")
     else:
         status("缺失", "检查结果", "必需项尚未全部就绪。")
@@ -766,34 +1829,81 @@ def render_report(
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="检测棋习本机开发环境，必要时安装 Python 依赖到项目 .venv。")
+    parser.add_argument("--python",
+                        help="指定用于检测和复用的 Python 解释器路径，也可设置 QIXI_PYTHON")
     parser.add_argument("--install", action="store_true",
                         help="缺少 Python 依赖时直接安装到项目 .venv")
     parser.add_argument("--cpu", action="store_true",
                         help="即使检测到 NVIDIA 显卡也使用 CPU 版 PyTorch")
     parser.add_argument("--no-prompt", action="store_true",
                         help="只报告，不询问是否安装")
+    parser.add_argument("--launch", action="store_true",
+                        help="选择可用的本机或项目环境并启动棋习")
+    parser.add_argument("--write-external-layer", metavar="SOURCE_PYTHON",
+                        help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
-    inspection = inspect_environment(force_cpu=args.cpu)
+    if args.write_external_layer:
+        source = Path(args.write_external_layer).expanduser()
+        if not source.is_file():
+            print(f"外部 Python 解释器不存在：{source}", file=sys.stderr)
+            return 1
+        source_probe = probe_python(source)
+        if source_probe.error or not version_matches(source_probe.version):
+            print("外部 Python 3.12 环境不可用，无法复用其 NumPy/PyTorch。", file=sys.stderr)
+            return 1
+        if _normalized_path(sys.prefix) == _normalized_path(sys.base_prefix):
+            print("外部环境层只能由项目 .venv 的 Python 写入。", file=sys.stderr)
+            return 1
+        write_external_runtime_layer(Path(sys.prefix), source_probe)
+        return 0
+    explicit = args.python or os.environ.get("QIXI_PYTHON")
+    if explicit:
+        explicit_path = Path(explicit).expanduser()
+        if not explicit_path.exists():
+            print(f"指定的 Python 解释器不存在：{explicit}", file=sys.stderr)
+            return 1
+    inspection, candidates = select_environment(
+        explicit=explicit, force_cpu=args.cpu,
+        check_dev_tools=not args.launch,
+    )
+    if args.launch:
+        if inspection.launch_ok:
+            try:
+                launch_app(inspection)
+            except OSError as exc:
+                print(f"启动失败：{exc}", file=sys.stderr)
+                return 1
+            return 0
+        install_commands, install_error = build_install_plan(inspection)
+        render_report(
+            inspection,
+            install_commands=install_commands,
+            install_error=install_error,
+            candidate_count=len(candidates),
+        )
+        return 1
     install_commands: list[list[str]] = []
     install_error = ""
-    if inspection.needs_install or not inspection.required_ok:
+    if inspection.needs_install or not inspection.launch_ok:
         install_commands, install_error = build_install_plan(inspection)
     render_report(
         inspection,
         install_commands=install_commands,
         install_error=install_error,
+        candidate_count=len(candidates),
     )
     if not install_commands:
-        return 0 if inspection.required_ok else 1
+        return 0 if inspection.launch_ok else 1
     proceed = args.install
     if not proceed and not args.no_prompt and sys.stdin.isatty():
         try:
-            answer = input("是否现在安装到项目 .venv？[y/N] ").strip().lower()
+            prompt = "是否现在安装到项目 .venv？[y/N] "
+            answer = input(prompt).strip().lower()
         except EOFError:
             answer = ""
         proceed = answer in ("y", "yes", "是")
     if not proceed:
-        return 0 if inspection.required_ok else 1
+        return 0 if inspection.launch_ok else 1
     for command in install_commands:
         print(f"$ {format_command(command)}", flush=True)
         try:
@@ -801,9 +1911,27 @@ def main(argv=None) -> int:
         except (OSError, subprocess.CalledProcessError) as exc:
             print(f"安装失败：{exc}", file=sys.stderr)
             return 1
-    updated = inspect_environment(force_cpu=args.cpu)
-    render_report(updated)
-    return 0 if updated.required_ok else 1
+    target_python = venv_python(ROOT)
+    if target_python.is_file():
+        ok, ssh_errors = verify_ssh_stack(target_python)
+        if not ok:
+            retry = forced_ssh_install_command(target_python, ROOT)
+            if retry is not None:
+                print("目标 .venv 的 Paramiko 导入校验失败，正在使用随包完整 SSH 依赖覆盖…",
+                      flush=True)
+                try:
+                    subprocess.run(retry, cwd=ROOT, check=True)
+                except (OSError, subprocess.CalledProcessError) as exc:
+                    print(f"强制覆盖 SSH 依赖失败：{exc}", file=sys.stderr)
+                    return 1
+                ok, ssh_errors = verify_ssh_stack(target_python)
+        if not ok:
+            detail = "；".join(f"{name}: {error}" for name, error in ssh_errors.items())
+            print(f"目标 .venv 的 Paramiko 导入校验未通过：{detail}", file=sys.stderr)
+            return 1
+    updated, updated_candidates = select_environment(force_cpu=args.cpu)
+    render_report(updated, candidate_count=len(updated_candidates))
+    return 0 if updated.launch_ok else 1
 
 
 if __name__ == "__main__":

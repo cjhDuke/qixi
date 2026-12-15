@@ -1281,10 +1281,26 @@ class Training:
                                                   target_games=GAMES)
         if result is None:
             return None
+        finished_at = time.monotonic()
         samples = {int(size): list(items) for size, items in
                    (result.get("samples") or {}).items() if items}
-        self._learning(stage="samples",
-                       positions=sum(len(items) for items in samples.values()))
+        final_positions = sum(len(items) for items in samples.values())
+        with self.lock:
+            self.state["learning"] = {
+                **(self.state["learning"] or {}),
+                "stage": "samples", "positions": final_positions,
+            }
+            learner_state = self.state.get("learner")
+            if learner_state is not None:
+                generated = int(base_learner.get("generatedPositions", 0) or 0) + final_positions
+                seconds = (float(base_learner.get("selfPlaySeconds", 0) or 0)
+                           + finished_at - round_started)
+                self.state["learner"] = {
+                    **learner_state,
+                    "generatedPositions": generated,
+                    "selfPlaySeconds": seconds,
+                    "positionsPerSecond": generated / seconds if seconds else None,
+                }
         counts = {int(size): int(count or 0) for size, count in
                   (result.get("gamesBySize") or {}).items()}
         health = result.get("health") or {
