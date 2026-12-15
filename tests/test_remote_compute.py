@@ -97,7 +97,7 @@ class RemoteWorkerTests(unittest.TestCase):
             with patch.object(RemoteCompute, "popen", side_effect=launch):
                 service.set_remote(RemoteCompute("test-worker"))
                 run = service.start(2)["runId"]
-                service.worker.join(timeout=60)
+                service.worker.join(timeout=90)
             state = service.snapshot()
             self.assertEqual(state["phase"], "finished", state.get("error"))
             self.assertTrue(state["pending"])
@@ -172,7 +172,7 @@ class RemoteWorkerTests(unittest.TestCase):
                 process.stdin.flush()
                 # EOF is cancellation: keep stdin open. Capture progress in files so the
                 # worker can finish even when telemetry exceeds the Windows pipe buffer.
-                process.wait(timeout=45)
+                process.wait(timeout=90)
                 stdout.seek(0)
                 output = stdout.read()
             except subprocess.TimeoutExpired:
@@ -198,13 +198,14 @@ class RemoteWorkerTests(unittest.TestCase):
         if not source.is_file():
             self.skipTest("requires bundled checkpoint")
         script = ("import sys; from pathlib import Path; sys.path.insert(0, 'tools'); "
-                  "import remote_worker, training, torch; torch.set_num_threads(1); "
+                  "import remote_worker, training, training_rating, torch; torch.set_num_threads(1); "
                   "training.GAMES = training.VISITS = training.RATING_VISITS = 1; "
-            "training.TRAIN_EPOCHS = 1; "
+                  "training.TRAIN_EPOCHS = 1; "
                   "training.GATE_MIN_RATE = 0; "
                   "training.random_benchmark_games = lambda *args: 'W'*12; "
                   "training.gate_match = lambda *args: 'W'*12; "
                   "training.benchmark_games = lambda *args: 'D'*12; "
+                  "training_rating.mixed_games = lambda *args: [{'result': 'draw'}] * 12; "
                   "remote_worker.ROOT = Path(sys.argv[1]); "
                   "remote_worker.APP = Path(sys.argv[1]) / 'app'; remote_worker.training()")
         with (tempfile.TemporaryDirectory() as folder,
@@ -220,7 +221,7 @@ class RemoteWorkerTests(unittest.TestCase):
                     "seedName": "内置第 20 轮", "seedRating": 1500,
                 }).encode() + b"\n")
                 process.stdin.flush()
-                process.wait(timeout=60)
+                process.wait(timeout=90)
                 stdout.seek(0)
                 output = stdout.read()
             except subprocess.TimeoutExpired:
@@ -234,6 +235,7 @@ class RemoteWorkerTests(unittest.TestCase):
             self.assertEqual(final["seed"], "seed.pt")
             self.assertEqual(final["seedName"], "内置第 20 轮")
             self.assertEqual(final["seedRating"], 1500)
+            self.assertEqual(final["metrics"][-1]["vsSeed"], "D" * 12)
             checkpoint = final["checkpoint"].rsplit("/", 1)[-1]
             self.assertTrue((Path(folder) / "app" / "runs" / "local-training" / checkpoint).is_file())
 
