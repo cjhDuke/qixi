@@ -3,6 +3,7 @@
 /runtime/
 /dist/
 /work/
+/.qixi-launcher.txt
 
 # Remote worker local binaries and generated contribution data
 /bin/

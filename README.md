@@ -6,7 +6,7 @@
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6?logo=windows&logoColor=white)](https://github.com/cjhDuke/qixi/releases)
 [![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](docs/development.md)
-[![PyTorch](https://img.shields.io/badge/PyTorch-CPU%20Offline-EE4C2C?logo=pytorch&logoColor=white)](docs/architecture.md)
+[![PyTorch](https://img.shields.io/badge/PyTorch-CPU%20%2F%20CUDA-EE4C2C?logo=pytorch&logoColor=white)](docs/architecture.md)
 [![Engine](https://img.shields.io/badge/Go%20Engine-KataGo-2E7D32)](docs/development.md)
 [![Release](https://img.shields.io/badge/Release-v0.7.0-9C4D34)](docs/releases/v0.7.0.md)
 [![Tests](https://img.shields.io/badge/Tests-340%2B%20passing-2EA44F)](tests/)
@@ -17,7 +17,7 @@
 
 ---
 
-**棋习（Qixi）** 是一款专为课程学习、算法演示与棋类训练打造的 **Windows x64 全离线桌面应用**。它将 **人机对弈**、**实时双胜率追踪**、**渐进式 AI 教练**、**复盘候选热力图** 与 **本地棋谱库** 整合在同一个温润宣纸风格的 Liquid Glass 窗口中，完成安装后**无需联网、无需 API Key** 即可畅享完整功能。
+**棋习（Qixi）** 是一款专为课程学习、算法演示与棋类训练打造的 **Windows x64 桌面应用**。它将 **人机对弈**、**实时双胜率追踪**、**渐进式 AI 教练**、**复盘候选热力图** 与 **本地棋谱库** 整合在同一个温润宣纸风格的 Liquid Glass 窗口中，首次补齐 PyTorch 依赖后即可**无需联网、无需 API Key** 使用完整功能。
 
 ## 🖼 界面一览
 
@@ -115,12 +115,16 @@ flowchart LR
 
 ## 🚀 快速上手
 
-### 方式一：直接运行 Windows 离线版（推荐）
+### 方式一：直接运行 Windows 发布包（推荐）
 
-1. 前往 [GitHub Releases](https://github.com/cjhDuke/qixi/releases) 下载最新版本的 Windows x64 离线包 ZIP（若当次为源码发布，请按下方方式二运行）。
-2. 将压缩包**完整解压**到任意本地目录（保持启动脚本、`app/` 与 `runtime/` 相对位置不变）。
-3. 双击 **`启动棋习.vbs`** 即可启动（无命令行黑框）；若系统禁用了 Windows Script Host，可双击 **`备用启动.cmd`**。
-4. 更多说明见根目录 [先读我.txt](先读我.txt)。
+1. 前往 [GitHub Releases](https://github.com/cjhDuke/qixi/releases) 下载最新版本的 Windows x64 发布包（若当次为源码发布，请按下方方式二运行）：
+   - `棋习-Windows-x64-CPU版.zip`：适合没有 NVIDIA 显卡或不需要 CUDA 运行库的电脑，缺失时自动准备 CPU 版 PyTorch；已有的兼容 PyTorch 环境会直接复用。
+   - `棋习-Windows-x64-NVIDIA版.zip`：适合有 NVIDIA 显卡的电脑，优先复用本机已有的兼容 CUDA 环境，缺失时自动准备 CUDA 版 PyTorch。
+   两个包都内置轻量 CPython 3.12（含 Tcl/Tk、venv、ensurepip 与 pip 引导）、KataGo CPU Eigen、围棋网络、三档五子棋权重、题库、已编译界面，以及锁定的 Paramiko 及传递依赖离线 wheel；不打包 PyTorch、CUDA/cuDNN 大运行库。
+2. 将压缩包**完整解压**到任意本地目录（保持启动脚本、`app/`、`runtime/` 与同目录资源相对位置不变）。
+3. 首次双击 **`启动棋习.vbs`**：先显示环境检测窗口。当前选定环境（包括项目 `.venv`、Conda、uv、PATH 等）已有版本兼容且能实际导入的 Python 3.12、PyTorch、NumPy、Paramiko 及依赖时直接复用，不重复安装。Paramiko 缺失、版本不兼容或导入失败时，从随包离线 wheel 安装到项目 `.venv`，不访问网络并显示逐文件安装进度；如果外部环境已有兼容 NumPy/PyTorch，则通过项目 `.venv` 中的受控环境层只读复用，不修改外部环境。安装后会实际导入验证目标 `.venv`，失败时用随包完整 SSH 依赖栈强制覆盖。缺少 PyTorch 时才需要联网（CPU 版约 200 MB，CUDA 版约 2.34 GB）。NVIDIA 版在未检测到显卡或驱动不可用时，会提示改用 CPU 版或选择 CPU 模式继续。
+4. 首次启动或安装成功后写入 `.qixi-launcher.txt`，之后双击启动会直接打开棋习，不再重复检测。若要重新检测环境，把 `.qixi-launcher.txt` 移到 Windows 回收站后再启动。系统禁用 Windows Script Host 时，可双击 **`备用启动.cmd`**。
+5. 更多说明见根目录 [先读我.txt](先读我.txt)。
 
 ### 方式二：从源码运行
 
@@ -135,8 +139,8 @@ py -3.12 -B -X utf8 tools/check_env.py --install
 ```
 
 > **提示**
-> - 仓库只提交轻量、项目专用的资产：题库与许可、已打包的界面组件、配置、依赖锁文件和三档内置五子棋权重。Python 虚拟环境、PyTorch、`node_modules`、KataGo、离线 runtime 与 `dist/` 不进入 Git。
-> - `tools/check_env.py` 会优先复用项目 `.venv`、离线 `runtime` 或本机 Python 3.12，只在缺少依赖时安装到 `.venv`；没有 NVIDIA 显卡默认 CPU 版 PyTorch，检测到 NVIDIA 显卡时安装 CUDA 版。
+> - 仓库只提交轻量、项目专用的资产：题库与许可、已打包的界面组件、配置、依赖锁文件和三档内置五子棋权重。Python 虚拟环境、PyTorch/CUDA、`node_modules`、KataGo、随包 `runtime/` 与 `dist/` 不进入 Git。
+> - `tools/first_run.py` 是发布包首次启动的图形引导：检测已有 Python 3.12/PyTorch/Paramiko 环境，版本兼容且实际可导入时直接复用，缺失、不兼容或导入失败时自动安装到项目 `.venv`，提供下载与离线安装进度、导入验证、失败覆盖重试与 `.qixi-launcher.txt` 就绪标记。两个发布包均携带 `requirements-paramiko.txt` 锁定的离线 wheel 作为兜底。`tools/check_env.py` 提供同一套发现与安装计划，也支持 `--python 路径` 或 `QIXI_PYTHON` 指定环境；外部 Conda、uv、PATH 环境不会被写入依赖。
 > - 检查通过后双击 `启动棋习.vbs`，或使用检测结果选中的解释器运行 `app\desk.py`。需要补齐依赖时脚本会创建项目 `.venv`，之后可用 `.\.venv\Scripts\python.exe -B -X utf8 app\desk.py`。
 > - 首次启用围棋 KataGo AI 或排查 OpenCL/CPU 引擎问题，请参阅 [开发指南](docs/development.md)。
 > - 如需调试传统 Tkinter 界面，可参考 [.env.example](.env.example) 设置 `QIXI_LEGACY_UI=1`。
@@ -162,11 +166,9 @@ node --test tests/*.js
 
 # 2. 运行全部 Python 回归测试（260+ 项）
 .\.venv\Scripts\python.exe -B -m unittest discover -s tests -v
-# 离线包环境也可用内置运行时：
-.\runtime\python.exe -B -m unittest discover -s tests -v
 
-# 3. 构建 Windows 离线发布包（需已备齐 runtime/ 与 CPU 版 KataGo，产物输出至 dist/）
-.\runtime\python.exe -B tools\build_offline_zip.py
+# 3. 构建 CPU 版与 NVIDIA 版发布包（需备齐轻量 runtime/ 与 CPU Eigen KataGo）
+py -3.12 -B tools\build_offline_zip.py --variant all
 ```
 
 ---
@@ -175,14 +177,14 @@ node --test tests/*.js
 
 | 路径 | 职责说明 |
 | --- | --- |
-| `启动棋习.vbs` / `备用启动.cmd` | Windows 离线版一键启动入口 |
+| `启动棋习.vbs` / `备用启动.cmd` | Windows 一键启动入口；首次运行环境引导，之后按就绪标记直接启动 |
 | `app/desk.py`、`app/web_host.py`、`app/web_desk.py` | 桌面主控、本机安全环回服务与前后端桥接 |
 | `app/rules.py`、`app/engines.py`、`app/az.py`、`app/coach.py`、`app/sgf.py` | 围棋/五子棋（含连珠禁手）规则、KataGo 适配、原生多尺寸 FCN + MCTS 搜索、教练分析与统一 SGF |
 | `app/training*.py`、`app/cloud_training.py`、`app/remote_*.py`、`app/ssh_password.py` | 训练室、KataGo 官方贡献、SSH 远程算力直连与远端依赖自动准备 |
 | `app/puzzles.py`、`app/mistakes.py`、`app/game_library.py` | 残局题库（含自定义题包）、错题本与本地棋谱库 |
 | `app/ui/` | 页面布局、Liquid Glass 暖白玻璃样式、Canvas 多材质棋盘、Web Audio 音效与 React/Glisse 打包产物 |
 | `app/models/gomoku-checkpoints/`、`app/runs/` | 内置三档原生 FCN15 五子棋权重（20/80/200 轮）与训练评测报告数据 |
-| `tests/`、`tools/` | Python / Node.js 自动化回归测试、远程算力 worker 与离线 ZIP 打包脚本 |
+| `tests/`、`tools/` | Python / Node.js 自动化回归测试、首次环境引导、远程算力 worker 与发布 ZIP 打包脚本 |
 | `docs/` | 架构设计、接口文档、开发指南、发布说明与界面截图 |
 
 ---
