@@ -5,6 +5,7 @@ import queue
 import sys
 import tempfile
 import threading
+import tkinter as tk
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -145,6 +146,68 @@ class FirstRunTests(unittest.TestCase):
             json.dumps({"edition": "unknown"}), encoding="utf-8",
         )
         self.assertEqual(first_run.load_release_profile(folder)["edition"], "auto")
+
+    def test_first_run_window_geometry_stays_on_screen(self):
+        for screen_width, screen_height in (
+            (1920, 1080), (1366, 768), (1280, 720), (1024, 768), (800, 600),
+        ):
+            width, height, x, y = first_run.initial_window_geometry(
+                screen_width, screen_height,
+            )
+            self.assertGreaterEqual(width, 600)
+            self.assertGreaterEqual(height, 460)
+            self.assertLessEqual(width, screen_width)
+            self.assertLessEqual(height, screen_height)
+            self.assertGreaterEqual(x, 0)
+            self.assertGreaterEqual(y, 0)
+            self.assertLessEqual(x + width, screen_width)
+            self.assertLessEqual(y + height, screen_height)
+
+    def test_plan_page_keeps_install_button_visible_with_long_details(self):
+        root = tk.Tk()
+        self.addCleanup(root.destroy)
+        app = object.__new__(first_run.FirstRunApp)
+        app.root = root
+        app.root_dir = PROJECT
+        app.edition = "cpu"
+        app.force_cpu = True
+        app.exit_code = 1
+        app.events = queue.Queue()
+        app.worker = None
+        app.cancel = threading.Event()
+        app.last_plan = None
+        app.last_inspection = None
+        app.progress_value = tk.DoubleVar(value=0)
+        app.progress_text = tk.StringVar(value="0%")
+        app.status_text = None
+        app.detail_text = None
+        app.progress_bar = None
+        app._configure_window()
+        plan = first_run.SetupPlan(
+            edition="cpu", force_cpu=True, ready=False, no_nvidia=False,
+            driver_blocked=False, cpu_fallback=False, notice="",
+            headline="准备 CPU 版运行环境",
+            summary="Python 3.12 · 随包轻量 runtime",
+            missing_text="缺少或需更新：" + "、".join(SSH_PACKAGES),
+            location_text="安装位置：.venv（不会修改其他 Conda 或系统 Python 环境）",
+            size_text="将下载 CPU 版 PyTorch（约 200 MB）及依赖，首次安装需要联网。",
+            error="", commands=(("python", "-m", "pip", "install"),),
+            offline_install=False,
+        )
+        app.show_plan(plan)
+        root.update_idletasks()
+        root.update()
+
+        def buttons(widget):
+            for child in widget.winfo_children():
+                if child.winfo_class() == "TButton":
+                    yield child
+                yield from buttons(child)
+
+        install = next(button for button in buttons(root)
+                       if button.cget("text") == "自动安装并启动")
+        bottom = install.winfo_rooty() - root.winfo_rooty() + install.winfo_height()
+        self.assertLessEqual(bottom, root.winfo_height())
 
     def test_launcher_marker_is_utf16_and_preserves_runtime_tcl_mode(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory(dir=PROJECT / "tests")))

@@ -412,6 +412,18 @@ class CheckEnvTests(unittest.TestCase):
         self.assertEqual(probed.prefix, r"C:\Python312")
         self.assertEqual(probed.site_packages, [r"C:\Python312\Lib\site-packages"])
 
+    def test_default_console_probes_hide_windows_console(self):
+        result = SimpleNamespace(returncode=0, stdout="", stderr="")
+        with patch.object(check_env.subprocess, "run", return_value=result) as run:
+            self.assertTrue(check_env.interpreter_has_tkinter(Path("python.exe")))
+        if check_env.os.name == "nt":
+            self.assertTrue(
+                run.call_args.kwargs["creationflags"]
+                & check_env.subprocess.CREATE_NO_WINDOW
+            )
+        else:
+            self.assertNotIn("creationflags", run.call_args.kwargs)
+
     def test_find_python312_reuses_current_interpreter(self):
         version_result = SimpleNamespace(returncode=0, stdout="3.12.10\n", stderr="")
         current = Path("C:/Python312/python.exe")

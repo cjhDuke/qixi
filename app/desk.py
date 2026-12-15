@@ -979,10 +979,14 @@ class Desk:
         self.progress_revision += 1
 
     def cancel(self):
-        if (self.active and self.active_analysis_game == "gomoku"
-                and getattr(self.engines, "remote", None) is not None):
-            self.engines.interrupt_remote_gomoku()
+        active, active_game = self.active, self.active_analysis_game
         self.ticket += 1
+        if active and active_game == "go":
+            self.engines.go.cancel_current_search()
+        if (active and active_game == "gomoku"
+                and getattr(self.engines, "remote", None) is not None
+                and self.variation_pending is None):
+            self.engines.interrupt_remote_gomoku()
         self.active = False
         self.active_kind = self.active_analysis_game = None
         self.variation_pending = None
@@ -3490,6 +3494,9 @@ class Desk:
                 self.review_trial_curve.sort(key=lambda item: item["ply"])
             else:
                 self.apply_curve_progress([{"ply": ply, "winrate": rate}])
+        if (self.continuous and (options or type(rate) in (int, float))
+                and self.status.get() == "正在分析当前局面的推荐变化…"):
+            self.status.set("持续采样中，推荐变化会随搜索更新。")
         self.progress_revision += 1
         self.present_variations()
         self.draw()

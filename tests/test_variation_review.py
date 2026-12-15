@@ -118,11 +118,97 @@ class VariationAnalysisTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "模型任务已停止"):
             engine.analyze([40], 100000, size=9, cancelled=lambda: stopped["value"], progress=receive)
         query, command = [json.loads(line) for line in engine.process.stdin.getvalue().splitlines()]
-        self.assertEqual(query["reportDuringSearchEvery"], 0.05)
+        self.assertEqual(query["reportDuringSearchEvery"], 0.1)
         self.assertNotIn("overrideSettings", query)
         self.assertEqual(command, {"id": "stop-1", "action": "terminate", "terminateId": "1"})
         self.assertEqual(len(samples), 1)
         self.assertEqual(engine.ready_model_key, "test-model")
+
+    def test_go_cancel_sends_terminate_before_the_next_progress_report(self):
+        from engines import KataGo
+
+        class BlockingStdout:
+            def __init__(self):
+                self.lines = queue.Queue()
+
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                item = self.lines.get(timeout=5)
+                if item is None:
+                    raise StopIteration
+                return item
+
+        engine = KataGo()
+        engine.start = Mock()
+        engine.model_key = "test-model"
+        stdout = BlockingStdout()
+        engine.process = SimpleNamespace(
+            stdin=io.StringIO(), stdout=stdout, poll=lambda: None,
+        )
+        stopped = threading.Event()
+        errors = []
+
+        def run():
+            try:
+                engine.analyze([40], 100000, size=9, cancelled=stopped.is_set,
+                               progress=lambda _reply: None)
+            except RuntimeError as exc:
+                errors.append(str(exc))
+
+        thread = threading.Thread(target=run)
+        thread.start()
+        for _ in range(100):
+            if engine.process.stdin.getvalue():
+                break
+            threading.Event().wait(0.01)
+        self.assertTrue(engine.process.stdin.getvalue())
+        engine.cancel_current_search()
+        commands = [json.loads(line) for line in engine.process.stdin.getvalue().splitlines()]
+        self.assertEqual(commands[1], {
+            "id": "stop-1", "action": "terminate", "terminateId": "1",
+        })
+        stopped.set()
+        stdout.lines.put(json.dumps({"id": "1", "isDuringSearch": False,
+                                     "rootInfo": {"visits": 1}}))
+        thread.join(timeout=5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, ["模型任务已停止"])
+
+    def test_cancelled_go_query_without_progress_drains_final_reply(self):
+        from engines import KataGo
+
+        class CountingStdout:
+            def __init__(self):
+                self.lines = iter([
+                    json.dumps({"id": "1", "isDuringSearch": True}),
+                    json.dumps({"id": "1", "isDuringSearch": False,
+                                "rootInfo": {"visits": 1}}),
+                ])
+                self.consumed = 0
+
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                line = next(self.lines)
+                self.consumed += 1
+                return line
+
+        engine = KataGo()
+        engine.start = Mock()
+        engine.process = SimpleNamespace(
+            stdin=io.StringIO(), stdout=CountingStdout(), poll=lambda: None,
+        )
+        with self.assertRaisesRegex(RuntimeError, "模型任务已停止"):
+            engine.analyze([40], 100000, size=9,
+                           cancelled=lambda: engine.process.stdout.consumed >= 1)
+        self.assertEqual(engine.process.stdout.consumed, 2)
+        commands = [json.loads(line) for line in engine.process.stdin.getvalue().splitlines()]
+        self.assertEqual(commands[1], {
+            "id": "stop-1", "action": "terminate", "terminateId": "1",
+        })
 
     def test_local_continuous_gomoku_keeps_searching_until_stopped(self):
         state = replay("gomoku", [40], 9)[-1]
@@ -417,6 +503,7 @@ class WebVariationTests(unittest.TestCase):
             self.web.poll()
             data = self.web.snapshot()
             self.assertTrue(data["busy"])
+            self.assertEqual(data["status"], "持续采样中，推荐变化会随搜索更新。")
             self.assertEqual(data["curve"], [{"ply": 3, "winrate": 0.61}])
             self.assertEqual(len(data["variationReview"]["options"]), 2)
             self.web.dispatch("selectVariation", {"index": 0, "point": 22})
@@ -535,6 +622,29 @@ class WebVariationTests(unittest.TestCase):
         self.assertFalse(state["busy"])
         self.assertFalse(self.web.continuous_scheduled)
         self.assertEqual(self.web.ticket, ticket + 1)
+
+    def test_cancel_terminates_go_query_and_keeps_remote_gomoku_session(self):
+        self.web.active = True
+        self.web.active_analysis_game = "go"
+        with patch.object(self.web.engines.go, "cancel_current_search") as cancel:
+            self.web.cancel()
+        cancel.assert_called_once()
+
+        remote_net = Mock()
+        self.web.engines.remote = SimpleNamespace(kind="password")
+        self.web.engines.remote_cache[("test",)] = remote_net
+        self.web.active = True
+        self.web.active_kind = "analysis"
+        self.web.active_analysis_game = "gomoku"
+        self.web.variation_pending = self.web.current_variation_key()
+        self.web.cancel()
+        remote_net.stop.assert_not_called()
+
+        self.web.active = True
+        self.web.active_analysis_game = "gomoku"
+        self.web.variation_pending = None
+        self.web.cancel()
+        remote_net.stop.assert_called_once()
 
     def test_disabling_and_reenabling_discards_old_variations(self):
         self.start_analysis()
