@@ -2,7 +2,7 @@
 
 ## 从桌面开始
 
-- **普通启动**。双击 `启动棋习.vbs` 时优先使用随附的 CPU 运行时，其次复用项目 `.venv` 或本机 Python 3.12；缺少依赖会提示在仓库根目录运行 `py -3.12 -B -X utf8 tools/check_env.py --install`，由脚本按 NVIDIA 显卡检测选择 CPU 或 CUDA 版 PyTorch，并安装到项目 `.venv`。对局、围棋本地分析、做题、五子棋训练和查看报告均可离线使用，训练室和报告会显示“本机 CPU”或“本机 CUDA”。
+- **普通启动**。双击 `启动棋习.vbs` 时先读取 `.qixi-launcher.txt` 直接启动，不再重复检测。首次启动（或标记失效时）由 `tools/first_run.py` 自动发现项目 `.venv`、随包 `runtime`、当前解释器、Conda、uv、`py` 启动器与 PATH 中的 Python 3.12/PyTorch；已兼容的环境只读复用，缺少依赖时会提示并自动安装到项目 `.venv`，显示动态下载与安装进度。CPU版使用 `requirements.txt`，NVIDIA版优先复用兼容 CUDA 环境，缺少时安装 `requirements-cuda.txt`；NVIDIA版检测不到显卡或驱动不可用时会提示改换 CPU版或按 CPU 模式继续。对局、围棋本地分析、做题、五子棋训练和查看报告在依赖就绪后可离线使用，训练室和报告会显示“本机 CPU”或“本机 CUDA”。
 - **远程显卡**。在「远程算力」中通过 SSH 密码连接 AutoDL 实例，并把训练角色绑定到该会话。训练室、实时进度、训练报告和历史实验会分别标明本机或远程，以及 CPU、GPU · CUDA 或设备未记录。远端实际执行设备以工作端上报的 PyTorch 设备为准，不在本机猜测。若同时把「对弈」角色绑定到密码连接，本机自训的五子棋权重会在首次对弈时同步到远端 GPU 并直接使用，无需先切回本机算力。
 - **练习或对战**。在「训练报告 → 模型与 Elo」中选择自训模型，点「加入对弈」再确认开始。内置三档保留原来的 20、80、200 轮。导入自训模型不会改写三档权重。
 - **本机训练**。用「训练室 → 五子棋」选择内置第 200 轮和训练轮数。勾选「快速模拟」可低成本复验训练流程。完成后选择「查看并提交」，应用会保存整次曲线和已晋级的最高 Elo 权重，同分保留较晚一轮。未晋级时只保存报告。关闭应用前先提交，提交后可从该权重新建训练，优化器与回放池重新初始化。
@@ -21,10 +21,10 @@
 
 ## 命令行复验
 
-从项目目录运行 PowerShell。下面使用离线 CPU 运行时。使用 GPU 时，把 `$py` 改为已配置 CUDA 环境的 `python.exe` 路径。每次使用新的输出目录，避免覆盖已有记录。
+从项目目录运行 PowerShell。下面使用已完成依赖安装的项目 `.venv`。使用 GPU 时，把 `$py` 改为已配置 CUDA 环境的 `python.exe` 路径。每次使用新的输出目录，避免覆盖已有记录。
 
 ```powershell
-$py = '.\runtime\python.exe'
+$py = '.\.venv\Scripts\python.exe'
 $run = '.\work\mixed-01'
 & $py -s -B -u -X utf8 tools\verify_mixed.py --rounds 10 --visits 8 --seed 20261215 --pairs 32 --holdout-seed 3557911 --output $run
 ```

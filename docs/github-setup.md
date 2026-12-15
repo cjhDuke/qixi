@@ -72,4 +72,4 @@ $releaseCommit = git rev-parse --verify main
 gh release create v0.1.0 --repo "$owner/$repoName" --target $releaseCommit --title "棋习 v0.1.0" --notes-file docs/releases/v0.1.0.md
 ```
 
-Windows 离线 ZIP 作为独立附件。上传前核对 Python 运行时、KataGo、模型和随附 DLL 的来源及再分发条款，重点核对 Visual C++ runtime DLL。按[路线图](roadmap.md)处理 PyTorch 更新，并在干净 Windows 环境进行图形界面冒烟。可以先发布源码。若启用不可变 Release，离线 ZIP 验收完成后可随下一版本发布。 [Microsoft Visual C++ 分发文档](https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files) · [GitHub CLI Release 文档](https://cli.github.com/manual/gh_release_create)
+Windows 发布包分为 `棋习-Windows-x64-CPU版.zip` 与 `棋习-Windows-x64-NVIDIA版.zip`，作为独立附件上传。两包都携带轻量 CPython/Tcl/Tk/venv/ensurepip runtime、CPU Eigen KataGo、围棋网络、内置五子棋权重和首次环境引导，不携带 PyTorch/CUDA 大运行库、`.venv`、KataGo 个人运行数据或本机 `.qixi-launcher.txt`。上传前核对 Python 运行时、KataGo、模型和随附 DLL 的来源及再分发条款，重点核对 Visual C++ runtime DLL。按[路线图](roadmap.md)处理 PyTorch 更新，并在干净 Windows 环境分别验证首次检测、自动安装动态进度、失败恢复与免检测二次启动。可以先发布源码。若启用不可变 Release，两个 ZIP 均验收完成后可随下一版本发布。 [Microsoft Visual C++ 分发文档](https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files) · [GitHub CLI Release 文档](https://cli.github.com/manual/gh_release_create)

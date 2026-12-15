@@ -1,5 +1,5 @@
-CPython 3.12.6（含 Tcl/Tk），https://www.python.org/。许可在 runtime/LICENSE.txt 和 runtime/tcl。
-PyTorch 2.5.0+cpu，https://pytorch.org/。NumPy 与其余 Python 组件的版本、许可证存放在 runtime/Lib/site-packages 下的 dist-info 目录。
+CPython 3.12（含 Tcl/Tk、venv、ensurepip 与 pip 引导），https://www.python.org/。随 CPU版和 NVIDIA版提供轻量 runtime，许可在 runtime/LICENSE.txt 和 runtime/tcl。
+PyTorch 2.5.0+cpu / 2.5.0+cu121，https://pytorch.org/。发布包不直接打包 PyTorch/CUDA 大运行库：首次启动按本机检测复用已有 PyTorch 2.5.x 环境，或在项目 .venv 安装 requirements.txt / requirements-cuda.txt 锁定的版本。NumPy、Paramiko 等 Python 组件的版本和许可证存放在对应 site-packages 下的 dist-info 目录。
 远程密码 SSH 使用 Paramiko 5.1.0，https://www.paramiko.org/；其依赖和许可证随运行环境的 dist-info 目录提供。
 远端按需安装的 Python 使用 Astral Python Build Standalone，https://github.com/astral-sh/python-build-standalone/；CPython 和其内含组件的许可证见下载包。
 KataGo v1.16.3（CPU / Eigen） https://github.com/lightvector/KataGo/releases/download/v1.16.3/katago-v1.16.3-eigen-windows-x64.zip
