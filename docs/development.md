@@ -2,7 +2,7 @@
 
 本文面向从源码开始工作的 Windows 成员。仓库只保存轻量、项目专用的资产：源码、题库与许可、已编译的 `app/ui/glisse-controls.js`、配置、依赖锁文件和三档内置五子棋权重（约 28 MB）。Python 虚拟环境、PyTorch/CUDA、`node_modules`、KataGo 引擎与围棋网络、随包 `runtime/`、`dist/`、训练产物、日志和缓存不进入 Git，由环境检查脚本按需安装或由 Release 发布包补齐。
 
-`requirements.txt` 固定 NumPy 1.26.4、PyTorch 2.5.0+cpu 和 Paramiko 5.1.0；`requirements-cuda.txt` 在相同版本上改用 PyTorch 2.5.0+cu121，供检测到 NVIDIA 显卡的本机使用。环境检测允许复用满足兼容范围的已有环境：Python 3.12、PyTorch 2.5.x、NumPy 1.26.4+ 或 2.0.x、Paramiko 5.x；完整锁定安装仍写入项目 `.venv`。
+`requirements.txt` 固定 NumPy 1.26.4、PyTorch 2.5.0+cpu，并通过 `-r requirements-paramiko.txt` 引用 Paramiko 5.1.0 及其锁定依赖（bcrypt 5.1.0、cryptography 51.0.1、invoke 3.0.3、PyNaCl 1.6.2、cffi 2.1.1、pycparser 3.12）；`requirements-cuda.txt` 在相同版本上仅把 PyTorch 改为 2.5.0+cu121。环境检测允许只读复用外部兼容的 Python 3.12、PyTorch 2.5.x、NumPy 1.26.4+ 或 2.0.x；Paramiko 及其传递依赖采用锁定版本，在当前选定环境中版本完全匹配且实际导入成功时直接复用，缺失、版本不兼容或导入失败时，不修改外部环境，从随包离线 wheel 安装到项目 `.venv`。外部环境已有兼容 NumPy/PyTorch 时，项目 `.venv` 通过受控的 `qixi_runtime_layer.py` 只读追加外部 site-packages 与 DLL 搜索目录，再把锁定 Paramiko wheel 离线安装到 `.venv`。安装后用目标 `.venv` 实际导入验证，失败时以随包完整 SSH 依赖栈强制覆盖并再次验证。
 
 ## 环境与启动
 
@@ -17,11 +17,11 @@ py -3.12 -B -X utf8 tools/check_env.py
 py -3.12 -B -X utf8 tools/check_env.py --install
 ```
 
-`tools/check_env.py` 按显式指定（`--python` 或 `QIXI_PYTHON`）、项目 `.venv`、随包 `runtime`、当前解释器、`py --list-paths`、Conda 环境、uv 环境和 PATH/常见安装位置的顺序发现 Python 3.12。外部环境只读检测和复用，不会向 Conda 或全局 Python 安装包；默认只报告缺失项，加 `--install` 或按提示确认后才在项目 `.venv` 补齐 Python 依赖。未检测到 NVIDIA 显卡时使用 `requirements.txt` 的 CPU 版 PyTorch；检测到 NVIDIA 显卡但当前只有 CPU 版 PyTorch 时提示安装 `requirements-cuda.txt` 的 CUDA 版（首次下载约 2.34 GB）；已有可用 CUDA 版与显卡驱动时直接复用。NVIDIA 驱动异常时提示更新驱动，可加 `--cpu` 强制按 CPU 检测。外部环境缺少 Paramiko 时仍可用于本地对局、训练和围棋分析，远程 SSH 功能会提示补齐依赖。仓库内已提交的 `app/ui/glisse-controls.js` 可直接运行，不需要先安装 `node_modules`。
+`tools/check_env.py` 按显式指定（`--python` 或 `QIXI_PYTHON`）、项目 `.venv`、随包 `runtime`、当前解释器、`py --list-paths`、Conda 环境、uv 环境和 PATH/常见安装位置的顺序发现 Python 3.12。外部环境只读检测和复用，不会向 Conda 或全局 Python 安装包；默认只报告缺失项，加 `--install` 或按提示确认后才在项目 `.venv` 补齐 Python 依赖。仓库存在 `runtime/wheelhouse/paramiko/` 时，Paramiko 及传递依赖使用 `pip --no-index --find-links runtime/wheelhouse/paramiko` 离线安装到 `.venv`；发布包缺少或不匹配锁定 wheel 会直接报错，不会回退到联网安装。选定环境中 Paramiko 及依赖版本兼容且实际可导入时直接复用；缺失、版本不兼容或导入失败时离线安装到 `.venv`，安装后验证实际导入，失败则以完整随包 SSH 依赖栈强制覆盖。未检测到 NVIDIA 显卡时使用 `requirements.txt` 的 CPU 版 PyTorch；检测到 NVIDIA 显卡但当前只有 CPU 版 PyTorch 时提示安装 `requirements-cuda.txt` 的 CUDA 版（首次下载约 2.34 GB）；已有可用 CUDA 版与显卡驱动时只读复用。NVIDIA 驱动异常时提示更新驱动，可加 `--cpu` 强制按 CPU 检测。Paramiko 不可用时不会写就绪标记直接进入应用。仓库内已提交的 `app/ui/glisse-controls.js` 可直接运行，不需要先安装 `node_modules`。
 
-发布包首次启动由 `tools/first_run.py` 负责图形引导：显示检测进度，复用本机可用的 Python/PyTorch 环境；缺少依赖时弹窗展示缺失项、安装位置和预计下载量，用户确认后自动在项目 `.venv` 安装，并通过 pip 的 raw 进度输出动态显示当前文件下载量、累计下载量和阶段进度。安装完成后会再次验证环境，成功写入 UTF-16 编码的 `.qixi-launcher.txt`（解释器路径、`runtime-tcl` 或 `default` 模式、版本标识）。`启动棋习.vbs` 与 `备用启动.cmd` 在标记有效时直接启动 `app/desk.py`，不再执行任何环境检测；标记不存在或解释器路径失效时才重新进入首次引导。
+发布包首次启动由 `tools/first_run.py` 负责图形引导：显示检测进度，复用本机可用且兼容的 Python/PyTorch/Paramiko 环境；缺少依赖时弹窗展示缺失项、安装位置和预计下载量，用户确认后自动在项目 `.venv` 安装，并通过 pip 的 raw 进度输出动态显示当前文件进度、阶段进度与离线 wheel 准备情况。仅缺 Paramiko 时整条安装链路不访问网络；只缺 PyTorch 时才联网。安装完成后会先对目标 `.venv` 实际导入验证 Paramiko 及依赖，失败时用随包完整 SSH 依赖栈强制覆盖并重新验证，再验证 Python 与 PyTorch；成功写入 UTF-16 编码的 `.qixi-launcher.txt`（解释器路径、`runtime-tcl` 或 `default` 模式、版本标识）。`启动棋习.vbs` 与 `备用启动.cmd` 在标记有效时直接启动 `app/desk.py`，不再执行任何环境检测；标记不存在或解释器路径失效时才重新进入首次引导。
 
-`CPU版`固定按 CPU 检测与安装 `requirements.txt`；`NVIDIA版`优先复用已有可用 CUDA 环境，显卡存在但只有 CPU PyTorch 时提示安装 CUDA 版，没有 NVIDIA 显卡时提示建议换 CPU 版并允许按 CPU 模式继续，CUDA 驱动不可用时提示更新驱动或切换 CPU 模式。发布包内的轻量 `runtime/` 仅提供 Bootstrap 能力，实际 PyTorch 安装在项目 `.venv` 或复用外部环境。应用先尝试打开 Edge 的本机窗口，启动失败时使用 Tk。只有修改 `app/ui/components.jsx` 或共享动效源码时，才需要在仓库根目录执行 `npm.cmd --prefix app/ui ci` 安装依赖，再用 `npm.cmd --prefix app/ui run build` 重新生成界面组件。`-B` 禁止写入 `.pyc`，`-X utf8` 启用 Python UTF-8 模式。
+`CPU版`固定按 CPU 检测与安装 `requirements.txt`；`NVIDIA版`优先只读复用已有可用 CUDA 环境，显卡存在但只有 CPU PyTorch 时提示安装 CUDA 版，没有 NVIDIA 显卡时提示建议换 CPU 版并允许按 CPU 模式继续，CUDA 驱动不可用时提示更新驱动或切换 CPU 模式。发布包内的轻量 `runtime/` 仅提供 Bootstrap 能力：兼容且可导入的外部环境可直接复用，否则由项目 `.venv` 承载，PyTorch 安装在 `.venv` 或通过受控环境层只读复用外部环境，Paramiko 及依赖从随包 wheel 离线安装到 `.venv` 并做实际导入验证。应用先尝试打开 Edge 的本机窗口，启动失败时使用 Tk。只有修改 `app/ui/components.jsx` 或共享动效源码时，才需要在仓库根目录执行 `npm.cmd --prefix app/ui ci` 安装依赖，再用 `npm.cmd --prefix app/ui run build` 重新生成界面组件。`-B` 禁止写入 `.pyc`，`-X utf8` 启用 Python UTF-8 模式。
 
 ## 配置、测试和调试
 
@@ -65,10 +65,16 @@ py -3.12 -B -X utf8 app/setup_katago.py
 
 发布包构建器 `tools/build_offline_zip.py` 构建两个功能完整、运行库轻量的发行版：
 
-- `cpu`（`棋习-Windows-x64-CPU版.zip`）：包含源码、预编译界面、题库、三档五子棋权重、启动脚本、`tools/check_env.py`、`tools/first_run.py`、依赖锁文件、CPU Eigen KataGo 与围棋网络，以及轻量 CPython `runtime/`（Tcl/Tk、venv、ensurepip 与 `_bundled/pip-*.whl`）。不含 PyTorch/CUDA，首次启动在需要时安装 CPU 版 PyTorch。
-- `nvidia`（`棋习-Windows-x64-NVIDIA版.zip`）：与 CPU 版共用同一份轻量 runtime、KataGo、权重、题库和界面，包内 `release-profile.json` 标记为 `nvidia`，首次启动按 NVIDIA 显卡准备 CUDA 版 PyTorch。
+- `cpu`（`棋习-Windows-x64-CPU版.zip`）：包含源码、预编译界面、题库、三档五子棋权重、启动脚本、`tools/check_env.py`、`tools/first_run.py`、`tools/paramiko_wheels.py`、依赖锁文件、锁定的 Paramiko 离线 wheel、CPU Eigen KataGo 与围棋网络，以及轻量 CPython `runtime/`（Tcl/Tk、venv、ensurepip 与 `_bundled/pip-*.whl`）。不含 PyTorch/CUDA，首次启动在需要时安装 CPU 版 PyTorch；Paramiko 始终从包内离线 wheel 安装。
+- `nvidia`（`棋习-Windows-x64-NVIDIA版.zip`）：与 CPU 版共用同一份轻量 runtime、KataGo、权重、题库、界面和 Paramiko 离线 wheel，包内 `release-profile.json` 标记为 `nvidia`，首次启动按 NVIDIA 显卡准备 CUDA 版 PyTorch。
 
-仅克隆 Git 仓库不代表这些第三方/运行时资源都已存在。源码树需备齐 CPU Eigen KataGo 及 DLL、预训练网络、`runtime/` 与报告等清单文件。`runtime/` 需同时包含 Python 的 SSL/socket/hashlib 动态库（首次安装 PyTorch 需要 HTTPS）、Tcl/Tk 与 `_tkinter`、`Lib/venv`、`Lib/ensurepip` 与 `_bundled/pip-*.whl`。`runtime/Lib/site-packages` 中不得包含 `torch`、`torchgen`、`functorch`、`nvidia`、`cuda`、`triton` 等大运行库；若存在 `python312._pth`，必须列出 `Lib`、`Lib/site-packages` 与 `import site`，以便 runtime 能导入 tkinter、venv、ensurepip，并让 `.venv/Lib/site-packages` 进入 `sys.path`。构建器会拦截缺失的 pip wheel、不完整 runtime、归档中的缓存、`.venv`、本地标记和个人运行数据。准备完成后运行：
+仅克隆 Git 仓库不代表这些第三方/运行时资源都已存在。源码树需备齐 CPU Eigen KataGo 及 DLL、预训练网络、`runtime/` 与报告等清单文件。`runtime/` 需同时包含 Python 的 SSL/socket/hashlib 动态库（首次安装 PyTorch 需要 HTTPS）、Tcl/Tk 与 `_tkinter`、`Lib/venv`、`Lib/ensurepip` 与 `_bundled/pip-*.whl`。另外，`runtime/wheelhouse/paramiko/` 必须包含 `requirements-paramiko.txt` 锁定的 7 个 Windows x64 / CPython 3.12 wheel；该目录与 `runtime/` 一样不进入 Git，可先下载：
+
+```powershell
+.\.venv\Scripts\python.exe -B -m pip download --only-binary=:all: --platform win_amd64 --python-version 312 --implementation cp --abi cp312 -r requirements-paramiko.txt -d runtime\wheelhouse\paramiko
+```
+
+`runtime/Lib/site-packages` 中不得包含 `torch`、`torchgen`、`functorch`、`nvidia`、`cuda`、`triton` 等大运行库；若存在 `python312._pth`，必须列出 `Lib`、`Lib/site-packages` 与 `import site`，以便 runtime 能导入 tkinter、venv、ensurepip，并让 `.venv/Lib/site-packages` 进入 `sys.path`。构建器会拦截缺失或不匹配的 Paramiko 离线 wheel、缺失的 pip wheel、不完整 runtime、归档中的缓存、`.venv`、本地标记和个人运行数据。准备完成后运行：
 
 ```powershell
 py -3.12 -B tools\build_offline_zip.py --variant all

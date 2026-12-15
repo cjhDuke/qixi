@@ -12,6 +12,12 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
+TOOLS_DIR = Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+import paramiko_wheels
+
 PACKAGES = {
     "cpu": "棋习-Windows-x64-CPU版",
     "nvidia": "棋习-Windows-x64-NVIDIA版",
@@ -23,9 +29,10 @@ REMOTE_FILES = (
     "tools/remote_worker.py",
     "tools/check_env.py",
     "tools/first_run.py",
+    "tools/paramiko_wheels.py",
     "docs/remote-compute.md",
 )
-LOCK_FILES = ("requirements.txt", "requirements-cuda.txt")
+LOCK_FILES = ("requirements.txt", "requirements-cuda.txt", "requirements-paramiko.txt")
 APP_FILES = (
     "az.py",
     "coach.py",
@@ -169,6 +176,13 @@ def _runtime_ensurepip_wheels(runtime: Path | None = None) -> list[Path]:
         return []
 
 
+def _paramiko_wheels() -> tuple[list[Path], list[str]]:
+    return paramiko_wheels.validate_wheelhouse(
+        ROOT / "runtime" / "wheelhouse" / "paramiko",
+        ROOT / "requirements-paramiko.txt",
+    )
+
+
 def _runtime_stdlib_present(runtime: Path | None = None) -> bool:
     runtime = runtime or (ROOT / "runtime")
     return (runtime / "python312.zip").is_file() or (runtime / "Lib" / "os.py").is_file()
@@ -226,6 +240,8 @@ def _required_files(variant: str = "cpu") -> list[Path]:
     paths += [ROOT / "app" / "models" / "katago" / name for name in KATAGO_FILES]
     paths += [ROOT / "runtime" / name for name in RUNTIME_CORE_FILES]
     paths += _runtime_ensurepip_wheels()
+    paramiko_wheels_found, _ = _paramiko_wheels()
+    paths += paramiko_wheels_found
     if not _runtime_stdlib_present():
         paths.append(ROOT / "runtime" / "python312.zip")
     return paths
@@ -234,6 +250,11 @@ def _required_files(variant: str = "cpu") -> list[Path]:
 def _validate_sources(variant: str = "cpu") -> None:
     if variant not in PACKAGES:
         raise BuildError(f"未知发布包类型：{variant}")
+    _, wheel_problems = _paramiko_wheels()
+    if wheel_problems:
+        raise BuildError(
+            "随包 Paramiko 离线依赖无效：\n  " + "\n  ".join(wheel_problems)
+        )
     missing = [p.relative_to(ROOT).as_posix() for p in _required_files(variant) if not p.is_file()]
     if not _runtime_ensurepip_wheels():
         missing.append("runtime/Lib/ensurepip/_bundled/pip-*.whl")
@@ -286,7 +307,11 @@ def _runtime_files() -> list[Path]:
             bundled = len(parts) == 4 and parts[:3] == (
                 "lib", "ensurepip", "_bundled",
             ) and parts[3].startswith("pip-")
-            if not bundled:
+            paramiko_bundle = (
+                len(parts) == 3
+                and parts[0:2] == ("wheelhouse", "paramiko")
+            )
+            if not bundled and not paramiko_bundle:
                 continue
         files.append(path)
     return sorted(files, key=lambda p: p.relative_to(ROOT).as_posix().casefold())
@@ -367,7 +392,12 @@ def _wrong_archive_member(name: str, package: str, variant: str) -> str:
             and lower_parts[1:4] == ["lib", "ensurepip", "_bundled"]
             and parts[4].casefold().startswith("pip-")
         )
-        if not bundled:
+        paramiko_bundle = (
+            len(parts) == 4
+            and parts[0] == "runtime"
+            and lower_parts[1:3] == ["wheelhouse", "paramiko"]
+        )
+        if not bundled and not paramiko_bundle:
             return f"ZIP 意外包含 wheel 文件：{rel}"
     if (len(parts) >= 4 and parts[0] == "runtime"
             and lower_parts[1:3] == ["lib", "site-packages"]):
@@ -416,6 +446,19 @@ def _validate_archive(path: Path, variant: str = "cpu") -> None:
             for name in names
         ):
             raise BuildError("ZIP 缺少 ensurepip 内置 pip wheel")
+        expected_wheels, wheel_problems = _paramiko_wheels()
+        if wheel_problems:
+            raise BuildError(
+                "随包 Paramiko 离线依赖无效：\n  " + "\n  ".join(wheel_problems)
+            )
+        wheel_prefix = f"{package}/runtime/wheelhouse/paramiko/"
+        packed_wheels = {
+            name for name in names
+            if name.startswith(wheel_prefix) and name.casefold().endswith(".whl")
+        }
+        expected_names = {_archive_name(path, package) for path in expected_wheels}
+        if packed_wheels != expected_names:
+            raise BuildError("ZIP 内 Paramiko 离线 wheel 与锁文件不一致")
 
 
 def build(variant: str = "cpu") -> Path:

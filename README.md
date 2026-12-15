@@ -120,9 +120,9 @@ flowchart LR
 1. 前往 [GitHub Releases](https://github.com/cjhDuke/qixi/releases) 下载最新版本的 Windows x64 发布包（若当次为源码发布，请按下方方式二运行）：
    - `棋习-Windows-x64-CPU版.zip`：适合没有 NVIDIA 显卡或不需要 CUDA 运行库的电脑，缺失时自动准备 CPU 版 PyTorch；已有的兼容 PyTorch 环境会直接复用。
    - `棋习-Windows-x64-NVIDIA版.zip`：适合有 NVIDIA 显卡的电脑，优先复用本机已有的兼容 CUDA 环境，缺失时自动准备 CUDA 版 PyTorch。
-   两个包都内置轻量 CPython 3.12（含 Tcl/Tk、venv、ensurepip 与 pip 引导）、KataGo CPU Eigen、围棋网络、三档五子棋权重、题库和已编译界面；不打包 PyTorch、CUDA/cuDNN 大运行库。
+   两个包都内置轻量 CPython 3.12（含 Tcl/Tk、venv、ensurepip 与 pip 引导）、KataGo CPU Eigen、围棋网络、三档五子棋权重、题库、已编译界面，以及锁定的 Paramiko 及传递依赖离线 wheel；不打包 PyTorch、CUDA/cuDNN 大运行库。
 2. 将压缩包**完整解压**到任意本地目录（保持启动脚本、`app/`、`runtime/` 与同目录资源相对位置不变）。
-3. 首次双击 **`启动棋习.vbs`**：先显示环境检测窗口，依次查找项目 `.venv`、随包 `runtime`、当前解释器、Conda、uv、`py` 启动器和 PATH。已有兼容 Python 3.12 与 PyTorch 2.5.x 时直接复用，不修改外部环境；缺少依赖时弹窗说明缺失项与下载量，确认后自动在项目 `.venv` 安装并显示动态进度（CPU 版 PyTorch 约 200 MB，CUDA 版约 2.34 GB，首次需要联网）。NVIDIA 版在未检测到显卡或驱动不可用时，会提示改用 CPU 版或选择 CPU 模式继续。
+3. 首次双击 **`启动棋习.vbs`**：先显示环境检测窗口。当前选定环境（包括项目 `.venv`、Conda、uv、PATH 等）已有版本兼容且能实际导入的 Python 3.12、PyTorch、NumPy、Paramiko 及依赖时直接复用，不重复安装。Paramiko 缺失、版本不兼容或导入失败时，从随包离线 wheel 安装到项目 `.venv`，不访问网络并显示逐文件安装进度；如果外部环境已有兼容 NumPy/PyTorch，则通过项目 `.venv` 中的受控环境层只读复用，不修改外部环境。安装后会实际导入验证目标 `.venv`，失败时用随包完整 SSH 依赖栈强制覆盖。缺少 PyTorch 时才需要联网（CPU 版约 200 MB，CUDA 版约 2.34 GB）。NVIDIA 版在未检测到显卡或驱动不可用时，会提示改用 CPU 版或选择 CPU 模式继续。
 4. 首次启动或安装成功后写入 `.qixi-launcher.txt`，之后双击启动会直接打开棋习，不再重复检测。若要重新检测环境，把 `.qixi-launcher.txt` 移到 Windows 回收站后再启动。系统禁用 Windows Script Host 时，可双击 **`备用启动.cmd`**。
 5. 更多说明见根目录 [先读我.txt](先读我.txt)。
 
@@ -140,7 +140,7 @@ py -3.12 -B -X utf8 tools/check_env.py --install
 
 > **提示**
 > - 仓库只提交轻量、项目专用的资产：题库与许可、已打包的界面组件、配置、依赖锁文件和三档内置五子棋权重。Python 虚拟环境、PyTorch/CUDA、`node_modules`、KataGo、随包 `runtime/` 与 `dist/` 不进入 Git。
-> - `tools/first_run.py` 是发布包首次启动的图形引导：检测已有 Python 3.12/PyTorch 环境，缺少依赖时提示并自动安装到项目 `.venv`，提供下载进度、环境验证与 `.qixi-launcher.txt` 就绪标记。`tools/check_env.py` 提供同一套发现与安装计划，也支持 `--python 路径` 或 `QIXI_PYTHON` 指定环境；外部 Conda、uv、PATH 环境只读复用，不会写入依赖。
+> - `tools/first_run.py` 是发布包首次启动的图形引导：检测已有 Python 3.12/PyTorch/Paramiko 环境，版本兼容且实际可导入时直接复用，缺失、不兼容或导入失败时自动安装到项目 `.venv`，提供下载与离线安装进度、导入验证、失败覆盖重试与 `.qixi-launcher.txt` 就绪标记。两个发布包均携带 `requirements-paramiko.txt` 锁定的离线 wheel 作为兜底。`tools/check_env.py` 提供同一套发现与安装计划，也支持 `--python 路径` 或 `QIXI_PYTHON` 指定环境；外部 Conda、uv、PATH 环境不会被写入依赖。
 > - 检查通过后双击 `启动棋习.vbs`，或使用检测结果选中的解释器运行 `app\desk.py`。需要补齐依赖时脚本会创建项目 `.venv`，之后可用 `.\.venv\Scripts\python.exe -B -X utf8 app\desk.py`。
 > - 首次启用围棋 KataGo AI 或排查 OpenCL/CPU 引擎问题，请参阅 [开发指南](docs/development.md)。
 > - 如需调试传统 Tkinter 界面，可参考 [.env.example](.env.example) 设置 `QIXI_LEGACY_UI=1`。

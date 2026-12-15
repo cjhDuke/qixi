@@ -71,7 +71,7 @@ npm.cmd --prefix app/ui run build
    - 对照 `tools/build_offline_zip.py`、`app/第三方说明.txt`、`app/ui/THIRD-PARTY-NOTICES.txt`、`runtime` 许可证和实际打包内容，逐项记录来源、版本、许可及再分发结论。
    - 完成条件：清单与包内容一致。任何无法确认再分发权限的可选资源先排除，并向维护者标明待核实项。不可仅凭现有说明推断所有二进制和模型均可再分发。
 9. **在干净 Windows 环境验收 CPU版与 NVIDIA版发布包**（`testing`）
-   - 按[开发指南](development.md)解压待发布 ZIP，分别验证首次环境检测、复用外部环境、自动安装动态进度、失败恢复、免检测二次启动，以及 Edge 和 Tk 的启动、棋盘首手落子、AI 应手、保存重开、关键手复盘、分支和返回原局。至少实测一局五子棋内置权重和一次围棋 KataGo CPU 分析。
+   - 按[开发指南](development.md)解压待发布 ZIP，分别验证首次环境检测、仅缺 Paramiko 时随包离线安装与逐文件进度、外部 PyTorch 只读复用层、缺少 PyTorch 时联网安装动态进度、失败恢复、免检测二次启动，以及 Edge 和 Tk 的启动、棋盘首手落子、AI 应手、保存重开、关键手复盘、分支和返回原局。至少实测一局五子棋内置权重和一次围棋 KataGo CPU 分析。
    - 完成条件：记录 Windows 版本、应用版本、断网条件、两种窗口的检查结果及失败步骤，供其他同学复现。日常迭代可直接验证可运行目录，发布验收使用待发布 ZIP。
 10. **收集失败启动与错误信息**（`enhancement`）
    - 先在 Issue 收集可复现情形，检查 `app/web_host.py`、`app/desk.py` 的错误路径和现有说明，再决定是否增加面向学生的诊断信息。

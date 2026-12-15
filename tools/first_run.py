@@ -59,6 +59,7 @@ class SetupPlan:
     size_text: str
     error: str
     commands: tuple[tuple[str, ...], ...] = ()
+    offline_install: bool = False
 
 
 @dataclass
@@ -67,6 +68,7 @@ class InstallProgressState:
     expected_download_bytes: int
     overall_value: float = 0.0
     command_index: int = 0
+    command_expected_bytes: int = 0
     completed_bytes: int = 0
     current_received: int | None = None
     current_total: int | None = None
@@ -83,6 +85,9 @@ class InstallProgressState:
 
     def start_command(self, index: int) -> float:
         self.command_index = index
+        self.command_expected_bytes = command_download_bytes(
+            self.commands[index], self.expected_download_bytes,
+        )
         self.completed_bytes = 0
         self.current_received = None
         self.current_total = None
@@ -105,7 +110,7 @@ class InstallProgressState:
             self.current_received = received
             self.current_total = total
             downloaded = self.completed_bytes + received
-            fraction = min(0.98, downloaded / max(1, self.expected_download_bytes))
+            fraction = min(0.98, downloaded / max(1, self.command_expected_bytes))
             base, span = self._bounds(self.command_index)
             self.overall_value = max(
                 self.overall_value,
@@ -116,10 +121,31 @@ class InstallProgressState:
                 f" · 累计已下载 {format_size(downloaded)}"
             )
             return {"kind": "progress", "overall": self.overall_value, "detail": detail}
+        clean = strip_ansi(line).strip()
+        wheel = processed_wheel(clean)
+        if wheel is not None:
+            try:
+                size = wheel.stat().st_size
+            except OSError:
+                size = 0
+            if size > 0:
+                self.completed_bytes += size
+                self.current_received = None
+                self.current_total = None
+                fraction = min(0.98, self.completed_bytes / max(1, self.command_expected_bytes))
+                base, span = self._bounds(self.command_index)
+                self.overall_value = max(
+                    self.overall_value,
+                    min(PROGRESS_CAP, base + span * (0.05 + 0.90 * fraction)),
+                )
+                detail = (
+                    f"离线准备 {wheel.name} · 累计 {format_size(self.completed_bytes)}"
+                    f" / {format_size(self.command_expected_bytes)}"
+                )
+                return {"kind": "progress", "overall": self.overall_value, "detail": detail}
         description = describe_pip_line(line)
         if not description:
             return None
-        clean = strip_ansi(line).strip()
         if clean.startswith(("Installing collected packages", "Successfully installed")):
             within = 1.0 if clean.startswith("Successfully installed") else 0.92
             base, span = self._bounds(self.command_index)
@@ -199,14 +225,51 @@ def _shorten(text: str, limit: int = 96) -> str:
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
+def processed_wheel(line: str) -> Path | None:
+    if not line.startswith("Processing "):
+        return None
+    value = line[11:].split(" (from ", 1)[0].strip().strip("\"'")
+    if not value.casefold().endswith(".whl"):
+        return None
+    path = Path(value)
+    return path if path.is_file() else None
+
+
+def command_download_bytes(command: list[str] | tuple[str, ...], fallback: int) -> int:
+    values = [str(part) for part in command]
+    if check_env.is_offline_install(values):
+        total = 0
+        for index, value in enumerate(values):
+            if value == "--find-links" and index + 1 < len(values):
+                directory = Path(values[index + 1])
+                try:
+                    total = sum(
+                        path.stat().st_size
+                        for path in directory.glob("*.whl") if path.is_file()
+                    )
+                except OSError:
+                    total = 0
+                break
+        return max(1, total)
+    if command_module(command) == "pip":
+        return max(1, int(fallback))
+    return 1
+
+
 def describe_pip_line(line: str) -> str:
     clean = strip_ansi(line).strip()
     if not clean or parse_pip_progress(clean):
         return ""
     if clean.startswith("Looking in indexes"):
         return "正在连接 Python 包索引…"
+    if clean.startswith("Looking in links"):
+        return "正在读取随包离线依赖…"
     if clean.startswith("Collecting "):
         return _shorten("正在解析依赖：" + clean[11:])
+    if clean.startswith("Processing "):
+        value = clean[11:].split(" (from ", 1)[0].strip().strip("\"'")
+        name = Path(value).name if value else ""
+        return _shorten("正在准备离线安装：" + (name or value))
     if clean.startswith("Downloading "):
         return _shorten("正在下载：" + clean[12:])
     if clean.startswith("Using cached "):
@@ -267,6 +330,11 @@ def command_weight(command: list[str] | tuple[str, ...]) -> int:
 
 
 def install_stage_label(command: list[str] | tuple[str, ...]) -> str:
+    values = [str(part) for part in command]
+    if "--write-external-layer" in values:
+        return "正在配置复用本机 NumPy/PyTorch 环境"
+    if check_env.is_offline_install(values):
+        return "正在从随包离线 wheel 安装 Paramiko"
     module = command_module(command)
     if module == "venv":
         return "正在创建项目虚拟环境 .venv"
@@ -282,6 +350,12 @@ def package_labels(names: list[str], use_cuda: bool) -> str:
         "numpy": "NumPy",
         "torch": "PyTorch（CUDA 版）" if use_cuda else "PyTorch",
         "paramiko": "Paramiko",
+        "bcrypt": "bcrypt",
+        "cryptography": "cryptography",
+        "invoke": "invoke",
+        "pynacl": "PyNaCl",
+        "cffi": "cffi",
+        "pycparser": "pycparser",
     }
     return "、".join(labels.get(name, name) for name in names)
 
@@ -289,16 +363,37 @@ def package_labels(names: list[str], use_cuda: bool) -> str:
 def estimate_download_bytes(
     commands: list[list[str]] | tuple[tuple[str, ...], ...], inspection,
 ) -> int:
+    online = 0
+    offline = 0
     for command in commands:
-        joined = " ".join(str(part) for part in command).casefold()
-        if "requirements-cuda.txt" in joined:
-            return int(2.4 * GIB)
-        if "requirements.txt" in joined:
-            return int(220 * MIB)
-    for command in commands:
-        if command_module(command) == "pip":
-            return int(16 * MIB)
-    return 1
+        values = [str(part) for part in command]
+        if check_env.is_offline_install(values):
+            offline += command_download_bytes(values, 1)
+            continue
+        if command_module(values) != "pip":
+            continue
+        joined = " ".join(values).casefold()
+        if "requirements-cuda.txt" in joined or "torch==2.5.0+cu121" in joined:
+            online = max(online, int(2.4 * GIB))
+        elif "requirements.txt" in joined or "torch==2.5.0+cpu" in joined:
+            online = max(online, int(220 * MIB))
+        elif any(value.startswith("torch==") for value in values):
+            online = max(online, int(220 * MIB))
+        else:
+            online = max(online, int(4 * MIB))
+    return max(1, online + offline)
+
+
+def command_installs_torch(command: list[str] | tuple[str, ...]) -> bool:
+    values = [str(part) for part in command]
+    if command_module(values) != "pip" or check_env.is_offline_install(values):
+        return False
+    joined = " ".join(values).casefold()
+    return (
+        "requirements-cuda.txt" in joined
+        or "requirements.txt" in joined
+        or any(value.startswith("torch==") for value in values)
+    )
 
 
 def _summary_for(inspection, candidate_count: int) -> str:
@@ -339,7 +434,12 @@ def make_setup_plan(
     summary = _summary_for(inspection, candidate_count)
     missing_text = ""
     if not inspection.launch_ok and inspection.missing:
-        missing_text = "缺少或需更新：" + package_labels(inspection.missing, inspection.use_cuda)
+        import_failed = any(
+            name in inspection.missing and name in inspection.probe.ssh_import_errors
+            for name in inspection.missing
+        )
+        prefix = "缺少、版本不兼容或无法导入：" if import_failed else "缺少或需更新："
+        missing_text = prefix + package_labels(inspection.missing, inspection.use_cuda)
     commands: list[list[str]] = []
     error = ""
     if not inspection.launch_ok and not (driver_blocked and not force_cpu):
@@ -347,13 +447,37 @@ def make_setup_plan(
     location_text = ""
     size_text = ""
     if commands:
-        location_text = f"安装位置：{Path(root) / '.venv'}（不会修改其他 Conda 或系统 Python 环境）"
-        if inspection.use_cuda:
-            size_text = "将下载 CUDA 版 PyTorch（约 2.34 GB）及其依赖，首次安装需要联网，通常需要几分钟。"
-        elif "torch" in inspection.missing or inspection.torch.needs_install:
+        reuses_external = any(
+            "--write-external-layer" in [str(part) for part in command]
+            for command in commands
+        )
+        has_offline = any(check_env.is_offline_install(command) for command in commands)
+        downloads_core = any(command_installs_torch(command) for command in commands)
+        if reuses_external:
+            location_text = (
+                f"安装位置：{Path(root) / '.venv'}；复用本机 {inspection.python} "
+                "的 NumPy/PyTorch，仅补充 Paramiko 离线依赖，不修改外部环境。"
+            )
+        else:
+            location_text = f"安装位置：{Path(root) / '.venv'}（不会修改其他 Conda 或系统 Python 环境）"
+        if downloads_core and inspection.use_cuda:
+            size_text = (
+                "将下载 CUDA 版 PyTorch（约 2.34 GB）及其依赖，首次安装需要联网，通常需要几分钟。"
+            )
+            if has_offline:
+                size_text += "Paramiko 依赖使用随包离线 wheel，不额外联网。"
+        elif downloads_core:
             size_text = "将下载 CPU 版 PyTorch（约 200 MB）及依赖，首次安装需要联网。"
+            if has_offline:
+                size_text += "Paramiko 依赖使用随包离线 wheel，不额外联网。"
+        elif has_offline:
+            size_text = "将从随包内置的离线 wheel 安装 Paramiko 及其依赖到 .venv，不访问网络。"
         else:
             size_text = "将补装缺少的 Python 依赖，下载量较小，需要联网。"
+    offline_install = bool(commands) and not any(
+        command_module(command) == "pip" and not check_env.is_offline_install(command)
+        for command in commands
+    )
     headline = f"{label}环境已就绪" if inspection.launch_ok else f"准备 {label} 运行环境"
     return SetupPlan(
         edition=edition,
@@ -370,6 +494,7 @@ def make_setup_plan(
         size_text=size_text,
         error=error,
         commands=tuple(tuple(command) for command in commands),
+        offline_install=offline_install,
     )
 
 
@@ -401,6 +526,7 @@ class InstallWorker(threading.Thread):
 
     def _run_command(
         self, command: list[str], state: InstallProgressState, index: int,
+        *, progress_offset: float = 0.0, progress_scale: float = 1.0,
     ) -> int:
         env = dict(os.environ)
         for name in ("PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP"):
@@ -439,8 +565,9 @@ class InstallWorker(threading.Thread):
                 update = state.feed_line(line)
                 if update:
                     if update["kind"] == "progress":
+                        overall = progress_offset + float(update["overall"]) * progress_scale
                         self.events.put((
-                            "progress", float(update["overall"]), str(update["detail"]),
+                            "progress", min(PROGRESS_CAP, overall), str(update["detail"]),
                         ))
                     else:
                         self.events.put(("status", str(update["detail"])))
@@ -484,7 +611,55 @@ class InstallWorker(threading.Thread):
                     return
                 overall = state.finish_command()
                 self.events.put(("progress", overall, "当前步骤已完成"))
-            self.events.put(("progress", 0.97, "正在验证 Python 与 PyTorch 环境…"))
+            target_python = check_env.venv_python(self.root)
+            if target_python.is_file():
+                self.events.put((
+                    "progress", 0.92, "正在验证目标 .venv 的 Paramiko 实际导入…",
+                ))
+                imported, ssh_errors = check_env.verify_ssh_stack(target_python)
+                if not imported:
+                    retry_command = check_env.forced_ssh_install_command(
+                        target_python, self.root,
+                    )
+                    if retry_command is not None:
+                        self.events.put((
+                            "stage",
+                            "Paramiko 导入校验失败，正在用随包完整 SSH 依赖覆盖",
+                            0.90,
+                        ))
+                        retry_state = InstallProgressState(
+                            [retry_command],
+                            estimate_download_bytes([retry_command], self.inspection),
+                        )
+                        retry_state.start_command(0)
+                        returncode = self._run_command(
+                            decorate_install_command(retry_command), retry_state, 0,
+                            progress_offset=0.90,
+                            progress_scale=0.06 / PROGRESS_CAP,
+                        )
+                        if self.cancel.is_set() or returncode == -999:
+                            self.events.put(("cancelled",))
+                            return
+                        if returncode != 0:
+                            detail = "\n".join(self.tail[-12:]) if self.tail else "没有命令输出"
+                            self.events.put((
+                                "error",
+                                f"强制覆盖 SSH 依赖失败（退出码 {returncode}）：\n{detail}",
+                            ))
+                            return
+                        self.events.put((
+                            "progress", 0.96, "完整 SSH 依赖已覆盖，正在重新验证导入…",
+                        ))
+                        imported, ssh_errors = check_env.verify_ssh_stack(target_python)
+                if not imported:
+                    detail = "；".join(
+                        f"{name}: {error}" for name, error in ssh_errors.items()
+                    )
+                    self.events.put((
+                        "error", "目标 .venv 的 Paramiko 导入校验未通过：" + detail,
+                    ))
+                    return
+            self.events.put(("progress", 0.97, "正在验证 Python、PyTorch 与 Paramiko 环境…"))
             updated, candidates = check_env.select_environment(
                 root=self.root,
                 current=sys.executable,
@@ -734,8 +909,13 @@ class FirstRunApp:
         frame.pack(fill="both", expand=True)
         self._title(frame, "正在准备棋习运行环境")
         self.status_text = self._message(frame, text="准备开始安装…")
+        install_detail = (
+            "安装过程不需要联网；点击取消或关闭窗口会中止本次安装。"
+            if plan.offline_install
+            else "请保持网络连接；点击取消或关闭窗口会中止本次安装。"
+        )
         self.detail_text = self._message(
-            frame, text="请保持网络连接；点击取消或关闭窗口会中止本次安装。",
+            frame, text=install_detail,
         )
         bar_row = tk.Frame(frame, bg="#f6f1e8")
         bar_row.pack(fill="x", pady=(8, 10))
