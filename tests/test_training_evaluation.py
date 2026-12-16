@@ -47,11 +47,11 @@ class FakeRating:
     def evaluation_openings(self):
         return self.pairs
 
-    def mixed_games(self, candidate, baseline, pairs, visits, cancel):
+    def mixed_games(self, candidate, baseline, pairs, visits, cancel, on_update=None):
         self.mixed_calls.append(pairs)
         return mixed_results()
 
-    def random_games(self, net, cancel):
+    def random_games(self, net, cancel, on_update=None):
         self.random_calls.append(net)
         return mixed_results("win")
 
@@ -226,3 +226,50 @@ class EvaluationTests(unittest.TestCase):
                 self.assertEqual(self.terminal(evaluation)["status"], "cancelled")
             self.assertFalse(list(Path(folder).glob("*-rating-v3.json")))
             self.assertFalse(list(Path(folder).glob("*-evaluation.json")))
+
+    def test_live_progress_exposes_counts_board_and_stage_before_completion(self):
+        with tempfile.TemporaryDirectory() as folder:
+            evaluation = self.setup_service(folder)
+            published = threading.Event()
+            release = threading.Event()
+            self.addCleanup(release.set)
+
+            class StreamingRating(FakeRating):
+                def mixed_games(self, candidate, baseline, pairs, visits, cancel, on_update=None):
+                    results = mixed_results()[:2]
+                    board = [0] * 81
+                    board[40] = 1
+                    board[41] = -1
+                    if on_update:
+                        on_update({
+                            "results": results,
+                            "game": {
+                                "number": 1, "opening": 1, "side": "black", "size": 9,
+                                "board": board, "last": 41, "ply": 4, "turn": "black",
+                                "ended": False, "result": None,
+                            },
+                        })
+                    published.set()
+                    release.wait(5)
+                    return mixed_results()
+
+            with patch.dict(sys.modules, {"training_rating": StreamingRating()}), \
+                    patch("training_evaluation.VISITS", 1):
+                evaluation.start(RUN_ID)
+                self.assertTrue(published.wait(3))
+                live = evaluation.snapshot(RUN_ID)
+                self.assertEqual(live["status"], "running")
+                self.assertEqual(live["evaluationStage"], "baseline")
+                self.assertEqual(live["games"], 2)
+                self.assertEqual(live["wins"], 2)
+                self.assertEqual(live["completedGames"], 2)
+                self.assertEqual(live["totalGames"], 24)
+                self.assertEqual(live["currentGame"]["size"], 9)
+                self.assertEqual(live["currentGame"]["ply"], 4)
+                self.assertEqual(len(live["currentGame"]["board"]), 81)
+                release.set()
+                final = self.terminal(evaluation)
+            self.assertEqual(final["status"], "finished", final["error"])
+            self.assertEqual(final["evaluationStage"], "")
+            self.assertIsNone(final["currentGame"])
+            self.assertEqual(final["completedGames"], 24)

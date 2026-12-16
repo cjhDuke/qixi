@@ -263,6 +263,11 @@ def _fuse_fcn_inference(net):
     return fused
 
 
+def cpu_inference_model(net):
+    """Return an eval-only CPU copy with BatchNorm folded into convolutions."""
+    return _fuse_fcn_inference(net).eval() if isinstance(net, FCNNetwork) else net
+
+
 class _FCNInferenceModule(nn.Module):
     def __init__(self, core):
         super().__init__()
@@ -273,6 +278,32 @@ class _FCNInferenceModule(nn.Module):
         policy = self.core.policy(features).flatten(1)
         values = self.core.mixed_value(features, mask)
         return policy.float(), values.float()
+
+
+class CpuFCNInference:
+    """FP32 CPU inference with BatchNorm folded into the inference copy."""
+
+    def __init__(self, net):
+        if not isinstance(net, FCNNetwork):
+            raise ValueError("CPU 融合推理仅支持 FCN 网络")
+        self.model = _fuse_fcn_inference(net).cpu().eval()
+        self.eager = _FCNInferenceModule(self.model).eval()
+        self.mode = "cpu-fp32-fused"
+
+    @torch.inference_mode()
+    def predict(self, inputs, sizes, max_size, mask=None):
+        if not len(inputs):
+            return np.zeros((0, 0), dtype=np.float32), []
+        planes = torch.from_numpy(inputs)
+        if mask is None:
+            logits, values = self.model(planes)
+        else:
+            logits, values = self.eager(planes, torch.from_numpy(mask))
+        return logits.float().cpu().numpy(), values.float().cpu().tolist()
+
+    def close(self):
+        self.model = None
+        self.eager = None
 
 
 class CudaFCNInference:
@@ -351,7 +382,7 @@ class CudaFCNInference:
 
 
 def prepare_training_inference(net, *, allow_compile=True):
-    """Build a CUDA-only inference copy for self-play without mutating training weights."""
+    """Build an inference copy for self-play without mutating training weights."""
     if not isinstance(net, FCNNetwork):
         return None
     try:
@@ -359,7 +390,13 @@ def prepare_training_inference(net, *, allow_compile=True):
     except StopIteration:
         return None
     device = getattr(parameter, "device", None)
-    if getattr(device, "type", device) != "cuda" or not torch.cuda.is_available():
+    kind = getattr(device, "type", device)
+    if kind == "cpu":
+        try:
+            return CpuFCNInference(net)
+        except Exception:
+            return None
+    if kind != "cuda" or not torch.cuda.is_available():
         return None
     if os.environ.get("QIXI_TRITON") == "1":
         from triton_fcn import GraphInference

@@ -42,6 +42,7 @@ BUNDLE_FILES = (
 OPTIONAL_BUNDLE_FILES = (
     "app/training_profile.py", "app/training_selfplay.py",
     "app/training_update.py", "app/training_rating.py", "app/parallel_search.py",
+    "app/triton_fcn.py",
 )
 DEFAULT_GO_MODEL = "app/models/katago/g170e-b20c256x2-s5303129600-d1228401921.bin.gz"
 DEFAULT_GO_SHA = "7c8a84ed9ee737e9c7e741a08bf242d63db37b648e7f64942f3a8b1b5101e7c2"

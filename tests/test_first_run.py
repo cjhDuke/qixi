@@ -39,6 +39,14 @@ PARAMIKO_WHEELS = (
 
 
 class FirstRunTests(unittest.TestCase):
+    def test_vbs_launcher_removes_tcl_overrides_instead_of_setting_them_empty(self):
+        text = (PROJECT / "启动棋习.vbs").read_text(encoding="utf-8")
+        self.assertNotIn('env("TCL_LIBRARY") = ""', text)
+        self.assertNotIn('env("TK_LIBRARY") = ""', text)
+        self.assertIn('env.Remove "TCL_LIBRARY"', text)
+        self.assertIn('env.Remove "TK_LIBRARY"', text)
+        self.assertGreaterEqual(text.count("SetTclEnvironment"), 5)
+
     def make_repo_files(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory(dir=PROJECT / "tests")))
         cpu = folder / "requirements.txt"

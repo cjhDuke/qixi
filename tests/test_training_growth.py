@@ -196,7 +196,7 @@ class GrowthTests(unittest.TestCase):
         self.assertEqual(metric["delta"], metric["elo"] - 1500)
         self.assertEqual(metric["ratingVersion"], 3)
         self.assertEqual(len(metric["random"]), 12)
-        self.assertIn(len(metric["match"]), (24, 36))
+        self.assertIn(len(metric["match"]), (24, 36, 48))
         self.assertEqual(metric["vsSeed"], metric["reference"])
         self.assertEqual(len(metric["vsSeed"]), 12)
 
@@ -214,7 +214,7 @@ class GrowthTests(unittest.TestCase):
                 _, path = trained_checkpoint(self.training, run, i)
                 self.assertEqual(load_net(path)[1], i)
                 row = report["metrics"][i - 1]
-                self.assertIn(len(row["match"]), (24, 36))
+                self.assertIn(len(row["match"]), (24, 36, 48))
                 self.assertEqual(len(row["vsSeed"]), 12)
                 self.assertEqual(row["ratingVersion"], 3)
                 self.assertEqual(len(row["random"]), 12)
@@ -342,7 +342,7 @@ class GrowthTests(unittest.TestCase):
         self.assertEqual(best_round(rated), 1)
 
     def test_stop_during_comparison_preserves_checkpoint_without_score(self):
-        def stop(*args):
+        def stop(*args, **kwargs):
             self.training.stop()
             return None
         with patch("training.gate_match", stop), patch("training.GAMES", 1), \
@@ -472,7 +472,7 @@ class GrowthTests(unittest.TestCase):
             optimizers.append(optimizer)
             return optimizer
 
-        def compare(candidate, incumbent, cancel, board_size=9):
+        def compare(candidate, incumbent, cancel, board_size=9, on_update=None):
             learners.append(next(candidate.parameters()).detach().clone())
             incumbents.append(next(incumbent.parameters()).detach().clone())
             return "L" * 12
@@ -490,7 +490,7 @@ class GrowthTests(unittest.TestCase):
         self.assertFalse(torch.equal(*learners))
         self.assertEqual(state["checkpoint"], "")
 
-    def test_replay_rejects_failed_candidate_data_after_rollback(self):
+    def test_replay_keeps_incumbent_data_after_rollback(self):
         with patch("training.GAMES", 1), patch("training.VISITS", 2), \
                 patch.object(training_profile, "sample_sizes", return_value=[9]), \
                 patch("training.gate_match", return_value="L" * 12):
@@ -498,7 +498,7 @@ class GrowthTests(unittest.TestCase):
             state = self.finish(self.training)
         self.assertEqual(state["phase"], "finished")
         self.assertFalse(state["metrics"][0]["accepted"])
-        self.assertEqual(state["metrics"][1]["replay"], 0)
+        self.assertGreater(state["metrics"][1]["replay"], 0)
         self.assertEqual(state["checkpoint"], "")
 
     def test_replay_mixes_accepted_rounds(self):

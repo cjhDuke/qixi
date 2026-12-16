@@ -714,6 +714,37 @@ def compute_device():
     return "cuda" if torch.cuda.is_available() else "cpu"
 
 
+def _training_triton_available():
+    """Compile one small kernel before enabling the full Triton training path."""
+    try:
+        import torch
+        import triton  # noqa: F401
+        import triton_fcn
+        value = torch.zeros(
+            (1, 16, 8, 8), dtype=torch.float16, device="cuda",
+        ).contiguous(memory_format=torch.channels_last)
+        mask = torch.ones(
+            (1, 1, 8, 8), dtype=torch.float16, device="cuda",
+        )
+        triton_fcn.activate(value, mask)
+        torch.cuda.synchronize()
+        return True
+    except Exception:
+        return False
+
+
+def _configure_training_runtime():
+    """Use the same CUDA training defaults as the Windows desktop launcher."""
+    if compute_device() != "cuda":
+        return
+    import torch
+    torch.set_num_threads(1)
+    if os.environ.get("QIXI_TRITON") is not None:
+        return
+    if _training_triton_available():
+        os.environ["QIXI_TRITON"] = "1"
+
+
 def _training_seed(payload):
     from training import RATING_MAX, RATING_MIN
 
@@ -793,6 +824,7 @@ def training():
         board_size = None
     seed, seed_name, seed_rating = _training_seed(payload)
     draft = payload.get("draft") is True
+    _configure_training_runtime()
     job = Training(output=APP / "runs" / "local-training", device=compute_device(),
                    manual_submit=draft, rng_seed=random_seed)
     if profile_id is None:

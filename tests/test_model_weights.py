@@ -67,6 +67,8 @@ class ModelWeightTests(unittest.TestCase):
         net, loaded = self.web.engines.gomoku(opponent)
         self.assertEqual(loaded["sha256"], meta["sha256"])
         self.assertEqual(net.config, {"arch": "fcn", "width": 128, "blocks": 8})
+        self.assertFalse(any(isinstance(module, torch.nn.BatchNorm2d)
+                             for module in net.modules()))
         self.assertIn(opponent, self.web.snapshot()["modelDebug"]["weightOptions"]["gomoku"])
 
     def test_invalid_file_and_wrong_game_are_rejected(self):

@@ -86,6 +86,8 @@ test("评估页按 trainingSizes 展示混训范围，逐局结果带棋盘尺�
   await f.tick();
 
   const resultTiles = tiles(f.nodes["checkpoint-eval-results"]);
+  assert.equal(f.nodes["checkpoint-eval-picker"].hidden, false);
+  assert.ok(f.nodes["report-eval-mount"].children.includes(f.nodes["checkpoint-eval"]));
   assert.equal(resultTiles.get("训练范围"), "9～15 路");
   assert.ok(!resultTiles.has("棋盘"));
   assert.match(f.nodes["checkpoint-eval-source"].textContent, /9～15 路/);
@@ -128,6 +130,51 @@ test("开始模型评估后立即显示提交反馈", async () => {
   assert.equal(f.nodes["checkpoint-eval-start"].attributes["aria-busy"], "true");
   assert.equal(f.nodes["checkpoint-eval-status"].textContent,
     "正在提交模型评估，等待评估服务响应…");
+});
+
+test("评估运行中显示实时进度、胜负盘数和当前盘面", async () => {
+  const run = {
+    id: "mixmixmixmix", status: "finished", location: "local", completedRounds: 1,
+    checkpointRound: 1, trainingSizes: [9, 15],
+    checkpoint: "training/mixmixmixmix-latest.pt",
+    weights: [{ round: 1, rating: 1530 }],
+    metrics: [{ round: 1, startRating: 1500 }],
+  };
+  const board = Array(81).fill(0);
+  board[40] = 1;
+  board[41] = -1;
+  board[50] = 1;
+  const status = {
+    status: "running", runId: run.id, trainingSizes: [9, 15],
+    evaluationStage: "baseline", completedGames: 3, totalGames: 24,
+    games: 2, wins: 1, draws: 1, losses: 0,
+    randomGames: 1, randomWins: 1, randomDraws: 0, randomLosses: 0,
+    results: [], randomResults: [],
+    currentGame: {
+      number: 3, opening: 2, side: "black", size: 9, board, last: 50,
+      ply: 7, turn: "black", ended: false, result: null,
+    },
+  };
+  const f = fixture([run], status);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../app/ui/training-eval.js"), "utf8"), f.context);
+  const view = f.context.window.createQixiTrainingEvaluation(f.api, {
+    uploaded() {}, setSeed() {}, openReport() {}, preparePlay() {},
+  });
+  view.update([run], run.id, 1);
+  view.show("report");
+  await f.tick();
+
+  assert.equal(f.nodes["checkpoint-eval-live"].hidden, false);
+  assert.equal(f.nodes["checkpoint-eval-progress"].value, 3);
+  assert.equal(f.nodes["checkpoint-eval-progress"].max, 24);
+  assert.match(f.nodes["checkpoint-eval-live-title"].textContent, /第 3 \/ 24 局.*9 路.*执黑/);
+  assert.match(f.nodes["checkpoint-eval-live-counts"].textContent,
+    /实时战绩 1 胜 · 1 和 · 0 负/);
+  assert.equal(f.nodes["checkpoint-eval-board"].hidden, false);
+  assert.ok(f.nodes["checkpoint-eval-board"].children.length > 0);
+  const resultTiles = tiles(f.nodes["checkpoint-eval-results"]);
+  assert.equal(resultTiles.get("评估进度"), "3 / 24");
+  assert.equal(resultTiles.get("对基准模型"), "1 胜 · 1 和 · 0 负");
 });
 
 test("旧评估记录缺少 trainingSizes 时按单一 boardSize 兼容", async () => {

@@ -13,11 +13,11 @@ except ImportError:  # 独立工作树中尚无训练方案模块时保持可测
 
 
 RATING_VISITS = 16
-GATE_VISITS = 32
+GATE_VISITS = 64
 GATE_MIN_RATE = 0.52
 RATING_RANDOM_SEED = 0x51495849
 EVALUATION_RANDOM_SEED = 0x4556414C
-RATING_FIRST_PAIRS = ((9, 4), (15, 8))
+RATING_FIRST_PAIRS = ((9, 6), (15, 12))
 RATING_EXTRA_PAIRS = ((9, 2), (15, 4))
 
 
@@ -30,6 +30,8 @@ _EXTRA_OPENINGS = (
     (40, 31, 39, 50), (40, 30, 41, 48), (40, 41, 32, 48), (40, 31, 50, 39),
     (40, 30, 49, 32), (40, 41, 48, 31), (40, 30, 32, 49), (40, 31, 48, 50),
     (40, 32, 39, 49), (40, 31, 42, 30), (40, 30, 38, 31), (40, 41, 22, 50),
+    (40, 69, 50, 49), (40, 57, 46, 20), (40, 21, 47, 50),
+    (40, 20, 11, 38), (40, 47, 21, 39), (40, 24, 60, 51),
 )
 
 
@@ -91,7 +93,7 @@ def _unique_openings(pool, count, size):
 
 
 def gate_openings():
-    """返回首批 12 对与加赛 6 对 (size, opening)，按 9 路、15 路分组。"""
+    """返回首批 18 对与加赛 6 对 (size, opening)，按 9 路、15 路分组。"""
     rated9, extra9 = openings_for(9)
     rated15, extra15 = openings_for(15)
     pools = {9: (*rated9, *extra9), 15: (*rated15, *extra15)}
@@ -219,8 +221,24 @@ def _new_games(pairs):
                 "size": size,
                 "candidateColor": 1 if side_index == 0 else -1,
                 "position": position,
+                "last": int(opening[-1]) if opening else None,
             })
     return games
+
+
+def _game_result(game):
+    value = (game["position"].result or 0) * game["candidateColor"]
+    return {
+        "opening": game["pair"] + 1,
+        "side": "black" if game["candidateColor"] == 1 else "white",
+        "result": "win" if value > 0 else "loss" if value < 0 else "draw",
+        "plies": sum(stone != 0 for stone in game["position"].board),
+        "size": game["size"],
+    }
+
+
+def _completed_results(games):
+    return [_game_result(game) for game in games if game["position"].ended]
 
 
 def _record(games):
@@ -229,20 +247,47 @@ def _record(games):
         position = game["position"]
         if not position.ended:
             return None
-        value = (position.result or 0) * game["candidateColor"]
-        results.append({
-            "opening": game["pair"] + 1,
-            "side": "black" if game["candidateColor"] == 1 else "white",
-            "result": "win" if value > 0 else "loss" if value < 0 else "draw",
-            "plies": sum(stone != 0 for stone in position.board),
-            "size": game["size"],
-        })
+        results.append(_game_result(game))
     return results
 
 
-def mixed_games(candidate, baseline, pairs, visits_for, cancel):
+def _publish(on_update, games):
+    if on_update is None or not games:
+        return
+    results = _completed_results(games)
+    focus_index = next((index for index, game in enumerate(games)
+                        if not game["position"].ended), len(games) - 1)
+    game = games[focus_index]
+    position = game["position"]
+    result = _game_result(game) if position.ended else None
+    wins = sum(row["result"] == "win" for row in results)
+    draws = sum(row["result"] == "draw" for row in results)
+    on_update({
+        "results": results,
+        "completed": len(results),
+        "total": len(games),
+        "wins": wins,
+        "draws": draws,
+        "losses": len(results) - wins - draws,
+        "game": {
+            "number": focus_index + 1,
+            "opening": game["pair"] + 1,
+            "side": "black" if game["candidateColor"] == 1 else "white",
+            "size": game["size"],
+            "board": list(position.board),
+            "last": game.get("last"),
+            "ply": sum(stone != 0 for stone in position.board),
+            "turn": "black" if position.turn == 1 else "white",
+            "ended": position.ended,
+            "result": result["result"] if result else None,
+        },
+    })
+
+
+def mixed_games(candidate, baseline, pairs, visits_for, cancel, on_update=None):
     """按尺寸分组推进候选与基准的换色对局，返回候选视角的结果。"""
     games = _new_games(pairs)
+    _publish(on_update, games)
     while True:
         if _cancelled(cancel):
             return None
@@ -270,10 +315,14 @@ def mixed_games(candidate, baseline, pairs, visits_for, cancel):
                 if roots is None or _cancelled(cancel):
                     return None
                 for game, root in zip(items, roots):
-                    game["position"] = game["position"].play(best(root))
+                    move = best(root)
+                    game["position"] = game["position"].play(move)
+                    game["last"] = move
                     moved = True
             if not moved:
                 raise RuntimeError("对局没有可推进的一方")
+            _publish(on_update, games)
+    _publish(on_update, games)
     return _record(games)
 
 
@@ -289,36 +338,73 @@ def _wdl(games):
     return "".join(outcome[game["result"]] for game in games)
 
 
-def gate_match(candidate, previous, cancel):
-    """先下首批 24 局，接近均势时再加赛 12 局，返回 WDL 或 None。"""
+def _cumulative_publisher(on_update, previous, total):
+    if on_update is None:
+        return None
+    prefix = list(previous)
+
+    def publish(update):
+        rows = [*prefix, *update["results"]]
+        wins = sum(row["result"] == "win" for row in rows)
+        draws = sum(row["result"] == "draw" for row in rows)
+        game = dict(update["game"])
+        game["number"] = len(prefix) + game["number"]
+        on_update({
+            **update,
+            "results": rows,
+            "completed": len(rows),
+            "total": total,
+            "wins": wins,
+            "draws": draws,
+            "losses": len(rows) - wins - draws,
+            "game": game,
+        })
+
+    return publish
+
+
+def gate_match(candidate, previous, cancel, on_update=None, visits_for=None):
+    """先下首批 36 局，接近均势时再加赛 12 局，返回 WDL 或 None。"""
     first, extra = gate_openings()
-    visits = lambda size: GATE_VISITS
-    games = mixed_games(candidate, previous, first, visits, cancel)
+    visits = (lambda size: GATE_VISITS) if visits_for is None else visits_for
+    first_update = _cumulative_publisher(on_update, (), 2 * len(first))
+    games = (mixed_games(candidate, previous, first, visits, cancel)
+             if first_update is None
+             else mixed_games(candidate, previous, first, visits, cancel,
+                              on_update=first_update))
     if games is None or _cancelled(cancel) or len(games) != 2 * len(first):
         return None
     results = _wdl(games)
     points = results.count("W") + results.count("D") / 2
     if abs(points - len(results) / 2) > 2:
         return results
-    games = mixed_games(candidate, previous, extra, visits, cancel)
-    if games is None or _cancelled(cancel) or len(games) != 2 * len(extra):
+    extra_update = _cumulative_publisher(on_update, games, len(games) + 2 * len(extra))
+    extra_games = (mixed_games(candidate, previous, extra, visits, cancel)
+                   if extra_update is None
+                   else mixed_games(candidate, previous, extra, visits, cancel,
+                                    on_update=extra_update))
+    if extra_games is None or _cancelled(cancel) or len(extra_games) != 2 * len(extra):
         return None
-    return results + _wdl(games)
+    return results + _wdl(extra_games)
 
 
-def benchmark_games(net, reference, cancel):
+def benchmark_games(net, reference, cancel, on_update=None):
     """在独立评估集上对内置参考权重下 12 局。"""
     pairs = evaluation_openings()
-    games = mixed_games(net, reference, pairs, lambda size: RATING_VISITS, cancel)
+    games = (mixed_games(net, reference, pairs, lambda size: RATING_VISITS, cancel)
+             if on_update is None
+             else mixed_games(net, reference, pairs, lambda size: RATING_VISITS, cancel,
+                              on_update=on_update))
     if games is None or _cancelled(cancel) or len(games) != 2 * len(pairs):
         return ""
     return _wdl(games)
 
 
-def random_games(net, cancel):
+def random_games(net, cancel, on_update=None):
     """在独立评估集上对固定随机种子的均匀随机玩家下 12 局。"""
     games = _new_games(evaluation_openings())
     rng = np.random.default_rng(RATING_RANDOM_SEED)
+    _publish(on_update, games)
     while True:
         if _cancelled(cancel):
             return []
@@ -336,7 +422,10 @@ def random_games(net, cancel):
             if roots is None or _cancelled(cancel):
                 return []
             for game, root in zip(items, roots):
-                game["position"] = game["position"].play(best(root))
+                move = best(root)
+                game["position"] = game["position"].play(move)
+                game["last"] = move
+            _publish(on_update, games)
         for game in games:
             if game["position"].ended:
                 continue
@@ -345,5 +434,9 @@ def random_games(net, cancel):
             legal = game["position"].legal_moves
             if not legal:
                 return []
-            game["position"] = game["position"].play(int(rng.choice(legal)))
+            move = int(rng.choice(legal))
+            game["position"] = game["position"].play(move)
+            game["last"] = move
+        _publish(on_update, games)
+    _publish(on_update, games)
     return _record(games)

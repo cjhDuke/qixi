@@ -40,32 +40,41 @@ def _regular(path, root, limit):
     return 0 < path.stat().st_size <= limit
 
 
-def _summary(results, random_results=None, version=RATING_VERSION):
+def _progress_summary(results, random_results=None, version=RATING_VERSION):
     wins = sum(result["result"] == "win" for result in results)
     draws = sum(result["result"] == "draw" for result in results)
     losses = len(results) - wins - draws
+    random_results = random_results or []
+    random_wins = sum(result["result"] == "win" for result in random_results)
+    random_draws = sum(result["result"] == "draw" for result in random_results)
+    return {
+        "games": len(results), "wins": wins, "draws": draws, "losses": losses,
+        "scoreRate": (wins + draws / 2) / len(results) if results else None,
+        "randomResults": random_results, "randomGames": len(random_results),
+        "randomWins": random_wins, "randomDraws": random_draws,
+        "randomLosses": len(random_results) - random_wins - random_draws,
+        "randomScoreRate": ((random_wins + random_draws / 2) / len(random_results)
+                            if random_results else None),
+        "completedGames": len(results) + len(random_results),
+        "totalGames": (TOTAL_GAMES if version == RATING_VERSION_V3
+                       else len(results) + len(random_results)),
+    }
+
+
+def _summary(results, random_results=None, version=RATING_VERSION):
+    progress = _progress_summary(results, random_results, version)
     reference = "".join(r["result"][0].upper() for r in results) if len(results) == RATING_GAMES else None
     random = ("".join(r["result"][0].upper() for r in random_results)
               if random_results is not None and len(random_results) == RATING_GAMES else None)
     rating = calibrated_rating(reference, random) if reference is not None else {
         "rating": None, "rawRating": None, "ratingAdjustment": 0, "ratingAdjustmentReason": ""}
-    random_wins = sum(result["result"] == "win" for result in random_results or [])
-    random_draws = sum(result["result"] == "draw" for result in random_results or [])
     return {
-        **_state_defaults(), "rating": rating["rating"], "rawRating": rating["rawRating"],
+        **_state_defaults(), **progress, "rating": rating["rating"], "rawRating": rating["rawRating"],
         "ratingAdjustment": rating["ratingAdjustment"],
         "ratingAdjustmentReason": rating["ratingAdjustmentReason"],
         "ratingVersion": version if random is not None else 1,
         "ratingAnchor": RATING_ANCHOR, "referenceRating": _reference_rating(),
-        "games": len(results), "wins": wins, "draws": draws, "losses": losses,
-        "scoreRate": (wins + draws / 2) / len(results) if results else None,
-        "randomResults": random_results or [], "randomGames": len(random_results or []),
-        "randomWins": random_wins, "randomDraws": random_draws,
-        "randomLosses": len(random_results or []) - random_wins - random_draws,
-        "randomScoreRate": ((random_wins + random_draws / 2) / len(random_results)
-                            if random_results else None),
         "randomRating": performance(random, RATING_ANCHOR) if random is not None else None,
-        "totalGames": len(results) + len(random_results or []),
     }
 
 
@@ -168,6 +177,7 @@ def _state(run_id="", status="idle", **extra):
             "visitsPerMove": VISITS, **_summary([]),
             "trainingSizes": list(RATING_SIZES),
             "totalGames": TOTAL_GAMES, "elapsed": 0, "results": [],
+            "evaluationStage": "", "currentGame": None,
             "saved": False, "error": "", **extra}
 
 
@@ -565,7 +575,8 @@ class TrainingEvaluation:
             self.index = index
             rounds = index or report.get("sourceRound") or report.get("checkpointRound", report["completedRounds"])
             self.state = _state(run_id, "running", rounds=rounds, boardSize=None,
-                                trainingSizes=list(RATING_SIZES))
+                                trainingSizes=list(RATING_SIZES),
+                                evaluationStage="preparing", currentGame=None)
             worker = threading.Thread(target=self._run, args=(candidate, result_path, run_id, rounds),
                                       daemon=True)
             try:
@@ -596,10 +607,34 @@ class TrainingEvaluation:
         import training_rating
         return training_rating
 
-    def _matches(self, candidate, baseline):
+    def _matches(self, candidate, baseline, on_update=None):
         rating = self._rating_module()
         pairs = rating.evaluation_openings()
-        return rating.mixed_games(candidate, baseline, pairs, lambda size: VISITS, self.cancelled)
+        if on_update is None:
+            return rating.mixed_games(candidate, baseline, pairs, lambda size: VISITS, self.cancelled)
+        return rating.mixed_games(candidate, baseline, pairs, lambda size: VISITS, self.cancelled,
+                                  on_update=on_update)
+
+    @staticmethod
+    def _current_game(game, offset=0):
+        if not isinstance(game, dict):
+            return None
+        current = dict(game)
+        current["number"] = int(game.get("number", 1)) + offset
+        return current
+
+    def _live_update(self, results, random_results, started, stage, game, offset=0):
+        progress = _progress_summary(results, random_results, RATING_VERSION_V3)
+        with self.lock:
+            if self.cancelled.is_set():
+                return
+            self.state.update(
+                results=results,
+                elapsed=round(time.monotonic() - started, 3),
+                evaluationStage=stage,
+                currentGame=self._current_game(game, offset),
+                **progress,
+            )
 
     def _run(self, candidate_path, result_path, run_id, rounds):
         started = time.monotonic()
@@ -613,19 +648,47 @@ class TrainingEvaluation:
             baseline, baseline_round = load_net(self.baseline)
             if loaded_round != rounds or baseline_round != BASELINE_ROUND:
                 raise ValueError("Unexpected checkpoint round")
-            for result in self._matches(candidate, baseline):
-                results = [*results, result]
-                summary = _summary(results, version=RATING_VERSION_V3)
-                with self.lock:
-                    self.state.update(results=results, elapsed=round(time.monotonic() - started, 3),
-                                      **summary)
+
+            def update_baseline(snapshot):
+                live = snapshot.get("results") or []
+                self._live_update(live, [], started, "baseline", snapshot.get("game"))
+
+            matches = self._matches(candidate, baseline, update_baseline)
+            if matches is None:
+                if self.cancelled.is_set():
+                    return
+                raise RuntimeError("基准模型换色对局未完成。")
+            results = matches
+            if len(results) != RATING_GAMES:
+                raise ValueError("基准模型换色对局结果不完整。")
+            with self.lock:
+                if self.cancelled.is_set():
+                    return
+                self.state.update(
+                    results=results,
+                    elapsed=round(time.monotonic() - started, 3),
+                    evaluationStage="random",
+                    currentGame=None,
+                    **_summary(results, version=RATING_VERSION_V3),
+                )
             if not self.cancelled.is_set():
-                for result in self._rating_module().random_games(deepcopy(candidate).cpu(), self.cancelled):
-                    random_results = [*random_results, result]
-                    summary = _summary(results, random_results, version=RATING_VERSION_V3)
-                    with self.lock:
-                        self.state.update(elapsed=round(time.monotonic() - started, 3),
-                                          **summary)
+
+                def update_random(snapshot):
+                    live = snapshot.get("results") or []
+                    self._live_update(results, live, started, "random",
+                                      snapshot.get("game"), offset=RATING_GAMES)
+
+                random_results = self._rating_module().random_games(
+                    deepcopy(candidate).cpu(), self.cancelled, on_update=update_random)
+                if self.cancelled.is_set():
+                    return
+                if len(random_results) != RATING_GAMES:
+                    raise ValueError("随机落子基准对局结果不完整。")
+                with self.lock:
+                    self.state.update(
+                        elapsed=round(time.monotonic() - started, 3),
+                        **_summary(results, random_results, version=RATING_VERSION_V3),
+                    )
         except Exception:
             status, error = "failed", "模型评估出错，请检查权重和运行环境。"
         finally:
@@ -656,4 +719,5 @@ class TrainingEvaluation:
                                 pass
                 elif status == "finished":
                     status, error = "failed", "评估没有生成完整的换色结果。"
-                self.state.update(status=status, error=error, saved=saved, elapsed=elapsed)
+                self.state.update(status=status, error=error, saved=saved, elapsed=elapsed,
+                                  evaluationStage="", currentGame=None)

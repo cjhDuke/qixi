@@ -1868,7 +1868,7 @@ function render(origin) {
   byId("glass-analysis-shortcut").hidden = mainView !== "play";
   const roomTab = inRoom && trainingMode === "gomoku" ? roomSelection.gomoku : null;
   if (session) {
-    evaluationView.show(mainView === "report" ? "report" : roomTab === "evaluation" ? "room" : null);
+    evaluationView.show(mainView === "report" ? "report" : null);
     trainingView.show(inRoom
       ? ["history", "evaluation"].includes(roomTab) ? roomTab : "room"
       : mainView === "report" ? "report" : null);

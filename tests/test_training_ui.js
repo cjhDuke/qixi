@@ -225,6 +225,63 @@ test("网络训练进度按本轮累计显示，标明 epoch 且不随 epoch 重
   assert.equal(findAll(update, node => node.name === "progress")[0].value, 200);
 });
 
+test("训练进入模型评估阶段后显示实时评估棋盘与胜负进度", async () => {
+  const board = Array(81).fill(0);
+  board[40] = 1;
+  board[32] = -1;
+  board[31] = 1;
+  const snapshot = {
+    phase: "running", rounds: 3, round: 1, completedInRound: 200, games: 200,
+    samples: 16000, board, boardSize: 9, last: 31, ply: 3, gameId: "gate-4",
+    metrics: [], models: [], builtins: [], elapsed: 80,
+    learning: {
+      stage: "evaluate", round: 1, gameTotal: 200, positions: 16000,
+      batch: 243, batches: 243, epoch: 32, epochs: 32, roundBatch: 7776, roundBatches: 7776,
+      evaluation: {
+        phase: "gate", completed: 3, total: 24, wins: 2, draws: 0, losses: 1,
+        game: {
+          number: 4, opening: 2, side: "white", size: 9, last: 31, ply: 3,
+          turn: "black", ended: false, result: null,
+        },
+      },
+    },
+  };
+  const f = fixture(snapshot);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../app/ui/training.js"), "utf8"), f.context);
+  const view = f.context.window.createQixiTraining(f.api, () => {}, () => {});
+  view.show("room");
+  await f.tick();
+
+  assert.equal(f.nodes["room-training-eval"].hidden, false);
+  assert.equal(f.nodes["room-training-eval-title"].textContent,
+    "晋级对弈 · 第 4 / 24 局 · 9 路");
+  assert.equal(f.nodes["room-training-eval-progress"].max, 24);
+  assert.equal(f.nodes["room-training-eval-progress"].value, 3);
+  assert.match(f.nodes["room-training-eval-meta"].textContent,
+    /新权重执白.*开局 2.*第 3 手.*轮到黑方/);
+  assert.match(f.nodes["room-training-eval-counts"].textContent,
+    /实时战绩 2 胜 · 0 和 · 1 负/);
+  assert.equal(f.nodes["room-training-eval-board"].hidden, false);
+  assert.ok(f.nodes["room-training-eval-board"].children.length > 0);
+  assert.equal(f.nodes["training-board-title"].textContent, "模型评估棋盘");
+  assert.match(f.nodes["training-board-note"].textContent, /晋级对弈 · 第 4 \/ 24 局/);
+  assert.match(textOf(f.nodes["training-update"]), /晋级对弈 3 \/ 24 局 · 2 胜 · 0 和 · 1 负/);
+
+  snapshot.phase = "finished";
+  snapshot.learning = { ...snapshot.learning, stage: "complete" };
+  await f.tick();
+  assert.equal(f.nodes["room-training-eval"].hidden, false);
+  assert.equal(f.nodes["room-training-eval-empty"].hidden, true);
+  assert.equal(f.nodes["training-board-title"].textContent, "模型评估棋盘");
+
+  snapshot.phase = "idle";
+  snapshot.learning = { ...snapshot.learning, stage: "prepare", evaluation: undefined };
+  await f.tick();
+  assert.equal(f.nodes["room-training-eval"].hidden, true);
+  assert.equal(f.nodes["room-training-eval-empty"].hidden, false);
+  assert.equal(f.nodes["training-board-title"].textContent, "自对弈棋盘");
+});
+
 test("逐轮结果默认跟随最新轮次，固定历史轮次后可回到最新", async () => {
   const run = {
     id: "abc123abcdef", status: "finished", rounds: 3, completedRounds: 2,
@@ -345,6 +402,39 @@ test("实时任务进行中优先使用实时快照，完成后切到包含权�
   assert.equal(f.nodes["run-report-select"].value, "same12345678");
   assert.equal(tiles(f.nodes["run-report-summary"]).get("完成轮数"), "2 / 2");
   assert.match(tiles(f.nodes["run-report-summary"]).get("保留模型"), /第 2 轮/);
+});
+
+test("全部未晋级时保留模型明确显示起始模型", async () => {
+  const metrics = [31.3, 35.4, 37.5].map((rate, index) => ({
+    round: index + 1, policy: 0.5, value: 0.2, startRating: 1694, elo: 1694,
+    accepted: false, gateScoreRate: rate / 100,
+  }));
+  const run = {
+    id: "rejectreject", status: "finished", rounds: 3, completedRounds: 3,
+    location: "local", metrics, weights: [], checkpointRound: 0, checkpoint: "",
+    seedName: "内置第 98 轮", seedRating: 1694, games: 600, samples: 48000,
+    elapsed: 120, trainingSizes: [9, 15], gamesBySize: {},
+  };
+  const idle = { phase: "idle", rounds: 0, metrics: [], board: [], models: [], builtins: [] };
+  const f = fixture(idle, [run]);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../app/ui/training.js"), "utf8"), f.context);
+  const view = f.context.window.createQixiTraining(f.api, () => {}, () => {});
+  view.show("report");
+  await f.tick();
+  let summary = tiles(f.nodes["run-report-summary"]);
+  assert.equal(summary.get("保留模型"), "起始模型 · 内置第 98 轮");
+  assert.equal(summary.get("综合 Elo"), "1694 Elo");
+
+  const pending = {
+    ...run, phase: "finished", pending: true, runId: run.id, learner: { checkpointRound: 0 },
+  };
+  const live = fixture(pending);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../app/ui/training.js"), "utf8"), live.context);
+  const liveView = live.context.window.createQixiTraining(live.api, () => {}, () => {});
+  liveView.show("report");
+  await live.tick();
+  assert.match(live.nodes["draft-summary"].textContent, /保留起始模型 · 内置第 98 轮 · 1694 Elo/);
+  assert.match(live.nodes["draft-notice"].textContent, /没有新权重晋级.*保留起始模型/);
 });
 
 test("开始训练后立即显示启动反馈", async () => {
@@ -600,6 +690,7 @@ test("模型榜单保持单一综合排序且名称不带路数后缀", async ()
   assert.ok(optionValues(f.nodes["training-seed"]).includes("aaaaaaaaaaaa:1"));
   assert.ok(optionValues(f.nodes["training-seed"]).includes("bbbbbbbbbbbb:1"));
   assert.ok(!optionValues(f.nodes["training-seed"]).includes("cccccccccccc:1"));
+  assert.equal(f.nodes["model-catalog-body"], undefined);
 });
 
 test("加入对弈失败时在模型操作区显示原因并同步训练室提示", async () => {
@@ -625,8 +716,7 @@ test("加入对弈失败时在模型操作区显示原因并同步训练室提�
   await buttons[0].onclick();
   assert.equal(f.nodes["ranking-action-status"].hidden, false);
   assert.match(textOf(f.nodes["ranking-action-status"]), /请等当前对局或分析结束后再导入/);
-  assert.equal(f.nodes["model-catalog-status"].hidden, false);
-  assert.match(textOf(f.nodes["model-catalog-status"]), /请等当前对局或分析结束后再导入/);
+  assert.equal(f.nodes["model-catalog-status"], undefined);
 });
 
 test("旧报告缺少 trainingSizes 和 gamesBySize 时按 9 路兼容", async () => {

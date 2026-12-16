@@ -113,6 +113,15 @@ class TrainingUpdateTests(unittest.TestCase):
         sizes = [size for size, _ in batches]
         self.assertNotEqual(sizes, sorted(sizes))
 
+    def test_validation_loss_is_unaugmented_and_preserves_model_mode(self):
+        net = UniformNet()
+        data = {9: [sample(9, 0.0, 0), sample(9, 1.0, 1)]}
+        loss, count = update.validation_loss(net, data, value_weight=0.5, batch_size=64)
+        self.assertEqual(count, 2)
+        self.assertAlmostEqual(loss, np.log(81) + 0.25, places=6)
+        self.assertTrue(net.training)
+        self.assertEqual(net.calls, [(2, 81)])
+
     def test_augment_keeps_board_and_policy_aligned(self):
         planes = np.zeros((3, 9, 9), np.float32)
         policy = np.zeros(81, np.float32)

@@ -33,7 +33,7 @@ import training_update
 
 MAX_ROUNDS = 100
 GAMES = 200
-VISITS = 32
+VISITS = training_profile.GAMEPLAY_VISITS
 BOARD_SIZES = (9, 15)
 DEFAULT_BOARD_SIZE = 9
 REPLAY_ROUNDS = 12
@@ -47,12 +47,15 @@ FINE_TUNE_BACKBONE_MIN_LR = 1e-6
 FINE_TUNE_VALUE_WEIGHT = 0.5
 LEARNING_RATE_DECAY = 0.85
 LEARNING_RATE_SCHEDULE = "exponential"
-TRAIN_EPOCHS = 32
+TRAIN_EPOCHS = 8
+VALIDATION_INTERVAL = 2
+VALIDATION_RATIO = 0.1
 GATE_MIN_RATE = 0.52
 SELF_PLAY_PRIOR_TEMPERATURE = 1.2
 SELF_PLAY_NOISE_TOTAL = 10.83
-SELF_PLAY_VISITS = {9: 192, 15: 320}
+SELF_PLAY_VISITS = dict(training_profile.GPU_VISITS)
 TEMPERATURE_PLIES = training_profile.TEMPERATURE_PLIES
+CPU_TRAIN_THREADS = 8
 OUTPUT = Path(__file__).resolve().parent / "runs" / "local-training"
 OUTPUT_RELATIVE = "app/runs/local-training/"
 REPORT_NAME = re.compile(r"(\d{14})-([a-f0-9]{12})-result\.json")
@@ -156,8 +159,10 @@ def _visit_budget():
     """Let tests and low-budget callers override the frozen mixed-training visits."""
     original_profile = training_profile.search_visits
     original_rating = training_rating.RATING_VISITS
+    original_gate = training_rating.GATE_VISITS
     changed_profile = VISITS != training_profile.CPU_VISITS
     changed_rating = VISITS < original_rating
+    changed_gate = VISITS != original_gate
     if changed_profile:
         def profile_visits(net, size):
             parameter = next(iter(net.parameters()), None) if net is not None else None
@@ -167,11 +172,14 @@ def _visit_budget():
         training_profile.search_visits = profile_visits
     if changed_rating:
         training_rating.RATING_VISITS = int(VISITS)
+    if changed_gate:
+        training_rating.GATE_VISITS = int(VISITS)
     try:
         yield
     finally:
         training_profile.search_visits = original_profile
         training_rating.RATING_VISITS = original_rating
+        training_rating.GATE_VISITS = original_gate
 
 
 def _score_rate(results):
@@ -225,10 +233,14 @@ def _mixed_net(net):
     return isinstance(net, FCNNetwork) and getattr(net, "board_size", None) is None
 
 
-def gate_match(candidate, previous, cancel, board_size=DEFAULT_BOARD_SIZE):
+def gate_match(candidate, previous, cancel, board_size=DEFAULT_BOARD_SIZE,
+               on_update=None, visits_for=None):
     """Use the mixed-size gate for FCN candidates; keep legacy callers working."""
     if _mixed_net(candidate):
-        return training_rating.gate_match(candidate, previous, cancel)
+        if visits_for is None:
+            visits_for = lambda size: _search_visits(candidate, size)
+        return training_rating.gate_match(candidate, previous, cancel, on_update=on_update,
+                                          visits_for=visits_for)
     return _legacy_gate_match(candidate, previous, cancel, board_size)
 
 
@@ -241,10 +253,10 @@ def performance(results, anchor=RATING_REFERENCE):
     return round(anchor + 400 * math.log10(rate / (1 - rate)))
 
 
-def benchmark_games(net, reference, cancel, board_size=DEFAULT_BOARD_SIZE):
+def benchmark_games(net, reference, cancel, board_size=DEFAULT_BOARD_SIZE, on_update=None):
     """Benchmark a mixed-size FCN, retaining the archived 9/15 calibration path."""
     if _mixed_net(net):
-        return training_rating.benchmark_games(net, reference, cancel)
+        return training_rating.benchmark_games(net, reference, cancel, on_update=on_update)
     games = paired_games(net, reference, openings_for(board_size)[0], RATING_VISITS, cancel, board_size)
     return "".join(game["result"][0].upper() for game in games)
 
@@ -288,9 +300,9 @@ def random_games(net, cancel, openings=None, visits=RATING_VISITS, board_size=DE
 
 
 def random_benchmark_games(net, cancel, openings=None, visits=RATING_VISITS,
-                           board_size=DEFAULT_BOARD_SIZE):
+                           board_size=DEFAULT_BOARD_SIZE, on_update=None):
     if _mixed_net(net) and openings is None and board_size == DEFAULT_BOARD_SIZE:
-        games = training_rating.random_games(net, cancel)
+        games = training_rating.random_games(net, cancel, on_update=on_update)
         return "".join(game["result"][0].upper() for game in games)
     games = random_games(net, cancel, openings, visits, board_size)
     return "".join(game["result"][0].upper() for game in games)
@@ -306,6 +318,22 @@ def replay_sample(data, replay, rng):
     count = min(REPLAY_SAMPLES, len(data), len(recent))
     indices = rng.choice(len(recent), size=count, replace=False)
     return [*data, *(recent[index] for index in indices)], count
+
+
+def split_validation(data, rng, ratio=VALIDATION_RATIO):
+    """Hold out a deterministic slice of the current round for epoch selection."""
+    fitting, validation = {}, {}
+    for size, items in data.items():
+        items = list(items)
+        validation_count = max(1, int(len(items) * ratio)) if len(items) >= 4 else 0
+        if validation_count <= 0:
+            fitting[size] = items
+            continue
+        order = rng.permutation(len(items))
+        held = set(int(index) for index in order[:validation_count])
+        fitting[size] = [sample for index, sample in enumerate(items) if index not in held]
+        validation[size] = [items[index] for index in sorted(held)]
+    return fitting, validation
 
 
 def augment_batch(boards, policies, rng):
@@ -325,6 +353,45 @@ def freeze_batch_norm(net):
     for module in net.modules():
         if isinstance(module, torch.nn.BatchNorm2d):
             module.eval()
+
+
+def _cpu_training_thread_count():
+    logical = max(1, os.cpu_count() or 1)
+    override = os.environ.get("QIXI_CPU_THREADS", "").strip()
+    if override:
+        try:
+            requested = int(override)
+        except ValueError:
+            requested = 0
+        if 1 <= requested <= 64:
+            return min(requested, logical)
+    return max(1, min(CPU_TRAIN_THREADS, logical))
+
+
+@contextmanager
+def _cpu_training_threads(device):
+    """Raise CPU training threads temporarily without lowering explicit settings."""
+    if device.type != "cpu":
+        yield None
+        return
+    previous = torch.get_num_threads()
+    override = os.environ.get("QIXI_CPU_THREADS", "").strip()
+    requested = _cpu_training_thread_count()
+    explicit = False
+    if override:
+        try:
+            explicit = 1 <= int(override) <= 64
+        except ValueError:
+            explicit = False
+    target = requested if explicit else max(previous, requested)
+    changed = target != previous
+    if changed:
+        torch.set_num_threads(target)
+    try:
+        yield target
+    finally:
+        if changed:
+            torch.set_num_threads(previous)
 
 
 def _snapshot_training_state(net, optimizer):
@@ -349,7 +416,7 @@ def _restore_training_state(net, optimizer, snapshot):
 def _rating_record(results):
     if results is None:
         return None
-    if (not isinstance(results, str) or len(results) not in (4, 12, 24, 36)
+    if (not isinstance(results, str) or len(results) not in (4, 12, 24, 36, 48)
             or not re.fullmatch("[WDL]+", results)):
         raise ValueError("Invalid rating games")
     points = results.count("W") + results.count("D") / 2
@@ -842,7 +909,57 @@ class Training:
 
     def _learning(self, **changes):
         with self.lock:
-            self.state["learning"] = {**(self.state["learning"] or {}), **changes}
+            learning = {**(self.state["learning"] or {}), **changes}
+            if changes.get("stage") in ("prepare", "selfplay", "samples", "update", "save", "transfer"):
+                learning.pop("evaluation", None)
+            self.state["learning"] = learning
+
+    def _publish_evaluation(self, phase, update):
+        game = update.get("game") if isinstance(update, dict) else None
+        if not isinstance(game, dict):
+            return
+        size = game.get("size")
+        board = game.get("board")
+        if type(size) is not int or not isinstance(board, list) or len(board) != size * size:
+            return
+        number = game.get("number")
+        if type(number) is not int or number < 1:
+            return
+        ply = game.get("ply")
+        if type(ply) is not int or ply < 0:
+            ply = sum(stone != 0 for stone in board)
+        summary = {
+            "phase": phase,
+            "completed": int(update.get("completed") or 0),
+            "total": int(update.get("total") or 0),
+            "wins": int(update.get("wins") or 0),
+            "draws": int(update.get("draws") or 0),
+            "losses": int(update.get("losses") or 0),
+            "game": {
+                "number": number,
+                "opening": int(game.get("opening") or 0),
+                "side": "black" if game.get("side") == "black" else "white",
+                "size": size,
+                "last": game.get("last"),
+                "ply": ply,
+                "turn": "black" if game.get("turn") == "black" else "white",
+                "ended": bool(game.get("ended")),
+                "result": game.get("result") if game.get("ended") else None,
+            },
+        }
+        with self.lock:
+            self.state.update(
+                board=list(board),
+                boardSize=size,
+                gameId=f"{phase}-{number}",
+                ply=ply,
+                last=game.get("last"),
+            )
+            self.state["learning"] = {
+                **(self.state["learning"] or {}),
+                "stage": "evaluate",
+                "evaluation": summary,
+            }
 
     def set_remote(self, remote):
         with self.lock:
@@ -1232,6 +1349,7 @@ class Training:
             base_games = {int(key): int(value) for key, value in
                           (self.state.get("gamesBySize") or {}).items()}
             base_learning = dict(self.state.get("learning") or {})
+            base_learning.pop("evaluation", None)
             learner = self.state.get("learner")
             base_learner = dict(learner or {})
         round_started = time.monotonic()
@@ -1316,6 +1434,10 @@ class Training:
         return samples, health, counts
 
     def _run(self, rounds, seed=None, board_size=DEFAULT_BOARD_SIZE):
+        with _cpu_training_threads(self.device) as cpu_threads:
+            self._run_training(rounds, seed, board_size, cpu_threads)
+
+    def _run_training(self, rounds, seed=None, board_size=DEFAULT_BOARD_SIZE, cpu_threads=None):
         started = time.monotonic()
         phase = "finished"
         try:
@@ -1359,7 +1481,7 @@ class Training:
                 seed_is_reference = (original.keys() == anchor.keys() and all(
                     torch.equal(original[key], anchor[key]) for key in original))
             accepted_state = _snapshot_training_state(net, optimizer)
-            self._update(learner={
+            learner_state = {
                 "architecture": dict(net.config), "device": next(net.parameters()).device.type,
                 "updatePrecision": "fp32", "ratingGraphs": use_triton,
                 "learningRate": optimizer.param_groups[0]["lr"], "valueWeight": value_weight,
@@ -1369,7 +1491,10 @@ class Training:
                 "checkpointRound": 0,
                 "updates": 0, "generatedPositions": 0, "selfPlaySeconds": 0.0,
                 "positionsPerSecond": None, "latestBatch": None,
-            })
+            }
+            if cpu_threads is not None:
+                learner_state["cpuThreads"] = cpu_threads
+            self._update(learner=learner_state)
             metrics = []
             sample_count = updates = accepted_round = 0
             replay = deque(maxlen=REPLAY_ROUNDS)
@@ -1446,8 +1571,18 @@ class Training:
                                 minimum_learning_rate,
                                 index,
                             )
-                    training_data, replay_count = replay_sample(data, replay, train_rng)
+                    epochs = int(TRAIN_EPOCHS)
+                    fitting_data, validation_data = split_validation(data, train_rng)
+                    training_data, replay_count = replay_sample(fitting_data, replay, train_rng)
                     training_data = _bucket_samples(training_data)
+                    validation_samples = sum(len(items) for items in validation_data.values())
+                    validation_epochs = set()
+                    if epochs >= VALIDATION_INTERVAL and validation_samples:
+                        validation_epochs = set(range(VALIDATION_INTERVAL, epochs + 1, VALIDATION_INTERVAL))
+                        validation_epochs.add(epochs)
+                    best_validation = None
+                    best_epoch = 0
+                    best_snapshot = None
                     batch_options = {}
                     if use_triton:
                         from triton_fcn import RoundSamples
@@ -1469,26 +1604,26 @@ class Training:
                         with self.lock:
                             self.state.update(
                                 learning={**self.state["learning"], "epoch": epoch,
-                                          "epochs": TRAIN_EPOCHS, "batch": batch,
+                                          "epochs": epochs, "batch": batch,
                                           "batches": len(epoch_batches),
                                           "roundBatch": processed_batches + batch,
-                                          "roundBatches": len(epoch_batches) * TRAIN_EPOCHS},
+                                          "roundBatches": len(epoch_batches) * epochs},
                                 learner={**self.state["learner"], "updates": updates,
                                          "latestBatch": {"round": index, "epoch": epoch,
-                                                         "epochs": TRAIN_EPOCHS, "batch": batch,
+                                                         "epochs": epochs, "batch": batch,
                                                          "policy": policy_loss,
                                                          "value": value_loss, **stats}})
 
-                    for epoch in range(1, TRAIN_EPOCHS + 1):
+                    for epoch in range(1, epochs + 1):
                         epoch_batches = training_update.make_batches(
                             training_data, train_rng, batch_size=BATCH_SIZE)
                         epoch_samples = sum(len(items) for _, items in epoch_batches)
-                        if epoch_samples != sum(map(len, data.values())) + replay_count:
+                        if epoch_samples != sum(map(len, fitting_data.values())) + replay_count:
                             raise ValueError("训练样本与自对弈及回放数量不一致")
                         self._learning(stage="update", targets=targets, epoch=epoch,
-                                       epochs=TRAIN_EPOCHS, batches=len(epoch_batches),
+                                       epochs=epochs, batches=len(epoch_batches),
                                        batch=0, roundBatch=processed_batches,
-                                       roundBatches=len(epoch_batches) * TRAIN_EPOCHS,
+                                       roundBatches=len(epoch_batches) * epochs,
                                        replay=replay_count)
                         epoch_policy, epoch_value = training_update.train_batches(
                             net, optimizer, epoch_batches, train_rng, on_batch=on_batch,
@@ -1499,12 +1634,38 @@ class Training:
                         processed_batches += len(epoch_batches)
                         if self.cancel.is_set():
                             break
+                        if epoch in validation_epochs:
+                            net.eval()
+                            validation_value, validation_count = training_update.validation_loss(
+                                net, validation_data, value_weight=value_weight)
+                            net.train()
+                            if seed:
+                                freeze_batch_norm(net)
+                            if validation_count and (
+                                    best_validation is None or validation_value < best_validation):
+                                best_validation = validation_value
+                                best_epoch = epoch
+                                best_snapshot = _snapshot_training_state(net, optimizer)
+                                self._learning(bestEpoch=best_epoch,
+                                               bestValidationLoss=round(best_validation, 6))
                     batch_options.clear()
                     if self.cancel.is_set():
                         break
+                    selected_epoch = best_epoch or epochs
+                    if best_snapshot is not None:
+                        _restore_training_state(net, optimizer, best_snapshot)
+                    net.eval()
                     eval_started = time.monotonic()
-                    self._learning(stage="evaluate")
-                    gate = gate_match(net.eval(), previous, self.cancel)
+                    self._learning(stage="evaluate", evaluation=None, selectedEpoch=selected_epoch)
+
+                    def on_evaluation(phase):
+                        return lambda update: self._publish_evaluation(phase, update)
+
+                    gate_visits = _search_visits(net, DEFAULT_BOARD_SIZE)
+                    gate = gate_match(
+                        net.eval(), previous, self.cancel,
+                        on_update=on_evaluation("gate"),
+                    )
                     gate_rate = None
                     gate_black = gate_white = None
                     accepted = True
@@ -1520,9 +1681,9 @@ class Training:
                     if accepted and not cancelled:
                         previous = deepcopy(net).eval()
                         accepted_state = _snapshot_training_state(net, optimizer)
-                    if accepted and not cancelled:
-                        # 只让通过门禁的模型生产后续 replay；拒绝轮已回滚，
-                        # 其数据不能再污染下一轮冠军训练。
+                    if not cancelled:
+                        # 数据由本轮开始时的已晋级模型生成；即使候选被拒绝，
+                        # 这批起始模型对局也可作为下一轮回放，避免反复遗忘。
                         replay.append(data)
                     self._learning(stage="save")
                     checkpoint = self.work_dir / f"{self.run_id}-latest.pt"
@@ -1568,7 +1729,7 @@ class Training:
                         "simulationVisits": self.simulation_visits,
                         "seed": self.rng_seed,
                         "device": self.device.type,
-                        "gateVisits": training_rating.GATE_VISITS,
+                        "gateVisits": gate_visits,
                         "uniqueGames": selfplay.get("uniqueGames"),
                         "duplicateGames": selfplay.get("duplicateGames"),
                         "uniqueOpenings": selfplay.get("uniqueOpenings"),
@@ -1584,7 +1745,11 @@ class Training:
                         "maxGradNorm": round(stats["maxGradNorm"], 4) if stats else None,
                         "clippedGradNorm": round(stats["clippedGradNorm"], 4) if stats.get("clippedGradNorm") is not None else None,
                         "policyEntropy": round(entropy_sum / samples_processed, 4) if samples_processed else None,
-                        "trainEpochs": TRAIN_EPOCHS,
+                        "trainEpochs": epochs,
+                        "selectedEpoch": selected_epoch,
+                        "validationSamples": validation_samples,
+                        "validationLoss": (round(best_validation, 6)
+                                           if best_validation is not None else None),
                         "optimizerSteps": processed_batches,
                         "selfPlaySeconds": round(update_started - round_started, 2),
                         "updateSeconds": round(eval_started - update_started, 2),
@@ -1594,6 +1759,8 @@ class Training:
                     if self.device.type == "cuda":
                         diagnostics["peakAllocatedMiB"] = round(
                             torch.cuda.max_memory_allocated(self.device) / 2**20, 1)
+                    if cpu_threads is not None:
+                        diagnostics["cpuThreads"] = cpu_threads
                     row = {"round": index, "diagnostics": diagnostics,
                            "policy": policy_total / samples_processed if samples_processed else 0.0,
                            "value": value_total / samples_processed if samples_processed else 0.0,
@@ -1621,7 +1788,8 @@ class Training:
                         # 起始模型对照使用完全独立的评估开局；门禁对局不参与棋力判断。
                         seed_games = training_rating.mixed_games(
                             net, initial_net, training_rating.evaluation_openings(),
-                            lambda size: training_rating.RATING_VISITS, self.cancel)
+                            lambda size: training_rating.RATING_VISITS, self.cancel,
+                            on_update=on_evaluation("seed"))
                         if seed_games and len(seed_games) == 12:
                             evaluation["vsSeed"] = "".join(
                                 {"win": "W", "draw": "D", "loss": "L"}[game["result"]]
@@ -1629,12 +1797,15 @@ class Training:
                     try:
                         net.eval()
                         if not self.cancel.is_set():
-                            random_results = random_benchmark_games(net, self.cancel)
+                            random_results = random_benchmark_games(
+                                net, self.cancel, on_update=on_evaluation("random"))
                             if random_results:
                                 evaluation["random"] = random_results
                         if reference is not None and not self.cancel.is_set():
                             if index == 1:
-                                initial_results = benchmark_games(initial_net, reference, self.cancel)
+                                initial_results = benchmark_games(
+                                    initial_net, reference, self.cancel,
+                                    on_update=on_evaluation("reference"))
                                 if initial_results:
                                     evaluation["initial"] = initial_results
                             if not self.cancel.is_set():
@@ -1646,7 +1817,9 @@ class Training:
                                 else:
                                     # 被拒绝的候选也进入独立评估，供后续调参判断真实棋力。
                                     candidate = net
-                                reference_results = benchmark_games(candidate, reference, self.cancel)
+                                reference_results = benchmark_games(
+                                    candidate, reference, self.cancel,
+                                    on_update=on_evaluation("reference"))
                                 if reference_results:
                                     evaluation["reference"] = reference_results
                                     if seed_is_reference:
@@ -1675,7 +1848,7 @@ class Training:
                             saved["model"] = torch.load(checkpoint, map_location="cpu", weights_only=True)
                             if best_round(metrics) == index:
                                 saved["best"] = saved["model"]
-                            saved["replay"] = (saved["replay"] + [pack_replay(data)])[-REPLAY_ROUNDS:]
+                        saved["replay"] = (saved["replay"] + [pack_replay(data)])[-REPLAY_ROUNDS:]
                         saved.update(metrics=metrics, samples=sample_count, gamesBySize=dict(games_by_size),
                                      elapsed=int(time.monotonic() - started), optimizer=accepted_state[1],
                                      playRng=play_rng.bit_generator.state, trainRng=train_rng.bit_generator.state)

@@ -1,14 +1,17 @@
 """本地引擎适配；调用侧在单一后台线程内串行查询。"""
+import ctypes
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 from pathlib import Path
 
-from az import load_net
+from az import cpu_inference_model, load_net
 from remote_compute import RemoteGomoku
 from rules import GTP_COLUMNS, N, PASS, RESUME, RULES, KOMI, label
 from setup_katago import ASSETS, NETWORK, ROOT, VERSION
@@ -32,6 +35,29 @@ LEGACY_OPPONENTS = {
 GO_CUSTOM_PREFIX = "KataGo · "
 GOMOKU_CUSTOM_PREFIX = "自选 · "
 _CUSTOM_LABEL_CACHE = {}
+
+
+class _LocalEngineFailure(RuntimeError):
+    pass
+
+
+def _nvidia_cuda_available():
+    """Check the NVIDIA driver and at least one CUDA-capable device."""
+    if os.name != "nt":
+        return False
+    win_dll = getattr(ctypes, "WinDLL", None)
+    if win_dll is None:
+        return False
+    try:
+        driver = win_dll("nvcuda.dll")
+        if driver.cuInit(0) != 0:
+            return False
+        count = ctypes.c_int()
+        if driver.cuDeviceGetCount(ctypes.byref(count)) != 0:
+            return False
+        return count.value > 0
+    except (AttributeError, OSError, TypeError):
+        return False
 
 
 def _custom_training_label(filename):
@@ -108,6 +134,9 @@ class KataGo:
         self.stopping = False
         self.model_key = None
         self.ready_model_key = None
+        self.engine_path = None
+        self.engine_backend = None
+        self.force_cpu = False
 
     def start(self, model_path=None, *, cancelled=None):
         with self.start_lock:
@@ -121,8 +150,8 @@ class KataGo:
                     self.process.terminate()
                 raise RuntimeError("模型任务已停止")
 
-    def _start(self, model_path=None):
-        exe, net = ASSETS / "katago.exe", Path(model_path or ASSETS / NETWORK).resolve()
+    def _start(self, model_path=None, *, allow_cuda=True):
+        net = Path(model_path or ASSETS / NETWORK).resolve()
         # 预装镜像的 default_gtp.cfg 未指定胜率视角，KataGo 默认按行棋方报告。
         self.winrates_black = not (self.remote is not None and _analysis_profile(self.remote) is not None)
         if self.remote is not None:
@@ -140,30 +169,107 @@ class KataGo:
                 with net.open("rb") as stream:
                     digest = hashlib.file_digest(stream, "sha256").hexdigest()
                 self.process = self.remote.custom_analysis(net.name, digest, stderr=self.log)
+            self.engine_backend = "remote"
             self.model_key = model_key
             return
-        if not exe.is_file() or not net.is_file():
+        if not net.is_file():
             raise FileNotFoundError(
                 "缺少 KataGo 引擎或围棋模型，请运行 tools/check_env.py 查看安装入口，"
                 "或执行 app/setup_katago.py 下载。"
             )
-        stat = net.stat()
-        model_key = (net, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
-        if self.process is not None and self.process.poll() is None and self.model_key == model_key:
+        if (self.process is not None and self.process.poll() is None
+                and self.engine_path is not None and self.model_key == self._model_key(model_path)):
             return
         self._close_process()
         if self.log:
             self.log.close()
         self.log = (ASSETS / "engine.log").open("a", encoding="utf-8")
-        self.process = subprocess.Popen(
-            [str(exe), "analysis", "-config", str(ROOT / "go_analysis.cfg"), "-model", str(net),
-             "-override-config", "homeDataDir=cache"], cwd=ASSETS, stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE, stderr=self.log, text=True, encoding="utf-8",
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        self.model_key = model_key
+        candidates = self._local_engine_candidates(allow_cuda=allow_cuda)
+        errors = []
+        for backend, exe in candidates:
+            if not exe.is_file():
+                continue
+            try:
+                process = subprocess.Popen(
+                    [str(exe), "analysis", "-config", str(ROOT / "go_analysis.cfg"),
+                     "-model", str(net), "-override-config", "homeDataDir=cache"],
+                    cwd=ASSETS, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                    stderr=self.log, text=True, encoding="utf-8",
+                    env=self._engine_environment(backend),
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            except OSError as exc:
+                errors.append(f"{backend}: {exc}")
+                print(f"KataGo {backend} 启动失败，尝试回退：{exc}",
+                      file=self.log, flush=True)
+                continue
+            self.process = process
+            self.engine_path = exe
+            self.engine_backend = backend
+            self.model_key = self._model_key(model_path)
+            if backend == "cuda":
+                print("KataGo 本机使用 CUDA 后端；运行失败时会自动回退 CPU。",
+                      file=self.log, flush=True)
+            return
+        detail = "；".join(errors)
+        raise FileNotFoundError(
+            "缺少可启动的 KataGo 引擎，请运行 tools/check_env.py 查看安装入口，"
+            "或执行 app/setup_katago.py 下载。" + (f"（{detail}）" if detail else "")
+        )
+
+    def _local_engine_candidates(self, *, allow_cuda=True):
+        cpu = ASSETS / "katago.exe"
+        if self.force_cpu or os.environ.get("QIXI_KATAGO_BACKEND", "").strip().lower() == "cpu":
+            return [("cpu", cpu)]
+        candidates = []
+        if allow_cuda and _nvidia_cuda_available():
+            cuda = ASSETS / "katago-cuda.exe"
+            if cuda.is_file():
+                candidates.append(("cuda", cuda))
+        candidates.append(("cpu", cpu))
+        return candidates
+
+    @staticmethod
+    def _engine_environment(backend):
+        env = os.environ.copy()
+        if backend != "cuda":
+            return env
+        folders = [str(ASSETS)]
+        for entry in sys.path:
+            torch_lib = Path(entry) / "torch" / "lib"
+            if torch_lib.is_dir():
+                folders.append(str(torch_lib))
+        existing = env.get("PATH", "")
+        env["PATH"] = os.pathsep.join(folders + ([existing] if existing else []))
+        return env
 
     def analyze(self, history, visits, ownership=False, *, size=19, initial_stones=None, initial_player=None,
                 max_time=0, policy_temperature=0, model_path=None, cancelled=None, progress=None):
+        try:
+            return self._analyze(
+                history, visits, ownership, size=size, initial_stones=initial_stones,
+                initial_player=initial_player, max_time=max_time,
+                policy_temperature=policy_temperature, model_path=model_path,
+                cancelled=cancelled, progress=progress)
+        except (OSError, _LocalEngineFailure) as exc:
+            if (self.remote is not None or self.engine_backend != "cuda"
+                    or self.process is None or (cancelled and cancelled())):
+                if cancelled and cancelled():
+                    raise RuntimeError("模型任务已停止") from exc
+                if isinstance(exc, _LocalEngineFailure):
+                    raise RuntimeError(str(exc)) from exc
+                raise
+            self.force_cpu = True
+            if self.log:
+                print(f"KataGo CUDA 运行失败，自动回退 CPU：{exc}", file=self.log, flush=True)
+            self._close_process()
+            return self._analyze(
+                history, visits, ownership, size=size, initial_stones=initial_stones,
+                initial_player=initial_player, max_time=max_time,
+                policy_temperature=policy_temperature, model_path=model_path,
+                cancelled=cancelled, progress=progress)
+
+    def _analyze(self, history, visits, ownership=False, *, size=19, initial_stones=None, initial_player=None,
+                 max_time=0, policy_temperature=0, model_path=None, cancelled=None, progress=None):
         if cancelled is not None:
             self.start(model_path, cancelled=cancelled)
         elif model_path is None:
@@ -228,6 +334,8 @@ class KataGo:
                     # 等待原搜索的最终响应；后续搜索不会接收到旧局面结果。
                     continue
                 if "error" in reply or "warning" in reply:
+                    if self.remote is None and self.engine_backend == "cuda":
+                        raise _LocalEngineFailure(str(reply))
                     raise RuntimeError(str(reply))
                 if reply.get("id") == query["id"] and reply.get("isDuringSearch") and progress is not None:
                     root = reply.get("rootInfo") or {}
@@ -248,6 +356,8 @@ class KataGo:
                     self._active_query = None
         if self.remote is not None:
             raise RuntimeError(f"远程 KataGo 无响应，请核对 SSH 和远程引擎，日志位于 {ASSETS / 'remote-engine.log'}")
+        if self.engine_backend == "cuda":
+            raise _LocalEngineFailure(f"KataGo CUDA 引擎已退出，日志位于 {ASSETS / 'engine.log'}")
         raise RuntimeError(f"KataGo 已退出，日志位于 {ASSETS / 'engine.log'}")
 
     def cancel_current_search(self):
@@ -285,7 +395,17 @@ class KataGo:
             return ("remote", self.remote.alias, "default", *remote_key)
         stat = path.stat()
         key = (path, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
-        return ("remote", self.remote.alias, *remote_key, key) if self.remote is not None else key
+        if self.remote is not None:
+            return ("remote", self.remote.alias, *remote_key, key)
+        if self.engine_path is None:
+            return key
+        engine = self.engine_path
+        try:
+            engine_stat = engine.stat()
+            engine_key = (str(engine), engine_stat.st_size, engine_stat.st_mtime_ns)
+        except OSError:
+            engine_key = (str(engine), None, None)
+        return ("local", self.engine_backend or "cpu", engine_key, key)
 
     def is_ready(self, model_path=None):
         process, key = self.process, self.model_key
@@ -557,6 +677,7 @@ class Engines:
                 if hashlib.file_digest(stream, "sha256").hexdigest() != record["sha256"]:
                     raise ValueError("五子棋权重校验失败，请核对导出目录")
             net, _ = load_net(path)
+            net = cpu_inference_model(net)
             warm_gomoku(net)
             self.cache[key] = net
         return self.cache[key], record

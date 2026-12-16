@@ -1294,7 +1294,10 @@ class Desk:
             remote = getattr(self.engines, "remote", None) is not None
             if game == "go" and (opponent == "KataGo" or opponent.startswith(GO_CUSTOM_PREFIX)):
                 model_path, version = self.engines.go_model(opponent)
-                if remote or all(path.is_file() for path in (ASSETS / "katago.exe", model_path, ROOT / "go_analysis.cfg")):
+                engine_available = ((ASSETS / "katago.exe").is_file()
+                                    or (ASSETS / "katago-cuda.exe").is_file())
+                if remote or (engine_available and model_path.is_file()
+                              and (ROOT / "go_analysis.cfg").is_file()):
                     return version
             elif game == "gomoku" and opponent == TRIAL and self.trial_path.is_file():
                 return self.trial_path.name

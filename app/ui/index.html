@@ -234,7 +234,7 @@
       <select id="training-seed" disabled><option value="">从零训练 · 随机初始化</option></select>
       <label for="training-rounds">轮数</label>
       <input id="training-rounds" type="number" min="1" max="100" step="1" value="3" required>
-      <label id="simulation-label" title="仅将本机自对弈降至每手 8 次搜索，晋级每手 32 次、独立评级每手 16 次">
+      <label id="simulation-label" title="仅将本机自对弈降至每手 8 次搜索，晋级每手 64 次、独立评级每手 16 次">
         <input type="checkbox" id="training-simulation">快速模拟
       </label>
       <button class="glass-control" id="training-start" type="button" data-variant="filled" disabled>开始训练</button>
@@ -271,20 +271,19 @@
         <p class="dashboard-note">样本来自自对弈。搜索访问比例给出策略目标，终局结果给出价值目标；已计入和本轮生成分别统计。</p>
       </section>
       <section id="room-evaluation-pane" class="report-panel" role="tabpanel" aria-labelledby="room-gomoku-tab-evaluation" tabindex="0" hidden>
-        <section class="model-catalog" id="model-catalog" aria-labelledby="model-catalog-title">
-          <div class="model-catalog-head">
-            <div><h2 class="report-panel-title" id="model-catalog-title">模型列表</h2><p id="model-catalog-summary" role="status"></p></div>
-            <span class="glass-chip">随机落子基准 · 1000 Elo</span>
+        <section id="room-training-eval" class="eval-live training-eval-live" aria-label="本轮训练模型评估" hidden>
+          <div class="eval-live-copy">
+            <div class="eval-live-heading">
+              <h3 id="room-training-eval-title">正在准备模型评估…</h3>
+              <span id="room-training-eval-progress-label" class="eval-live-progress-label"></span>
+            </div>
+            <progress id="room-training-eval-progress" max="24" value="0" aria-label="本轮训练模型评估进度"></progress>
+            <p id="room-training-eval-meta" class="dashboard-note"></p>
+            <p id="room-training-eval-counts" class="eval-live-counts" role="status" aria-live="polite"></p>
           </div>
-          <p id="model-catalog-status" class="model-action-status" role="alert" hidden></p>
-          <div class="report-table-wrap">
-            <table class="report-table model-catalog-table">
-              <thead><tr><th scope="col">模型</th><th scope="col">Elo</th><th scope="col">评分依据</th><th scope="col">操作</th></tr></thead>
-              <tbody id="model-catalog-body"></tbody>
-            </table>
-          </div>
+          <div id="room-training-eval-board" class="eval-board" hidden></div>
         </section>
-        <div id="room-eval-mount"></div>
+        <p id="room-training-eval-empty" class="dashboard-note">训练进入模型评估阶段后，这里会显示当前对弈棋盘、进度和胜负盘数。</p>
         <button class="glass-control dashboard-jump" id="room-open-evaluation" type="button">查看完整模型评测</button>
       </section>
       <section id="room-history-pane" class="report-panel" role="tabpanel" aria-labelledby="room-gomoku-tab-history" tabindex="0" hidden>
@@ -302,14 +301,14 @@
         <h2 id="training-control-title" class="report-panel-title" tabindex="-1">训练进度</h2>
         <p id="training-status" role="status">正在连接训练服务…</p>
         <progress id="training-progress" max="1" value="0" aria-label="完成轮数"></progress>
-        <p id="training-details">每轮进行 200 局纯自对弈，每手搜索 32 次（CUDA 192～320 次），回放最近 12 个已晋级轮次。对上一版先下 24 局，比分接近时加赛至 36 局。</p>
+        <p id="training-details">每轮进行 200 局纯自对弈，每手搜索 64 次；训练采用 8 个 epoch 并保留验证最佳权重，回放最近 12 个完成轮次。对上一版先下 36 局，比分接近时加赛至 48 局。</p>
         <p id="training-checkpoint" hidden></p>
       </section>
       </div>
       <div class="training-grid" id="training-search" role="tabpanel" aria-labelledby="room-gomoku-tab-search" tabindex="0" hidden>
         <section class="report-panel training-board-panel" aria-labelledby="training-board-title">
           <h2 id="training-board-title" class="report-panel-title">自对弈棋盘</h2>
-          <p>显示本轮第 1 局，圆点标记最后一手。</p>
+          <p id="training-board-note">显示本轮第 1 局，圆点标记最后一手。</p>
           <div id="training-board"></div>
         </section>
       </div>
@@ -464,6 +463,18 @@
       <button class="glass-control dashboard-jump" id="checkpoint-eval-report" type="button" hidden>查看报告</button>
     </div>
     <p class="dashboard-note" id="checkpoint-eval-status" role="status"></p>
+    <section id="checkpoint-eval-live" class="eval-live" aria-label="模型评估实时对局" hidden>
+      <div class="eval-live-copy">
+        <div class="eval-live-heading">
+          <h3 id="checkpoint-eval-live-title">正在准备评估…</h3>
+          <span id="checkpoint-eval-progress-label" class="eval-live-progress-label"></span>
+        </div>
+        <progress id="checkpoint-eval-progress" max="24" value="0" aria-label="模型评估完成进度"></progress>
+        <p id="checkpoint-eval-live-meta" class="dashboard-note"></p>
+        <p id="checkpoint-eval-live-counts" class="eval-live-counts" role="status" aria-live="polite"></p>
+      </div>
+      <div id="checkpoint-eval-board" class="eval-board" hidden></div>
+    </section>
     <dl class="room-kpis" id="checkpoint-eval-results"></dl>
     <details id="checkpoint-details" hidden><summary>逐局战绩</summary>
       <div class="report-table-wrap" id="checkpoint-eval-games"></div>
