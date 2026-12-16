@@ -18,7 +18,8 @@ from web_desk import WebDesk
 from tk_cleanup import close_tk
 
 
-NEW_LEVELS = ("初级 · 第20轮", "中级 · 第80轮", "高级 · 第200轮", "自训 · 第3轮")
+NEW_LEVELS = ("初级 · 第20轮", "中级 · 第80轮", "高级 · 第200轮",
+              "自训 · 第3轮", "自训 · 第98轮")
 OLD_LEVELS = ("初级实验 · 第1轮", "中级实验 · 第30轮", "高级实验 · 第100轮")
 OLD_HASH = "0" * 64
 NEW_HASH = "1" * 64
@@ -100,6 +101,10 @@ class ModelUpgradeTests(unittest.TestCase):
         self.assertEqual(models[20]["name"], "自训 2026-12-12 09:52 · 1146 Elo")
         self.assertEqual(models[80]["name"], "自训 2026-12-12 09:52 · 1359 Elo")
         self.assertEqual(models[200]["name"], "自训 2026-12-12 09:52 · 1500 Elo")
+        self.assertEqual(models[98]["name"], "自训 第 98 轮 · 1694 Elo")
+        self.assertEqual(models[98]["rating"], 1694)
+        self.assertEqual(models[98]["sizes"], [9, 10, 11, 12, 13, 14, 15])
+        self.assertTrue(models[98]["playable"])
         self.assertEqual(self.desk.default_opponent_for("gomoku"), "自训 · 第3轮")
         self.desk.opponent.set("KataGo")
         self.desk.choices("gomoku")

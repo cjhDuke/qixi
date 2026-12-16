@@ -83,7 +83,8 @@ RATING_VERSION = 3
 BUILTINS = Path(__file__).resolve().parent / "models" / "gomoku-checkpoints"
 REFERENCE = BUILTINS / "round-00200.pt"
 BUILTIN_OPPONENTS = {20: "初级 · 第20轮", 80: "中级 · 第80轮",
-                     200: "高级 · 第200轮", 3: "自训 · 第3轮"}
+                     200: "高级 · 第200轮", 3: "自训 · 第3轮",
+                     98: "自训 · 第98轮"}
 PROFILE_ID = training_profile.PROFILE_ID
 TRAINING_SIZES = training_profile.TRAINING_SIZES
 PLAYABLE_SIZES = training_profile.PLAYABLE_SIZES
@@ -419,7 +420,7 @@ def _builtin_manifest_metadata():
                 continue
             entry = dict(record)
             entry["level"] = level
-            if not entry.get("trainedAt") and default_time:
+            if "trainedAt" not in entry and default_time:
                 entry["trainedAt"] = default_time
             records[record["round"]] = entry
     return records

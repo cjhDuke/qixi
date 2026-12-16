@@ -32,7 +32,8 @@ REMOTE_FILES = (
     "tools/paramiko_wheels.py",
     "docs/remote-compute.md",
 )
-LOCK_FILES = ("requirements.txt", "requirements-cuda.txt", "requirements-paramiko.txt")
+LOCK_FILES = ("requirements.txt", "requirements-paramiko.txt")
+NVIDIA_LOCK_FILES = ("requirements-cuda.txt",)
 APP_FILES = (
     "az.py",
     "coach.py",
@@ -57,23 +58,23 @@ APP_FILES = (
     "training_evaluation.py",
     "training_profile.py",
     "training_rating.py",
-    "training_resume.py",
     "training_selfplay.py",
     "training_update.py",
     "compute_metrics.py",
-    "triton_fcn.py",
     "web_desk.py",
     "web_host.py",
     "go_analysis.cfg",
     "第三方说明.txt",
 )
+NVIDIA_APP_FILES = ("training_resume.py", "triton_fcn.py")
 LAUNCHER_FILES = (
     "启动棋习.vbs",
-    "启动棋习-GPU.vbs",
-    "启动棋习-续训.vbs",
     "备用启动.cmd",
     "先读我.txt",
 )
+NVIDIA_LAUNCHER_FILES = ("启动棋习-GPU.vbs",)
+GPU_RUNTIME_DIRS = {"gpu-ssh", "gpu-triton"}
+REMOVED_ARCHIVE_FILES = ("启动棋习-续训.vbs",)
 UI_FILES = (
     "index.html",
     "layout.css",
@@ -105,7 +106,6 @@ CURRENT_REPORT_FILES = (
 )
 SHARED_REPORT_FILES = (
     "README.md",
-    "de32ce27e2ee-latest.pt",
     "games.jsonl",
     "report.html",
     "settings.json",
@@ -115,6 +115,7 @@ GOMOKU_WEIGHTS = (
     "round-00003.pt",
     "round-00020.pt",
     "round-00080.pt",
+    "round-00098.pt",
     "round-00200.pt",
 )
 KATAGO_FILES = (
@@ -249,6 +250,9 @@ def _required_files(variant: str = "cpu") -> list[Path]:
         raise BuildError(f"未知发布包类型：{variant}")
     paths = [ROOT / name for name in (*LAUNCHER_FILES, *REMOTE_FILES, *LOCK_FILES)]
     paths += [ROOT / "app" / name for name in APP_FILES]
+    if variant == "nvidia":
+        paths += [ROOT / name for name in (*NVIDIA_LAUNCHER_FILES, *NVIDIA_LOCK_FILES)]
+        paths += [ROOT / "app" / name for name in NVIDIA_APP_FILES]
     paths += [ROOT / "app" / "ui" / name for name in UI_FILES]
     paths += [ROOT / "app" / "puzzles" / name for name in PUZZLE_FILES]
     paths += [ROOT / "app" / "models" / "gomoku-checkpoints" / name for name in GOMOKU_WEIGHTS]
@@ -293,7 +297,7 @@ def _validate_sources(variant: str = "cpu") -> None:
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         levels = manifest["levels"]
-        expected = {3, 20, 80, 200}
+        expected = {3, 20, 80, 98, 200}
         actual = {int(levels[key]["round"]) for key in levels}
         if actual != expected:
             raise ValueError(f"轮次应为 {sorted(expected)}，实际为 {sorted(actual)}")
@@ -305,7 +309,9 @@ def _validate_sources(variant: str = "cpu") -> None:
         raise BuildError(f"五子棋权重 manifest 无效：{exc}") from exc
 
 
-def _runtime_files() -> list[Path]:
+def _runtime_files(variant: str = "cpu") -> list[Path]:
+    if variant not in PACKAGES:
+        raise BuildError(f"未知发布包类型：{variant}")
     runtime = ROOT / "runtime"
     if not runtime.is_dir():
         return []
@@ -316,6 +322,8 @@ def _runtime_files() -> list[Path]:
         rel = path.relative_to(runtime)
         parts = tuple(part.casefold() for part in rel.parts)
         if any(part in ("__pycache__", ".git", ".venv") for part in parts):
+            continue
+        if variant == "cpu" and parts and parts[0] in GPU_RUNTIME_DIRS:
             continue
         if rel.name.casefold() == ".qixi-launcher.txt":
             continue
@@ -341,6 +349,9 @@ def _source_files(variant: str = "cpu") -> list[Path]:
         raise BuildError(f"未知发布包类型：{variant}")
     fixed = [ROOT / name for name in (*LAUNCHER_FILES, *REMOTE_FILES, *LOCK_FILES)]
     fixed += [ROOT / "app" / name for name in APP_FILES]
+    if variant == "nvidia":
+        fixed += [ROOT / name for name in (*NVIDIA_LAUNCHER_FILES, *NVIDIA_LOCK_FILES)]
+        fixed += [ROOT / "app" / name for name in NVIDIA_APP_FILES]
     fixed += [ROOT / "app/ui" / name for name in UI_FILES]
     fixed += [ROOT / "app/puzzles" / name for name in PUZZLE_FILES]
     fixed += [ROOT / "app/models/gomoku-checkpoints" / name for name in (*GOMOKU_WEIGHTS, "manifest.json")]
@@ -348,7 +359,7 @@ def _source_files(variant: str = "cpu") -> list[Path]:
     fixed += [ROOT / "app/runs/gomoku-v2-50-125-200" / name for name in CURRENT_REPORT_FILES]
     fixed += [ROOT / "app/runs/gomoku-98-500" / name for name in SHARED_REPORT_FILES]
     fixed += [ROOT / "app/models/katago" / name for name in KATAGO_FILES]
-    fixed += _runtime_files()
+    fixed += _runtime_files(variant)
     return sorted(fixed, key=lambda p: p.relative_to(ROOT).as_posix().casefold())
 
 
@@ -396,6 +407,18 @@ def _wrong_archive_member(name: str, package: str, variant: str) -> str:
     rel = name[len(package) + 1:]
     parts = rel.split("/")
     lower_parts = [part.casefold() for part in parts]
+    if rel in REMOVED_ARCHIVE_FILES:
+        return f"ZIP 不应包含已移除的启动器：{rel}"
+    if variant == "cpu":
+        nvidia_only = {"requirements-cuda.txt", "启动棋习-GPU.vbs"}
+        nvidia_only.update(f"app/{name}" for name in NVIDIA_APP_FILES)
+        gpu_runtime = (
+            len(lower_parts) >= 2
+            and lower_parts[0] == "runtime"
+            and lower_parts[1] in GPU_RUNTIME_DIRS
+        )
+        if rel in nvidia_only or gpu_runtime:
+            return f"CPU版 ZIP 不应包含 NVIDIA 专用文件：{rel}"
     if rel.casefold() == ".qixi-launcher.txt":
         return "ZIP 不应包含本地启动标记"
     if "__pycache__" in lower_parts:

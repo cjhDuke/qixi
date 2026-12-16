@@ -256,6 +256,16 @@ class CheckEnvTests(unittest.TestCase):
         commands, error = check_env.build_install_plan(report, root=folder)
         self.assertEqual(commands, [])
         self.assertEqual(error, "")
+        with patch.object(check_env, "CUDA_REQUIREMENTS", folder / "requirements-cuda.removed"):
+            cpu_report = self.inspect(
+                folder, probe(), nvidia=["NVIDIA GeForce RTX 4070"], force_cpu=True,
+            )
+        self.assertTrue(cpu_report.required_ok)
+        self.assertFalse(cpu_report.use_cuda)
+        self.assertEqual(cpu_report.expected["torch"], "2.5.0+cpu")
+        commands, error = check_env.build_install_plan(cpu_report, root=folder)
+        self.assertEqual(commands, [])
+        self.assertEqual(error, "")
 
     def test_nvidia_with_cpu_torch_plans_cuda_install_only_in_venv(self):
         folder, files = self.make_repo_files()

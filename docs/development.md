@@ -63,10 +63,10 @@ py -3.12 -B -X utf8 app/setup_katago.py
 
 该脚本会将下载的文件解压到 `app/models/katago/`。如果那里已有 CPU 包，请勿运行以免覆盖同名引擎文件。发布包要求的 CPU Eigen 官方发布链接记录在 [第三方说明](../app/第三方说明.txt)，请按该记录准备独立资源。首发素材清单见 [首发发布说明](releases/v0.1.0.md)。
 
-发布包构建器 `tools/build_offline_zip.py` 构建两个功能完整、运行库轻量的发行版：
+发布包构建器 `tools/build_offline_zip.py` 按运行环境构建两个发布版：
 
-- `cpu`（`棋习-Windows-x64-CPU版.zip`）：包含源码、预编译界面、题库、内置五子棋权重（第 3、20、80、200 轮）、启动脚本、`tools/check_env.py`、`tools/first_run.py`、`tools/paramiko_wheels.py`、依赖锁文件、锁定的 Paramiko 离线 wheel、CPU Eigen KataGo 与围棋网络，以及轻量 CPython `runtime/`（Tcl/Tk、venv、ensurepip 与 `_bundled/pip-*.whl`）。不含 PyTorch/CUDA，首次启动在需要时安装 CPU 版 PyTorch；Paramiko 始终从包内离线 wheel 安装。
-- `nvidia`（`棋习-Windows-x64-NVIDIA版.zip`）：与 CPU 版共用同一份轻量 runtime、KataGo、权重、题库、界面和 Paramiko 离线 wheel，包内 `release-profile.json` 标记为 `nvidia`，首次启动按 NVIDIA 显卡准备 CUDA 版 PyTorch。
+- `cpu`（`棋习-Windows-x64-CPU版.zip`）：包含源码、预编译界面、题库、内置五子棋权重（第 3、20、80、98、200 轮）、普通启动脚本、`tools/check_env.py`、`tools/first_run.py`、`tools/paramiko_wheels.py`、依赖锁文件、锁定的 Paramiko 离线 wheel、CPU Eigen KataGo 与围棋网络，以及轻量 CPython `runtime/`（Tcl/Tk、venv、ensurepip 与 `_bundled/pip-*.whl`）。不含 PyTorch/CUDA，不携带 `requirements-cuda.txt`、`启动棋习-GPU.vbs`、`app/triton_fcn.py`、`app/training_resume.py` 或 `runtime/gpu-*`。
+- `nvidia`（`棋习-Windows-x64-NVIDIA版.zip`）：在 CPU 版共享资源基础上加入 CUDA 依赖锁、GPU 启动器、Triton/续训模块及 `runtime/gpu-*`，包内 `release-profile.json` 标记为 `nvidia`，首次启动按 NVIDIA 显卡准备 CUDA 版 PyTorch。
 
 仅克隆 Git 仓库不代表这些第三方/运行时资源都已存在。源码树需备齐 CPU Eigen KataGo 及 DLL、预训练网络、`runtime/` 与报告等清单文件。`runtime/` 需同时包含 Python 的 SSL/socket/hashlib 动态库（首次安装 PyTorch 需要 HTTPS）、Tcl/Tk 与 `_tkinter`、`Lib/venv`、`Lib/ensurepip` 与 `_bundled/pip-*.whl`。另外，`runtime/wheelhouse/paramiko/` 必须包含 `requirements-paramiko.txt` 锁定的 7 个 Windows x64 / CPython 3.12 wheel；该目录与 `runtime/` 一样不进入 Git，可先下载：
 
@@ -93,4 +93,4 @@ py -3.12 -B tools\build_offline_zip.py --variant all
 - `QIXI_LEGACY_UI` 设置后仍开 Edge：确保变量设置在启动 Python 的同一个进程环境中，且值精确为 `1`。
 - 缺少内置五子棋权重：`app/models/gomoku-checkpoints/` 的 manifest 与内置权重属于仓库文件，从 Git 恢复即可；`tools/check_env.py` 会列出缺失文件。
 - 缺少 KataGo、DLL 或网络：运行 `tools/check_env.py` 查看缺失项，开发环境可用 `app/setup_katago.py`；其 OpenCL 产物不可替代发布包清单里的 CPU Eigen 产物。
-- 发布 ZIP 构建报告缺文件或 manifest 错误：查看构建器打印的相对路径，补齐对应发布资源并校验 manifest 的 3/20/80/200 轮次。两个版本都需要具备 `Lib/venv`、`Lib/ensurepip`、`_bundled/pip-*.whl`、Tcl/Tk 与 KataGo 的轻量 `runtime`。
+- 发布 ZIP 构建报告缺文件或 manifest 错误：查看构建器打印的相对路径，补齐对应发布资源并校验 manifest 的 3/20/80/98/200 轮次。两个版本都需要具备 `Lib/venv`、`Lib/ensurepip`、`_bundled/pip-*.whl`、Tcl/Tk 与 KataGo 的轻量 `runtime`。
