@@ -1,7 +1,7 @@
 Option Explicit
 
-Dim files, shell, folder, runtime, firstRun, pythonw, markerPath, marker, firstLine, secondLine
-Dim env, rc, launchWindow, probeRc, consolePython, venvConsole, venvPythonw
+Dim files, shell, folder, runtime, firstRun, pythonw, registry, stream, line
+Dim env, rc, probeRc, consolePython, venvConsole, venvPythonw
 Set files = CreateObject("Scripting.FileSystemObject")
 Set shell = CreateObject("WScript.Shell")
 folder = files.GetParentFolderName(WScript.ScriptFullName)
@@ -12,37 +12,10 @@ If Not files.FileExists(files.BuildPath(folder, "app\desk.py")) Then
     WScript.Quit 1
 End If
 
-markerPath = files.BuildPath(folder, ".qixi-launcher.txt")
-pythonw = ""
-secondLine = ""
-If files.FileExists(markerPath) Then
-    On Error Resume Next
-    Set marker = files.OpenTextFile(markerPath, 1, False, -1)
-    If Err.Number = 0 Then
-        firstLine = marker.ReadLine
-        secondLine = marker.ReadLine
-        marker.Close
-        pythonw = Trim(Replace(firstLine, ChrW(&HFEFF), ""))
-        secondLine = Trim(Replace(secondLine, ChrW(&HFEFF), ""))
-    End If
-    Err.Clear
-    On Error GoTo 0
-End If
-
-If pythonw <> "" And files.FileExists(pythonw) Then
-    SetTclEnvironment secondLine
-    shell.CurrentDirectory = files.BuildPath(folder, "app")
-    If LCase(files.GetFileName(pythonw)) = "pythonw.exe" Then
-        launchWindow = 1
-    Else
-        launchWindow = 0
-    End If
-    On Error Resume Next
-    rc = shell.Run("""" & pythonw & """ -E -B -X utf8 desk.py", launchWindow, False)
-    If Err.Number = 0 Then WScript.Quit 0
-    Err.Clear
-    On Error GoTo 0
-End If
+Set env = shell.Environment("Process")
+If WScript.Arguments.Named.Exists("select") Then env("QIXI_SELECT_PYTHON") = "1"
+If WScript.Arguments.Named.Exists("gpu") Then env("QIXI_GPU_LAUNCH") = "1"
+If WScript.Arguments.Named.Exists("resume") Then env("QIXI_RESUME_CUDA") = "1"
 
 firstRun = files.BuildPath(folder, "tools\first_run.py")
 If Not files.FileExists(firstRun) Then
@@ -70,7 +43,7 @@ If files.FileExists(venvConsole) Then
     Else
         SetTclEnvironment "default"
     End If
-    probeRc = RunHiddenWait("""" & venvConsole & """ -E -B -c ""import tkinter""")
+    probeRc = RunHiddenWait("""" & venvConsole & """ -E -B -c ""import sys, tkinter; sys.exit(sys.version_info < (3,10))""")
     If probeRc = 0 Then
         If files.FileExists(venvPythonw) Then
             pythonw = venvPythonw
@@ -83,19 +56,46 @@ If files.FileExists(venvConsole) Then
 End If
 
 SetTclEnvironment "default"
-probeRc = RunHiddenWait("py -3.12 -E -B -c ""import tkinter""")
-If probeRc = 0 Then
-    rc = RunFirstRunWait("py -3.12 -E -B -X utf8 """ & firstRun & """")
-    WScript.Quit rc
+If env("QIXI_GPU_LAUNCH") = "1" Then TryPython env("QIXI_CUDA_PYTHONW")
+TryPython env("QIXI_PYTHON")
+If env("CONDA_PREFIX") <> "" Then TryPython files.BuildPath(env("CONDA_PREFIX"), "python.exe")
+For Each line In Array("py -3.12", "py -3", "python")
+    probeRc = RunHiddenWait(line & " -E -B -c ""import sys, tkinter; sys.exit(sys.version_info < (3,10))""")
+    If probeRc = 0 Then
+        rc = RunHiddenWait(line & " -E -B -X utf8 """ & firstRun & """")
+        WScript.Quit rc
+    End If
+Next
+registry = files.BuildPath(env("USERPROFILE"), ".conda\environments.txt")
+If files.FileExists(registry) Then
+    Set stream = CreateObject("ADODB.Stream")
+    stream.Type = 2
+    stream.Charset = "utf-8"
+    stream.Open
+    stream.LoadFromFile registry
+    For Each line In Split(Replace(stream.ReadText, vbCr, ""), vbLf)
+        If Trim(line) <> "" Then TryPython files.BuildPath(Trim(line), "python.exe")
+    Next
+    stream.Close
 End If
-probeRc = RunHiddenWait("python -E -B -c ""import sys, tkinter; sys.exit(0 if sys.version_info[:2] == (3, 12) else 1)""")
-If probeRc = 0 Then
-    rc = RunFirstRunWait("python -E -B -X utf8 """ & firstRun & """")
-    WScript.Quit rc
-End If
-
-MsgBox "CPython 3.12 with Tcl/Tk was not found. Extract the full release package, or install 64-bit CPython 3.12 with Tcl/Tk.", vbExclamation, "Qixi"
+MsgBox "Python 3.10+ with Tcl/Tk was not found. Extract the full release package or set QIXI_PYTHON.", vbExclamation, "Qixi"
 WScript.Quit 1
+
+Sub TryPython(ByVal candidate)
+    If candidate = "" Then Exit Sub
+    If files.FolderExists(candidate) Then
+        If files.FileExists(files.BuildPath(candidate, "python.exe")) Then
+            candidate = files.BuildPath(candidate, "python.exe")
+        Else
+            candidate = files.BuildPath(candidate, "Scripts\python.exe")
+        End If
+    End If
+    If LCase(files.GetFileName(candidate)) = "pythonw.exe" Then candidate = files.BuildPath(files.GetParentFolderName(candidate), "python.exe")
+    If Not files.FileExists(candidate) Then Exit Sub
+    If RunHiddenWait("""" & candidate & """ -E -B -c ""import sys, tkinter; sys.exit(sys.version_info < (3,10))""") <> 0 Then Exit Sub
+    rc = RunHiddenWait("""" & candidate & """ -E -B -X utf8 """ & firstRun & """")
+    WScript.Quit rc
+End Sub
 
 Sub SetTclEnvironment(mode)
     On Error Resume Next

@@ -454,6 +454,68 @@ class CheckEnvTests(unittest.TestCase):
         self.assertTrue(check_env.compatible_version("bcrypt", "5.1.0", "5.1.0"))
         self.assertFalse(check_env.compatible_version("bcrypt", "5.0.0", "5.1.0"))
 
+    def test_runtime_reuse_requires_working_forward_outside_install_pins(self):
+        folder, _ = self.make_repo_files()
+        for minor, torch in [(10, "2.2.2"), (11, "2.5.1"), (12, "2.8.0+cu126"), (13, "2.9.0")]:
+            with self.subTest(minor=minor):
+                p = probe(version=(3, minor, 0), packages={"numpy": "2.1.2", "torch": torch, **SSH_PACKAGES})
+                self.assertFalse(self.inspect(folder, p).launch_ok)
+                p.inference_ok = True
+                found = self.inspect(folder, p, source="conda")
+                self.assertTrue(found.launch_ok)
+                self.assertEqual(check_env.build_install_plan(found, root=folder), ([], ""))
+                self.assertEqual(found.install_base_ok, minor == 12)
+                p.inference_ok = False
+                p.torch_error = "RuntimeError: Numpy is not available"
+                self.assertFalse(self.inspect(folder, p).launch_ok)
+
+    def test_other_minor_can_play_locally_without_installing_cp312_wheels(self):
+        folder, _ = self.make_repo_files()
+        p = probe(version=(3, 10, 1), packages={"numpy": "1.26.4", "torch": "2.2.2"})
+        p.inference_ok = True
+        found = self.inspect(folder, p, source="conda")
+        self.assertTrue(found.local_ok)
+        self.assertFalse(found.launch_ok)
+        commands, reason = check_env.build_install_plan(found, root=folder)
+        self.assertEqual(commands, [])
+        self.assertIn("3.12", reason)
+
+    def test_isolation_matches_probe_and_launch_and_preserves_user_only_torch(self):
+        folder, _ = self.make_repo_files()
+        python = folder / "other env" / "python.exe"
+        python.parent.mkdir()
+        python.touch()
+        for user_only in (False, True):
+            calls = []
+            def run(command, **kwargs):
+                calls.append(command)
+                works = not user_only or "-s" not in command
+                payload = dict(version=[3,12,1], tkinter=True, userTorch=True, inferenceOk=works,
+                               packages={"numpy":"1.26.4", "torch":"2.8.0", **SSH_PACKAGES} if works else {})
+                return SimpleNamespace(returncode=0, stdout=json.dumps(payload), stderr="")
+            with patch.object(check_env, "detect_nvidia", return_value=[]):
+                found, _ = check_env.select_environment(
+                    root=folder, candidates=[check_env.PythonCandidate(python, "conda")],
+                    check_dev_tools=False, run=run)
+            self.assertIn("-s", calls[0])
+            self.assertEqual(len(calls), 2 if user_only else 1)
+            self.assertTrue(found.launch_ok)
+            with patch.object(check_env.subprocess, "Popen") as launch:
+                check_env.launch_app(found, root=folder)
+            self.assertEqual("-s" in launch.call_args.args[0], not user_only)
+
+    def test_cuda_inference_failure_can_use_cpu_without_changing_system_environment(self):
+        folder, _ = self.make_repo_files()
+        p = probe(torch_cuda="12.1")
+        p.inference_ok = True
+        p.cuda_error = "No compatible device"
+        self.assertIn(p.cuda_error, self.inspect(folder, p, nvidia=["NVIDIA"]).torch.message)
+        cpu = self.inspect(folder, p, nvidia=["NVIDIA"], force_cpu=True)
+        self.assertTrue(cpu.launch_ok)
+        with patch.object(check_env.subprocess, "Popen") as launch:
+            check_env.launch_app(cpu, root=folder)
+        self.assertEqual(launch.call_args.kwargs["env"]["CUDA_VISIBLE_DEVICES"], "-1")
+
     def test_parse_py_list_paths_extracts_registered_pythons(self):
         text = (
             " -V:3.12 *        C:\\Python312\\python.exe\n"
