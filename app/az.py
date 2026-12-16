@@ -1,6 +1,10 @@
 """自由五子棋的策略价值网络（9 路兼容版 + 原生多尺寸 FCN）、全合法点 PUCT 搜索与独立战术分析。"""
 import copy
 import math
+import os
+from contextlib import contextmanager
+from contextvars import ContextVar
+from weakref import WeakKeyDictionary
 import time
 from dataclasses import dataclass, field
 from functools import cache, cached_property
@@ -151,9 +155,43 @@ def predict_15(net, planes):
     return policy, value
 
 
+_rating_cache = ContextVar("rating_cache", default=None)
+
+
+@contextmanager
+def rating_graphs(enabled):
+    """Share exact-shape evaluation graphs within just this training thread."""
+    token = _rating_cache.set(WeakKeyDictionary() if enabled else None)
+    try:
+        yield
+    finally:
+        _rating_cache.reset(token)
+
+
 def _predict_batch(net, planes, size, device):
     """Batch self-play inference without changing the float32 training weights."""
     autocast_enabled = device.type == "cuda" and isinstance(net, FCNNetwork)
+    cache = _rating_cache.get()
+    if cache is not None and autocast_enabled and not net.training and len(planes) <= 12:
+        key = (size, len(planes))
+        graphs = cache.setdefault(net, {})
+        if key not in graphs:
+            inputs = torch.empty_like(planes)
+            inputs.copy_(planes)
+            graph = torch.cuda.CUDAGraph()
+            stream = torch.cuda.Stream()
+            stream.wait_stream(torch.cuda.current_stream())
+            with torch.cuda.stream(stream), torch.autocast(device_type="cuda", dtype=torch.float16):
+                for _ in range(3):
+                    net(inputs)
+            torch.cuda.current_stream().wait_stream(stream)
+            with torch.cuda.graph(graph, stream=stream), torch.autocast(device_type="cuda", dtype=torch.float16):
+                outputs = net(inputs)
+            graphs[key] = (inputs, graph, outputs)
+        inputs, graph, outputs = graphs[key]
+        inputs.copy_(planes)
+        graph.replay()
+        return outputs
     with torch.autocast(device_type=device.type, dtype=torch.float16,
                         enabled=autocast_enabled):
         return predict_15(net, planes) if size == 15 else net(planes)
@@ -323,6 +361,9 @@ def prepare_training_inference(net, *, allow_compile=True):
     device = getattr(parameter, "device", None)
     if getattr(device, "type", device) != "cuda" or not torch.cuda.is_available():
         return None
+    if os.environ.get("QIXI_TRITON") == "1":
+        from triton_fcn import GraphInference
+        return GraphInference(CudaFCNInference(net, allow_compile=False).model)
     try:
         return CudaFCNInference(net, allow_compile=allow_compile)
     except Exception:
@@ -449,8 +490,11 @@ class Node:
             moves, priors = self.expansion
             if self._pending is None:
                 # 未访问分支共享同一探索基数，指向最高先验的点即可。
-                self._pending = sorted(
-                    range(len(moves) - 1, -1, -1), key=priors.__getitem__)
+                if isinstance(priors, np.ndarray):
+                    self._pending = np.argsort(-priors, kind="stable")[::-1].tolist()
+                else:
+                    self._pending = sorted(
+                        range(len(moves) - 1, -1, -1), key=priors.__getitem__)
             while self._pending and moves[self._pending[-1]] in children:
                 self._pending.pop()
             if self._pending:
@@ -743,26 +787,18 @@ def _search_mixed_sizes(net, positions, visits, rng=None, *, max_time=0, explora
             pending_sizes = size_buffer[:len(pending)]
             inputs.fill(0)
             mask.fill(0)
-            for index, (_, state, _, _, _, _) in enumerate(pending):
+            for index, (_, state, _, _, symmetry, _) in enumerate(pending):
                 size = state.size
-                board = np.asarray(state.board, dtype=np.int8).reshape(size, size)
+                board = np.asarray(state.board, dtype=np.int8)
+                if symmetry:
+                    permutation, _ = _symmetry_permutations(size, symmetry)
+                    board = board[permutation]
+                board = board.reshape(size, size)
                 inputs[index, 0, :size, :size] = board == state.turn
                 inputs[index, 1, :size, :size] = board == -state.turn
                 inputs[index, 2, :size, :size] = state.turn == 1
                 pending_sizes[index] = state.size
                 mask[index, 0, :size, :size] = 1
-            symmetry_values = np.fromiter(
-                (item[4] for item in pending), dtype=np.intp, count=len(pending))
-            if np.any(symmetry_values):
-                base_inputs = inputs
-                inputs = np.zeros_like(base_inputs)
-                for index, (_, state, _, _, symmetry, _) in enumerate(pending):
-                    size = state.size
-                    permutation, _ = _symmetry_permutations(state.size, symmetry)
-                    inputs[index, :, :size, :size] = (
-                        base_inputs[index, :, :size, :size]
-                        .reshape(3, size * size)[:, permutation]
-                        .reshape(3, size, size))
             if inference is not None:
                 uniform = bool(np.all(pending_sizes == max_size))
                 logits, values = inference.predict(

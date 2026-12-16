@@ -94,7 +94,10 @@ def _device(net):
 
 def backend_for_round(net, positions=None, inference=None):
     """Create a persistent actor pool for Linux CUDA training rounds."""
-    if os.name == "nt" or not sys.platform.startswith("linux"):
+    if os.name == "nt":
+        if not configured_actors():
+            return None
+    elif not sys.platform.startswith("linux"):
         return None
     device = _device(net)
     if getattr(device, "type", device) != "cuda":
@@ -270,9 +273,13 @@ def _actor_main(index, conn):
                         reply = _receive_reply(conn)
                         if reply is None:
                             return
-                        scores_matrix = np.asarray(
-                            reply["scores"], dtype=np.float32)
-                        values = np.asarray(reply["values"], dtype=np.float32)
+                        if "packed" in reply:
+                            scores_matrix = reply["packed"][:, :-1]
+                            values = reply["packed"][:, -1]
+                        else:
+                            scores_matrix = np.asarray(
+                                reply["scores"], dtype=np.float32)
+                            values = np.asarray(reply["values"], dtype=np.float32)
                         if (scores_matrix.ndim != 2
                                 or len(values) != len(pending)
                                 or scores_matrix.shape[0] != len(pending)):
@@ -298,7 +305,7 @@ def _actor_main(index, conn):
                             if apply_noise:
                                 probs = (
                                     0.75 * probs
-                                    + 0.25 * np.asarray(noise, dtype=np.float32)
+                                    + 0.25 * np.asarray(noise)
                                 )
                             item["node"].expansion = (valid, probs)
                             paths.append((item["path"], float(values[leaf_index])))
@@ -333,7 +340,7 @@ class ParallelSearchBackend:
         self.actor_count = actor_count
         self.device = _device(net)
         self.inference = inference
-        self.context = mp.get_context("forkserver")
+        self.context = mp.get_context("spawn" if os.name == "nt" else "forkserver")
         self.connections = []
         self.processes = []
         self.started = []
@@ -356,7 +363,7 @@ class ParallelSearchBackend:
             self._conn_to_actor = {
                 conn: index for index, conn in enumerate(self.connections)
             }
-            self._wait_ready(timeout=15)
+            self._wait_ready(timeout=60 if os.name == "nt" else 15)
         except BaseException:
             self.close()
             raise
@@ -592,6 +599,14 @@ class ParallelSearchBackend:
                         ))
                 ordered.sort(key=lambda item: item[0])
                 leaves = [item[3] for item in ordered]
+                if leaves and hasattr(getattr(self, "inference", None), "predict_compact"):
+                    packed = self.inference.predict_compact(leaves)
+                    indices_by_actor = {a: [0] * len(msg["leaves"]) for a, msg in messages.items()}
+                    for row, (_, actor, local_index, _) in enumerate(ordered):
+                        indices_by_actor[actor][local_index] = row
+                    for actor, indices in indices_by_actor.items():
+                        self.connections[actor].send({"kind": "prediction", "packed": packed[indices]})
+                    continue
                 predictions = self._predict(leaves)
                 if len(predictions) != len(leaves):
                     raise RuntimeError("搜索推理返回数量不一致")

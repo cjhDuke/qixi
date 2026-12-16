@@ -58,6 +58,16 @@ test("快速模拟按完整轮次估算剩余时间，保留未晋级的实际�
   assert.ok(view.kpis.some(([, v]) => v === "约剩 4 分钟"));
 });
 
+test("剩余时间只采纳当前算子、精度和回放条件下的完整轮次", () => {
+  const metrics = [900, 800, 750, 60, 120, 420].map((seconds, i) => ({
+    round: i + 1, elo: 1500, replay: i === 2 ? 0 : 7000,
+    diagnostics: { roundSeconds: seconds, inferenceBackend: i === 0 ? "cpu-fp32" : "cuda-triton-graph",
+      updatePrecision: i === 1 ? "fp32" : "bf16" },
+  }));
+  const view = adapt("gomoku", { phase: "running", rounds: 10, elapsed: 3050, metrics });
+  assert.ok(view.kpis.some(([name, v]) => name.includes("3 轮中位数") && v === "约剩 8 分钟"));
+});
+
 test("Go keeps operational data and does not invent loss, samples, or server updates", () => {
   const view = adapt("go", {
     phase:"running", execution:"remote", started:3, completed:1, uploaded:1, trainingRows:0,

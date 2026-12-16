@@ -14,7 +14,7 @@ from recycle_bin import recycle_file
 from training import (
     BOARD_SIZES, DEFAULT_BOARD_SIZE, RATING_ANCHOR, RATING_OPENINGS as OPENINGS,
     RATING_REFERENCE, RATING_VERSION, RATING_VISITS as VISITS, REFERENCE, builtin_models,
-    calibrated_rating, performance,
+    MAX_ROUNDS, calibrated_rating, performance,
 )
 
 
@@ -351,7 +351,7 @@ class TrainingEvaluation:
     def _archive_index(self, run_id, index):
         if index is None:
             return None
-        if type(index) is not int or not 1 <= index <= 20:
+        if type(index) is not int or not 1 <= index <= MAX_ROUNDS:
             raise ValueError("无效的权重轮次。")
         report = next((r for r in self.training.reports() if r["id"] == run_id), None)
         if not report or index > report["completedRounds"]:
@@ -428,7 +428,7 @@ class TrainingEvaluation:
 
     def recycle(self, run_id, index=None):
         run_id = _valid_id(run_id)
-        if index is not None and (type(index) is not int or not 1 <= index <= 20):
+        if index is not None and (type(index) is not int or not 1 <= index <= MAX_ROUNDS):
             raise ValueError("无效的模型轮次。")
         with self.lock:
             if self.closed or self.state["status"] in ("running", "stopping"):

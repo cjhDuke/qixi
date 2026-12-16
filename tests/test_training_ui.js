@@ -407,6 +407,7 @@ test("密码型远程可以选择起始模型，SSH 别名模式仍保持禁用"
   const seed = nodes["training-seed"];
   assert.equal(seed.disabled, false);
   view.setRemote(true, "password");
+  assert.equal(nodes["training-rounds"].max, "20");
   assert.equal(seed.disabled, false);
   assert.ok(optionValues(seed).includes("builtin:20"));
 
@@ -418,6 +419,7 @@ test("密码型远程可以选择起始模型，SSH 别名模式仍保持禁用"
   Object.assign(snapshot, { phase: "running", compute: "gpu-host" });
   await timer();
   view.setRemote(false);
+  assert.equal(nodes["training-rounds"].max, "100");
   assert.equal(nodes["room-gomoku-title"].textContent, "五子棋 · 9～15 路混训");
   snapshot.compute = "本机";
   await timer();

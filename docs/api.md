@@ -131,7 +131,7 @@ HTTP 处理线程把动作排进队列。Tk 每 40 ms 在主线程处理队列�
 
 混训远程任务在 payload 中带 `profileId`、`trainingSizes` 和 `randomSeed`，起始权重另带 `seed`、`seedName`、`seedRating`。工作端以能力标记 `mixedTraining: true` 声明支持；旧工作端没有该标记时，开始任务前即拒绝并提示更新远端代码。远端每一帧按自己的 `boardSize` 校验：棋盘长度必须为 `boardSize²`，末手和候选坐标必须落在当前棋盘内，不能再用任务首个尺寸校验整个任务。
 
-`GET /api/training` 返回五子棋混训状态，包括 `profileId`、`trainingSizes`、`playableSizes`、轮次、局数、样本、当前观察棋盘、逐轮损失、检查点与计算位置。`POST /api/training` 接受 `{"action":"start","rounds":N,"profileId":"gomoku-mixed-v1",...}` 或 `{"action":"stop"}`。轮数为 1–20；`profileId` 只接受 `gomoku-mixed-v1`。启动时可用 `builtin`（内置轮次整数）、`runId` 及可选的 `round`（1–20），或 `custom`（已导入对弈权重的安全文件名）选择起始权重，省略轮次时使用最新权重；旧字段 `builtins` 保留兼容。旧请求中的 `boardSize` 仍按 9 或 15 解析，但不决定混训任务范围；混训固定从 9–15 路抽样，`boardSize` 最多只影响启动瞬间的空棋盘。
+`GET /api/training` 返回五子棋混训状态，包括 `profileId`、`trainingSizes`、`playableSizes`、轮次、局数、样本、当前观察棋盘、逐轮损失、检查点与计算位置。`POST /api/training` 接受 `{"action":"start","rounds":N,"profileId":"gomoku-mixed-v1",...}` 或 `{"action":"stop"}`。本机轮数为 1–100，远程轮数为 1–20；`profileId` 只接受 `gomoku-mixed-v1`。启动时可用 `builtin`（内置轮次整数）、`runId` 及可选的 `round`（1–100），或 `custom`（已导入对弈权重的安全文件名）选择起始权重，省略轮次时使用最新权重；旧字段 `builtins` 保留兼容。旧请求中的 `boardSize` 仍按 9 或 15 解析，但不决定混训任务范围；混训固定从 9–15 路抽样，`boardSize` 最多只影响启动瞬间的空棋盘。
 
 混训快照新增或统一以下字段：`profileId`、`trainingSizes`、`playableSizes`、`round`、`completedInRound`、`gameId`、`ply`、`gamesBySize`。`trainingSizes` 描述整个任务，固定为 `[9,10,11,12,13,14,15]`；`playableSizes` 为 `[9,15]`，仅表示正式对弈开放的尺寸。`boardSize` 只表示当前观察棋局，可为 9–15；`board` 长度随 `boardSize²` 变化，切换 `gameId` 时整套棋盘、手数、末手和候选一起切换。实时快照顶层的 `gamesBySize` 是本次任务截至当前的累计局数，当前轮的分区局数在 `learning.gamesBySize`；训练报告中的 `gamesBySize` 是本次任务累计，两者都按尺寸键记录。`completedInRound` 只表示当前轮已完成局数。
 

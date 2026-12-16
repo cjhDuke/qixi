@@ -1,0 +1,51 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>棋习 · 第 98 轮独立评测</title>
+<style>
+body{font:16px/1.75 'Microsoft YaHei',sans-serif;max-width:1050px;margin:4vh auto;color:#203532;background:#faf9f4;padding:0 4%}
+small,b{color:#006b5e}h1{font-size:clamp(24px,4vw,38px);margin:.3em 0}h2{font-size:20px;margin:1.6em 0 .6em}
+section{background:white;padding:20px;border-radius:12px;overflow:auto}table{width:100%;white-space:nowrap;border-collapse:collapse}
+td,th{text-align:right;padding:10px 8px;border-bottom:1px solid #d6e3de}th:first-child{text-align:left}
+tbody tr:last-child{font-weight:bold;background:#ecf5f1}p{margin:.7em 0}a{color:#006b5e}
+.plot{display:grid;grid-template-columns:68px 1fr 64px;align-items:center;gap:12px;height:40px}
+.track{position:relative;background:#e2e8e5;height:4px}.track:before{content:'';position:absolute;left:50%;height:36px;top:-16px;border-left:2px dashed #a4723d}
+i,em{position:absolute;background:#00836f;top:-2px;height:8px;border-radius:5px}em{background:#093d34;height:16px;width:16px;margin-left:-8px;top:-6px;border-radius:50%}
+</style>
+<small>棋习　/　五子棋　/　2026.12.16</small>
+<h1>第 98 轮对初始模型得分率 71.3%</h1>
+<p>共 500 局，340 胜、33 和、127 负。按总得分率折算，两者相差约 <b>+158 Elo</b>，95% 区间约 +131 至 +187。</p>
+<h2>不同棋盘的得分率</h2>
+<section><div class="plot"><b>9×9</b><div class="track">
+    <i style="left:68.07228915662651%;width:10.843373493975905%"></i>
+    <em style="left:73.49397590361446%"></em></div><b>73.5%</b></div><div class="plot"><b>13×13</b><div class="track">
+    <i style="left:60.54216867469879%;width:12.048192771084343%"></i>
+    <em style="left:66.56626506024097%"></em></div><b>66.6%</b></div><div class="plot"><b>15×15</b><div class="track">
+    <i style="left:67.85714285714286%;width:11.904761904761907%"></i>
+    <em style="left:73.80952380952381%"></em></div><b>73.8%</b></div><div class="plot"><b>合计</b><div class="track">
+    <i style="left:68.0%;width:6.599999999999994%"></i>
+    <em style="left:71.3%"></em></div><b>71.3%</b></div>
+<small>横轴从 0% 到 100%。虚线表示 50% 均势，圆点为得分率，绿色线段为 95% 区间。</small></section>
+<h2>第 98 轮的对局成绩</h2>
+<section><table><thead><tr><th>棋盘</th><th>局数</th><th>胜 / 和 / 负</th><th>得分率</th>
+<th>95% 区间</th><th>执黑得分</th><th>执白得分</th><th>Elo 差</th></tr></thead>
+<tbody><tr><th>9×9</th><td>166</td>
+    <td>106 / 32 / 28</td>
+    <td><b>73.5%</b></td><td>68.1% – 78.9%</td>
+    <td>81.3%</td><td>65.7%</td>
+    <td>+177</td></tr><tr><th>13×13</th><td>166</td>
+    <td>110 / 1 / 55</td>
+    <td><b>66.6%</b></td><td>60.5% – 72.6%</td>
+    <td>83.7%</td><td>49.4%</td>
+    <td>+120</td></tr><tr><th>15×15</th><td>168</td>
+    <td>124 / 0 / 44</td>
+    <td><b>73.8%</b></td><td>67.9% – 79.8%</td>
+    <td>89.3%</td><td>58.3%</td>
+    <td>+180</td></tr><tr><th>合计</th><td>500</td>
+    <td>340 / 33 / 127</td>
+    <td><b>71.3%</b></td><td>68.0% – 74.6%</td>
+    <td>84.8%</td><td>57.8%</td>
+    <td>+158</td></tr></tbody></table></section>
+<h2>评测方法</h2>
+<p>对手为本轮混训起点，即内置第 200 轮。双方每手均搜索 32 次，采用无禁手自由规则。随机种子 3917621，从棋盘中央 7×7 区域无放回抽取六手，排除晋级赛和日常参考赛的开局前缀，按旋转、镜像和同色棋子位置去重。每个开局交换先后下两局，所有棋谱已逐手重放核验。</p>
+<p>胜计 1 分，和计 0.5 分。按棋盘尺寸分层，对 250 对开局进行 20,000 次配对自助重采样，取 2.5% 和 97.5% 分位数。用 400 × log₁₀[p / (1 − p)] 把得分率 p 折算为相对 Elo 差。区间反映抽取开局的波动，结论限于本次规则、搜索量和对手。</p>
+<p><a href="settings.json">开局与模型哈希</a>　<a href="games.jsonl">500 局棋谱</a>　<a href="summary.json">统计明细</a></p></html>

@@ -62,6 +62,8 @@ function qixiInferenceLabel(value) {
   return ({
     "cuda-fp16-compile": "GPU · FP16 + 编译",
     "cuda-fp16-fused": "GPU · FP16 + BN 融合",
+    "cuda-triton-graph": "GPU · Triton + CUDA Graph",
+    "cuda-triton-bias-graph": "GPU · Triton 大批次融合 + CUDA Graph",
     "cuda-autocast": "GPU · FP16 autocast",
     "cpu-fp32": "CPU · float32",
     "mps-fp32": "MPS · float32",
@@ -931,6 +933,7 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
       ...(Number.isInteger(diag.searchActors) ? [["搜索并行度",
         diag.searchActors > 0 ? diag.searchActors + " 个 actor" : "串行"]] : []),
       ...(diag.inferenceBackend ? [["推理路径", qixiInferenceLabel(diag.inferenceBackend)]] : []),
+      ...(diag.updatePrecision ? [["更新精度", diag.updatePrecision.toUpperCase()]] : []),
       ...(Number.isInteger(row.selfPlay?.assisted) ? [["战术辅助落子", row.selfPlay.assisted]] : []),
       ...(Number.isInteger(row.selfPlay?.uniqueGames) ? [["独立对局 / 重复棋局",
         row.selfPlay.uniqueGames + " / " + (row.selfPlay.duplicateGames ?? 0)]] : []),
@@ -1169,6 +1172,7 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
     if (screen === "evaluation") onReports?.(sizedRuns(), null);
     const running = data?.phase === "running" || data?.phase === "stopping";
     start.textContent = starting ? "正在启动…" : "开始训练";
+    if (running && data.rounds) rounds.value = String(data.rounds);
     start.setAttribute("aria-busy", String(starting));
     start.disabled = !data || running || actionPending || Boolean(data?.pending);
     byId("review-draft").hidden = !data?.pending;
@@ -1183,6 +1187,7 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
       ? "SSH 别名连接无法上传起始模型，请改用密码连接或从零训练。"
       : "";
     renderSeeds();
+    if (running && data.seed === "round-00200.pt") seed.value = "builtin:200";
     renderCatalog();
     for (const id of ["model-catalog-status", "ranking-action-status"]) {
       const node = byId(id);
@@ -1358,6 +1363,7 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
       const seedable = Boolean(value && kind === "password");
       if (remote === value && remoteSeedable === seedable) return;
       remote = value;
+      rounds.max = remote ? "20" : "100";
       byId("simulation-label").hidden = remote;
       simulation.disabled = remote || rounds.disabled;
       remoteSeedable = seedable;

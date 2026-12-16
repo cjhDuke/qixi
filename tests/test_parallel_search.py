@@ -348,6 +348,7 @@ class ParallelSearchTests(unittest.TestCase):
                         prediction["value"], float(value[0]), places=4)
 
     @unittest.skipUnless(torch.cuda.is_available(), "CUDA 不可用")
+    @patch.dict(os.environ, {"QIXI_TRITON": "0"})
     def test_cuda_fused_inference_matches_autocast_for_uniform_and_mixed(self):
         torch.manual_seed(31)
         device = torch.device("cuda")
@@ -405,6 +406,7 @@ class ParallelSearchTests(unittest.TestCase):
             inference.close()
 
     @unittest.skipUnless(torch.cuda.is_available(), "CUDA 不可用")
+    @patch.dict(os.environ, {"QIXI_TRITON": "0"})
     def test_cuda_compiled_inference_works_or_falls_back_and_recovers(self):
         torch.manual_seed(37)
         device = torch.device("cuda")
