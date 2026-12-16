@@ -5,11 +5,11 @@
 **Windows x64 离线围棋与五子棋 AI 陪练、可视化训练与可解释复盘桌面应用**
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6?logo=windows&logoColor=white)](https://github.com/cjhDuke/qixi/releases)
-[![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](docs/development.md)
+[![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](docs/development.md)
 [![PyTorch](https://img.shields.io/badge/PyTorch-CPU%20%2F%20NVIDIA-EE4C2C?logo=pytorch&logoColor=white)](docs/development.md)
 [![Engine](https://img.shields.io/badge/Go%20Engine-KataGo-2E7D32)](docs/development.md)
-[![Release](https://img.shields.io/badge/Release-v1.1.0-9C4D34)](https://github.com/cjhDuke/qixi/releases/tag/v1.1.0)
-[![Tests](https://img.shields.io/badge/Tests-614%20tests-2EA44F?logoColor=white)](tests/)
+[![Release](https://img.shields.io/badge/Release-v1.1.1-9C4D34)](https://github.com/cjhDuke/qixi/releases/tag/v1.1.1)
+[![Windows checks](https://github.com/cjhDuke/qixi/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/cjhDuke/qixi/actions/workflows/ci.yml)
 
 [界面一览](#-界面一览) · [核心特性](#-核心特性) · [系统架构](#-系统架构) · [快速上手](#-快速上手) · [开发与测试](#-开发与测试) · [版本记录](#-版本记录)
 
@@ -103,7 +103,7 @@
 | **训练室与训练报告** | 8 个训练阶段可视化、自对弈动态棋盘、下一手搜索快照、网络损失/批次进度、模型推理与评估、算力监控和历史记录；评估阶段实时显示当前棋盘、局数、胜和负与进度，报告展示逐轮 Elo、胜和负、重复局面、开局多样性、损失曲线与分尺寸统计。 |
 | **9–15 路混训与综合 Elo** | 单模型覆盖 9–15 路，按尺寸分组自对弈与组批；每轮 8 个 epoch、约 10% 留出验证和中途选优；综合 Elo 同时与随机落子、内置基准、起始模型和上一版对比，对上一版得分率不低于 52% 才晋级，并保留旁支搜索、未晋级轮次回放和回滚等诊断。 |
 | **本机 CUDA 训练** | 本机最高支持 100 轮混训与断点续训；可选 Triton 融合推理、CUDA Graph、4 个搜索 actor、GPU 端样本变换和 FP32 参数更新，训练室显示推理路径、更新精度与预计完成时间。 |
-| **CPU / NVIDIA 双版本** | 提供 CPU 版与 NVIDIA 版两个 Windows 离线发布包；首次启动自动检测 Python、PyTorch、NumPy 与 Paramiko，能复用就复用，不兼容或缺失时请确认后安装到项目 `.venv` 并显示动态进度，成功后不再重复检测。 |
+| **CPU / NVIDIA 双版本** | 提供 CPU 版与 NVIDIA 版两个 Windows 离线发布包；首次启动自动检测 Python、PyTorch、NumPy 与 Paramiko，能复用就复用，不兼容或缺失时请确认后安装到项目 `.venv` 并显示动态进度，下次启动优先验证上次所选环境。 |
 | **远程算力** | SSH 命令 + 密码直连、SHA-256 主机指纹校验、任务独立勾选；按需准备 CUDA / OpenCL / ROCm，支持远端五子棋混训、对局分析、KataGo 官方贡献；兼容 SSH 别名。 |
 | **残局练习与错题本** | 9/15 路五子棋与 9/19 路围棋题库、自定义题包 JSON 导入导出、进度筛选、错题自动/手动收录、重做与掌握状态。 |
 | **棋谱库与统一 SGF** | 统一管理围棋和五子棋对局，支持筛选、打开、复盘、分支与模型信息；SGF 支持 GM[1]/GM[4] 导入导出。 |
@@ -156,18 +156,18 @@ flowchart LR
 
 ### 方式一：直接运行 Windows 发布包（推荐）
 
-从 [棋习 v1.1.0 Release](https://github.com/cjhDuke/qixi/releases/tag/v1.1.0) 按电脑配置选择一个压缩包：
+从 [棋习 v1.1.1 Release](https://github.com/cjhDuke/qixi/releases/tag/v1.1.1) 按电脑配置选择一个压缩包：
 
 | 版本 | 附件 | 适用场景 |
 | --- | --- | --- |
-| **CPU 版** | `qixi-v1.1.0-windows-x64-cpu.zip` | 没有 NVIDIA 显卡或不需要 CUDA 的电脑；缺失时自动准备 CPU 版 PyTorch，已有的兼容 PyTorch 环境会直接复用 |
-| **NVIDIA 版** | `qixi-v1.1.0-windows-x64-nvidia.zip` | 有 NVIDIA 显卡的电脑；优先复用本机已有的兼容 CUDA 环境，缺失时自动准备 CUDA 版 PyTorch |
+| **CPU 版** | `qixi-v1.1.1-windows-x64-cpu.zip` | 没有 NVIDIA 显卡或不需要 CUDA 的电脑；缺失时自动准备 CPU 版 PyTorch，已有的兼容 PyTorch 环境会直接复用 |
+| **NVIDIA 版** | `qixi-v1.1.1-windows-x64-nvidia.zip` | 有 NVIDIA 显卡的电脑；优先复用本机已有的兼容 CUDA 环境，缺失时自动准备 CUDA 版 PyTorch |
 
 CPU 版不携带 CUDA 依赖锁、GPU 启动器、续训模块、CUDA KataGo 与 `runtime/gpu-*`；这些 NVIDIA 专用文件只放入 NVIDIA 版。两版都包含普通启动器、共享模型、界面、远程算力支持、CUDA/CPU KataGo 回退能力，以及用于远端 GPU 训练上传的 `app/triton_fcn.py`。
 
 1. 将压缩包**完整解压**到任意本地目录（保持 `启动棋习.vbs`、`app/`、`runtime/` 与同目录资源相对位置不变）。
-2. 首次双击 **`启动棋习.vbs`**：先显示环境检测窗口，窗口会按屏幕自适应，说明区可滚动并固定底部操作按钮；Windows 环境探测不再弹出黑色控制台窗口。当前选定环境（包括项目 `.venv`、Conda、uv、PATH 等）已有版本兼容且能实际导入的 Python 3.12、PyTorch、NumPy、Paramiko 及依赖时直接复用，不重复安装。Paramiko 缺失、版本不兼容或导入失败时，从随包离线 wheel 安装到项目 `.venv`，不访问网络并显示逐文件安装进度；如果外部环境已有兼容 NumPy/PyTorch，则通过项目 `.venv` 中的受控环境层只读复用，不修改外部环境。安装后会实际导入验证目标 `.venv`，失败时用随包完整 SSH 依赖栈强制覆盖。缺少 PyTorch 时才需要联网（CPU 版约 200 MB，CUDA 版约 2.34 GB）。NVIDIA 版在未检测到显卡或驱动不可用时，会提示改用 CPU 版或选择 CPU 模式继续。
-3. 首次启动或安装成功后写入 `.qixi-launcher.txt`，之后双击启动会直接打开棋习，不再重复检测。若要重新检测环境，把 `.qixi-launcher.txt` 移到 Windows 回收站后再启动。系统禁用 Windows Script Host 时，可双击 **`备用启动.cmd`**。两个包均内置轻量 CPython 3.12（含 Tcl/Tk、venv、ensurepip 与 pip 引导）、KataGo CPU Eigen、围棋网络、内置五子棋权重、题库、已编译界面和锁定的 Paramiko 及传递依赖离线 wheel，不打包 PyTorch/CUDA/cuDNN 大运行库。
+2. 双击 **`启动棋习.vbs`** 自动检测。支持尝试复用 Python 3.10+，通过内置五子棋权重实际验证 PyTorch、NumPy 和 CPU／CUDA 是否可用。双击 **`备用启动.cmd`** 可重新扫描、手动选择解释器和查看失败原因。显示“仅本地可用”时可直接进入本机对弈或训练，远程算力需要完整 SSH 依赖。
+3. 启动时优先复验 `.qixi-launcher.txt` 中记录的解释器。项目内使用相对路径，外部环境使用绝对路径。两个包均内置轻量 CPython 3.12（含 Tcl/Tk、venv、ensurepip 与 pip 引导）、KataGo CPU Eigen、围棋网络、内置五子棋权重、题库、已编译界面和锁定的 Paramiko 及传递依赖离线 wheel，不打包 PyTorch/CUDA/cuDNN 大运行库。
 4. 普通启动器在 CUDA 版 PyTorch 就绪时会自动使用本机 CUDA；已有独立 CUDA 环境时可使用 NVIDIA 版的 **`启动棋习-GPU.vbs`** 指定环境，并在配套 Triton 存在时启用融合加速。本机 KataGo 会在 NVIDIA CUDA 可用时优先使用 `katago-cuda.exe`，启动或首次查询失败时自动回退 CPU；远程连接仍使用镜像自带 KataGo。第 98 轮权重已加入内置模型列表，`app/runs/gomoku-98-500/` 同时保留 500 局独立评测记录。
 5. 更多说明见根目录 [先读我.txt](先读我.txt) 与 [开发指南](docs/development.md)。
 
@@ -185,7 +185,7 @@ py -3.12 -B -X utf8 tools/check_env.py --install
 
 > **提示**
 > - 仓库只提交轻量、项目专用的资产：题库与许可、已打包的界面组件、配置、依赖锁文件和内置五子棋权重。Python 虚拟环境、PyTorch/CUDA、`node_modules`、KataGo、随包 `runtime/` 与 `dist/` 不进入 Git。
-> - `tools/first_run.py` 是发布包首次启动的图形引导：检测已有 Python 3.12/PyTorch/Paramiko 环境，版本兼容且实际可导入时直接复用，缺失、不兼容或导入失败时自动安装到项目 `.venv`，提供下载与离线安装进度、导入验证、失败覆盖重试与 `.qixi-launcher.txt` 就绪标记。两个发布包均携带 `requirements-paramiko.txt` 锁定的离线 wheel 作为兜底。`tools/check_env.py` 提供同一套发现与安装计划，也支持 `--python 路径` 或 `QIXI_PYTHON` 指定环境；外部 Conda、uv、PATH 环境不会被写入依赖。
+> - `tools/first_run.py` 负责环境选择、安装进度、验证与启动。复用已有环境时按推理结果判断，自动安装仍采用 Python 3.12 和锁定版本，用户确认后安装到项目 `.venv`。两个发布包均携带 `requirements-paramiko.txt` 锁定的离线 wheel 作为兜底。`tools/check_env.py` 提供同一套发现与安装计划，也支持 `--python 路径` 或 `QIXI_PYTHON` 指定环境；外部 Conda、uv、PATH 环境不会被写入依赖。
 > - 检查通过后双击 `启动棋习.vbs`，或使用检测结果选中的解释器运行 `app\desk.py`。需要补齐依赖时脚本会创建项目 `.venv`，之后可用 `.\.venv\Scripts\python.exe -B -X utf8 app\desk.py`。
 > - 首次启用围棋 KataGo AI 或排查 OpenCL/CPU 引擎问题，请参阅 [开发指南](docs/development.md)。
 > - 如需调试传统 Tkinter 界面，可参考 [.env.example](.env.example) 设置 `QIXI_LEGACY_UI=1`。
@@ -217,7 +217,7 @@ node --test tests/*.js
 py -3.12 -B tools\build_offline_zip.py --variant all
 ```
 
-- 发布时完整 Python 回归为 **614 项通过、8 项跳过**；前端 Node 交互测试 **107 项通过**。
+- 发布前可运行完整 Python 回归和前端交互测试，最新 CI 结果见 [Windows checks](https://github.com/cjhDuke/qixi/actions/workflows/ci.yml)。
 - 两个离线包通过构建校验：必需文件、发布标识、权重轮次、7 个 Paramiko wheel、CRC 完整性，以及不携带 PyTorch/CUDA 与运行数据。
 - 日常验收使用 `.\.venv\Scripts\python.exe -B -X utf8 app\desk.py` 打开 Edge Web 界面；不要在每次验收时都构建 ZIP。
 
@@ -241,13 +241,11 @@ py -3.12 -B tools\build_offline_zip.py --variant all
 
 ## 📌 版本记录
 
-- **最新版本**：[v1.1.0 发布说明](docs/releases/v1.1.0.md) — 与 v1.0.0 相比：
-  - **远端混训继续提速与稳定化**：每轮 8 个 epoch、留出验证选优、未晋级回放保留，统一 64 次搜索，晋级赛扩展到 36 局首测与最多 48 局加赛；远端三轮实测 Elo 从 1694 连续提升到 1703、1723。
-  - **评估过程全程可视化**：模型评估和训练阶段实时显示当前棋盘、局数、执色和胜负统计；训练室不再重复展示模型列表。
-  - **CPU / CUDA 执行优化**：本机 CPU 训练最多使用 8 个 PyTorch 线程，CPU 推理使用 BatchNorm 融合副本；远端 CUDA 加速、并行搜索与推理路径监控同步增强。
-  - **启动与引擎修复**：修复 `启动棋习.vbs` 的 Tcl/Tk 环境变量问题；本机 KataGo 在 CUDA 可用时优先使用 GPU 并在失败时回退 CPU。
-- **历史版本**：[v1.0.0](https://github.com/cjhDuke/qixi/releases/tag/v1.0.0) · [v0.10.0](https://github.com/cjhDuke/qixi/releases/tag/v0.10.0) · [v0.9.1](https://github.com/cjhDuke/qixi/releases/tag/v0.9.1) · [v0.9.0](https://github.com/cjhDuke/qixi/releases/tag/v0.9.0) · [v0.8.0](https://github.com/cjhDuke/qixi/releases/tag/v0.8.0) · [v0.7.0（发布说明）](docs/releases/v0.7.0.md) · [v0.6.0](docs/releases/v0.6.0.md) · [v0.5.1](docs/releases/v0.5.1.md) · [v0.5.0](docs/releases/v0.5.0.md) · [v0.4.0](docs/releases/v0.4.0.md) · [v0.3.0](docs/releases/v0.3.0.md) · [v0.2.0](docs/releases/v0.2.0.md) · [v0.1.0](docs/releases/v0.1.0.md)
-- **完整差异**：[v1.0.0...v1.1.0](https://github.com/cjhDuke/qixi/compare/v1.0.0...v1.1.0)
+- **最新版本** [v1.1.1 发布说明](docs/releases/v1.1.1.md)
+  - Windows 启动器按实际模型推理结果复用已有 Python 和 PyTorch 环境，支持手动选择解释器和查看失败原因。
+  - 上次使用的环境会在启动时重新验证。缺少 SSH 依赖时可继续使用本地功能。
+- **历史版本**：[v1.1.0](docs/releases/v1.1.0.md) · [v1.0.0](https://github.com/cjhDuke/qixi/releases/tag/v1.0.0) · [v0.10.0](https://github.com/cjhDuke/qixi/releases/tag/v0.10.0) · [v0.9.1](https://github.com/cjhDuke/qixi/releases/tag/v0.9.1) · [v0.9.0](https://github.com/cjhDuke/qixi/releases/tag/v0.9.0) · [v0.8.0](https://github.com/cjhDuke/qixi/releases/tag/v0.8.0) · [v0.7.0（发布说明）](docs/releases/v0.7.0.md) · [v0.6.0](docs/releases/v0.6.0.md) · [v0.5.1](docs/releases/v0.5.1.md) · [v0.5.0](docs/releases/v0.5.0.md) · [v0.4.0](docs/releases/v0.4.0.md) · [v0.3.0](docs/releases/v0.3.0.md) · [v0.2.0](docs/releases/v0.2.0.md) · [v0.1.0](docs/releases/v0.1.0.md)
+- **完整差异**：[v1.1.0...v1.1.1](https://github.com/cjhDuke/qixi/compare/v1.1.0...v1.1.1)
 - **后续规划**：详见 [路线图](docs/roadmap.md)
 
 ---

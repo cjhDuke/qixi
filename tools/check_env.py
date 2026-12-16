@@ -30,7 +30,8 @@ from setup_katago import ASSETS as KATAGO_ASSETS, NETWORK as KATAGO_NETWORK
 import paramiko_wheels
 
 
-PYTHON_TARGET = (3, 12)
+PYTHON_TARGET = (3, 12)  # 安装锁与随包 wheel 的目标版本
+MIN_RUNTIME = (3, 10)
 CPU_REQUIREMENTS = ROOT / "requirements.txt"
 CUDA_REQUIREMENTS = ROOT / "requirements-cuda.txt"
 PARAMIKO_REQUIREMENTS = ROOT / "requirements-paramiko.txt"
@@ -64,6 +65,14 @@ import site
 import sys
 
 
+from pathlib import Path
+
+app = Path(sys.argv[1])
+sys.path.insert(0, str(app))
+ssh_dir = app.parent / 'runtime' / 'gpu-ssh'
+if sys.version_info[:2] == (3, 12) and ssh_dir.is_dir() and not sys.flags.isolated:
+    sys.path.insert(1, str(ssh_dir))
+
 def package_version(name):
     try:
         return metadata.version(name)
@@ -73,6 +82,8 @@ def package_version(name):
 
 result = {
     "version": list(sys.version_info[:3]),
+    "userTorch": (not sys.flags.isolated and
+                  (Path(site.getusersitepackages()) / 'torch' / '__init__.py').is_file()),
     "prefix": sys.prefix,
     "basePrefix": sys.base_prefix,
     "sitePackages": [],
@@ -89,12 +100,7 @@ result = {
 }
 site_packages = []
 try:
-    candidates = list(site.getsitepackages())
-    try:
-        candidates.append(site.getusersitepackages())
-    except Exception:
-        pass
-    for path in [*candidates, *sys.path]:
+    for path in sys.path:
         if not path or not os.path.isdir(path):
             continue
         if os.path.basename(path).casefold() != "site-packages":
@@ -147,18 +153,35 @@ try:
     result["tkinter"] = True
 except Exception as exc:
     result["tkinterError"] = f"{type(exc).__name__}: {exc}"
-if "torch" in result["packages"]:
+if "torch" in result["packages"] and sys.version_info[:2] >= (3, 10):
     try:
+        import numpy as np
         import torch
+        result["packages"].update(torch=str(torch.__version__), numpy=str(np.__version__))
+        result["torchFile"] = str(torch.__file__)
         result["torchCuda"] = str(torch.version.cuda or "")
-        result["cudaAvailable"] = bool(torch.cuda.is_available())
-        if result["cudaAvailable"]:
-            result["cudaDevices"] = [
-                torch.cuda.get_device_name(index)
-                for index in range(torch.cuda.device_count())
-            ]
+        import az, desk, web_host
+        torch.set_num_threads(1)
+        model, _ = az.load_net(app / 'models' / 'gomoku-checkpoints' / 'round-00200.pt')
+        def predict(device):
+            with torch.inference_mode():
+                x = torch.from_numpy(np.zeros((1, 3, 15, 15), dtype=np.float32)).to(device)
+                policy, value = model.to(device)(x)
+                if (policy.shape != (1, 225) or value.numel() != 1 or
+                        not np.isfinite(policy.cpu().numpy()).all() or not torch.isfinite(value).all()):
+                    raise ValueError("invalid policy or value")
+        predict('cpu')
+        result["inferenceOk"] = True
     except Exception as exc:
         result["torchError"] = f"{type(exc).__name__}: {exc}"
+    if result.get("inferenceOk") and result["torchCuda"]:
+        try:
+            if torch.cuda.is_available():
+                predict('cuda')
+                result["cudaDevices"] = [torch.cuda.get_device_name(0)]
+                result["cudaAvailable"] = True
+        except Exception as exc:
+            result["cudaError"] = f"{type(exc).__name__}: {exc}"
 print(json.dumps(result, ensure_ascii=True))
 """
 
@@ -203,6 +226,7 @@ class PythonProbe:
     ssh_imports: dict[str, bool] = field(default_factory=dict)
     ssh_import_errors: dict[str, str] = field(default_factory=dict)
     tkinter: bool = False
+    tkinter_error: str = ""
     venv_ok: bool = False
     ensurepip_ok: bool = False
     pip_ok: bool = False
@@ -210,6 +234,11 @@ class PythonProbe:
     cuda_available: bool = False
     cuda_devices: list[str] = field(default_factory=list)
     torch_error: str = ""
+    cuda_error: str = ""
+    torch_file: str = ""
+    inference_ok: bool = False
+    isolated: bool = False
+    user_torch: bool = False
     error: str = ""
 
 
@@ -249,7 +278,16 @@ class Inspection:
 
     @property
     def python_ok(self) -> bool:
-        return not self.probe.error and version_matches(self.probe.version)
+        return not self.probe.error and (
+            version_matches(self.probe.version) or
+            (self.probe.inference_ok and self.probe.version[:2] >= MIN_RUNTIME)
+        )
+
+    @property
+    def local_ok(self) -> bool:
+        """无 SSH 组件时仍可明确选择本地对弈，不能据此宣称远程就绪。"""
+        return (self.python_ok and self.tkinter_ok and self.probe.inference_ok
+                and self.models_ok and self.ui_bundle_ok and self.core_package_ok)
 
     @property
     def tkinter_ok(self) -> bool:
@@ -276,7 +314,7 @@ class Inspection:
 
     @property
     def install_base_ok(self) -> bool:
-        return (self.python_ok and self.tkinter_ok
+        return (version_matches(self.probe.version) and self.python_ok and self.tkinter_ok
                 and self.probe.venv_ok and self.probe.ensurepip_ok)
 
     @property
@@ -640,14 +678,11 @@ def conda_python_paths(
 
     add_prefix(os.environ.get("CONDA_PREFIX"))
     home = Path.home()
-    listed_prefixes: list[Path] = []
-    for listing in (home / ".conda" / "environments.txt",):
-        for prefix in _read_environment_list(listing):
-            listed_prefixes.append(prefix)
-            add_prefix(prefix)
+    for prefix in _read_environment_list(home / ".conda" / "environments.txt"):
+        add_prefix(prefix)
 
     conda = os.environ.get("CONDA_EXE") or which("conda") or which("conda.exe")
-    if conda and not listed_prefixes:
+    if conda:
         command = [conda, "env", "list", "--json"]
         if os.name == "nt" and Path(conda).suffix.lower() in {".bat", ".cmd"}:
             command = ["cmd.exe", "/c", *command]
@@ -727,7 +762,7 @@ def uv_python_paths() -> list[Path]:
         if not root.is_dir():
             continue
         try:
-            entries = sorted(root.glob("cpython-3.12*"))
+            entries = sorted(root.glob("cpython-3.*"))
         except OSError:
             continue
         for entry in entries:
@@ -747,15 +782,30 @@ def common_python_paths(*, which=shutil.which) -> list[Path]:
     if os.name == "nt":
         local = os.environ.get("LOCALAPPDATA")
         program_files = os.environ.get("ProgramFiles")
-        if local:
-            paths.append(Path(local) / "Programs" / "Python" / "Python312" / "python.exe")
+        roots = [Path(local) / "Programs" / "Python"] if local else []
         if program_files:
-            paths.append(Path(program_files) / "Python312" / "python.exe")
+            roots.append(Path(program_files))
+        for root in roots:
+            paths.extend(sorted(root.glob("Python3*/python.exe")))
         paths.append(Path(r"C:\Python312\python.exe"))
     else:
         for value in ("/usr/bin/python3.12", "/usr/local/bin/python3.12"):
             paths.append(Path(value))
     return paths
+
+
+def specified_python(value: str | Path, root: Path = ROOT) -> PythonCandidate:
+    path = Path(value).expanduser()
+    if path.is_dir():
+        options = [python_in_prefix(path), path / "Scripts/python.exe", path / "bin/python"]
+        path = next((p for p in options if p.is_file()), options[0])
+    if path.name.lower() == "pythonw.exe":
+        path = path.with_name("python.exe")
+    path = path.absolute()
+    for executable, name in ((venv_python(root), "venv"), (runtime_python(root), "runtime")):
+        if _normalized_path(path) == _normalized_path(executable):
+            return PythonCandidate(path, name)
+    return PythonCandidate(path, "explicit")
 
 
 def discover_python_candidates(
@@ -769,27 +819,22 @@ def discover_python_candidates(
     def add(path: str | Path | None, source: str) -> None:
         if path:
             candidate = Path(path).expanduser()
+            if candidate.name.lower() == "pythonw.exe" and candidate.with_name("python.exe").is_file():
+                candidate = candidate.with_name("python.exe")
             if candidate.is_file():
                 if _normalized_path(candidate) == _normalized_path(venv_python(root)):
                     source = "venv"
                 items.append(PythonCandidate(candidate, source))
 
     if explicit:
-        explicit_path = Path(explicit).expanduser()
-        if explicit_path.is_dir():
-            options = [
-                python_in_prefix(explicit_path),
-                explicit_path / "Scripts" / "python.exe",
-                explicit_path / "bin" / "python",
-            ]
-            chosen = next((path for path in options if path.is_file()), options[0])
-            add(chosen, "explicit")
-        else:
-            add(explicit_path, "explicit")
+        selected = specified_python(explicit, root)
+        add(selected.path, selected.source)
     add(venv_python(root), "venv")
     add(runtime_python(root), "runtime")
     add(current or sys.executable, "current")
     if include_external:
+        if os.environ.get("VIRTUAL_ENV"):
+            add(Path(os.environ["VIRTUAL_ENV"]) / ("Scripts/python.exe" if os.name == "nt" else "bin/python"), "path")
         for path in py_launcher_paths(which=which, run=run):
             add(path, "py-launcher")
         for path in conda_python_paths(which=which, run=run):
@@ -815,6 +860,10 @@ def _python_subprocess_env(python: str | Path) -> dict[str, str]:
     env.pop("TCL_LIBRARY", None)
     env.pop("TK_LIBRARY", None)
     executable = Path(python)
+    if os.name == 'nt':
+        prefix = executable.parent
+        if (prefix / "Library" / "bin").is_dir():
+            env["PATH"] = os.pathsep.join((str(prefix), str(prefix / "Library" / "bin"), env.get("PATH", "")))
     runtime = executable.parent
     if not (runtime / "tcl" / "tcl8.6").is_dir():
         runtime = None
@@ -838,12 +887,12 @@ def _python_subprocess_env(python: str | Path) -> dict[str, str]:
     return env
 
 
-def probe_python(python: Path, *, run=run_hidden) -> PythonProbe:
+def probe_python(python: Path, *, run=run_hidden, isolated=True) -> PythonProbe:
     executable = Path(python)
     env = _python_subprocess_env(executable)
     try:
         completed = run(
-            [str(executable), "-E", "-B", "-X", "utf8", "-c", PYTHON_PROBE],
+            [str(executable), "-E", "-B", "-X", "utf8", *(["-s"] if isolated else []), "-c", PYTHON_PROBE, str(APP_DIR)],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=90, env=env,
         )
@@ -877,6 +926,7 @@ def probe_python(python: Path, *, run=run_hidden) -> PythonProbe:
                 for key, value in (data.get("sshImportErrors") or {}).items()
             },
             tkinter=bool(data.get("tkinter")),
+            tkinter_error=str(data.get("tkinterError") or ""),
             venv_ok=bool(data.get("venv")),
             ensurepip_ok=bool(data.get("ensurepip")),
             pip_ok=bool(data.get("pip")),
@@ -884,6 +934,11 @@ def probe_python(python: Path, *, run=run_hidden) -> PythonProbe:
             cuda_available=bool(data.get("cudaAvailable")),
             cuda_devices=[str(value) for value in (data.get("cudaDevices") or [])],
             torch_error=str(data.get("torchError") or ""),
+            cuda_error=str(data.get("cudaError") or ""),
+            inference_ok=bool(data.get("inferenceOk")),
+            torch_file=str(data.get("torchFile") or ""),
+            isolated=isolated,
+            user_torch=bool(data.get("userTorch")),
         )
     except (IndexError, TypeError, ValueError, json.JSONDecodeError) as exc:
         return PythonProbe(executable=executable, error=f"环境探测输出无效：{exc}")
@@ -1112,7 +1167,7 @@ def evaluate_torch(
     gpu_name = nvidia[0] if nvidia else ""
     if probe.torch_error:
         return TorchStatus(
-            "broken", f"PyTorch 无法导入：{probe.torch_error}",
+            "broken", f"PyTorch 导入或推理失败：{probe.torch_error}",
             ready=False, needs_install=True,
         )
     if not torch_version:
@@ -1125,7 +1180,8 @@ def evaluate_torch(
         return TorchStatus(
             "needs-cpu", "尚未安装 PyTorch", ready=False, needs_install=True,
         )
-    if not compatible_version("torch", torch_version, expected):
+    # Pins constrain installs. A real model forward pass validates other existing builds.
+    if not probe.inference_ok and not compatible_version("torch", torch_version, expected):
         if nvidia and not force_cpu:
             return TorchStatus(
                 "needs-cuda",
@@ -1147,7 +1203,7 @@ def evaluate_torch(
         if not probe.cuda_available:
             return TorchStatus(
                 "driver",
-                f"已安装 CUDA 版 PyTorch（CUDA {probe.torch_cuda}），但 CUDA 当前不可用；请更新 NVIDIA 驱动",
+                f"CUDA {probe.torch_cuda} 不可用：" + (probe.cuda_error or "请检查显卡驱动"),
                 ready=False, needs_install=False,
             )
         devices = "、".join(probe.cuda_devices) or gpu_name or "CUDA 显卡"
@@ -1217,13 +1273,18 @@ def inspect_environment(
     probe: PythonProbe | None = None, nvidia_adapters: list[str] | None = None,
     node_info=_UNSET, npm_info=_UNSET, run=run_hidden,
 ) -> Inspection:
-    if python is None or python_source is None:
+    if python is None:
         python, python_source = candidate_python(root)
+    elif python_source is None:
+        selected = specified_python(python, root)
+        python, python_source = selected.path, selected.source
     python = Path(python)
     if probe is None:
         probe = probe_python(python, run=run)
     if nvidia_adapters is None:
         nvidia_adapters = detect_nvidia(run=run)
+    if probe.inference_ok and probe.cuda_available and not nvidia_adapters:
+        nvidia_adapters = probe.cuda_devices or ["CUDA"]
     cpu_requirements = parse_requirements(CPU_REQUIREMENTS)
     cuda_requirements = (
         parse_requirements(CUDA_REQUIREMENTS)
@@ -1239,6 +1300,8 @@ def inspect_environment(
     if probe.torch_error:
         installed.pop("torch", None)
     missing = missing_packages(installed, expected)
+    if probe.inference_ok:
+        missing = [name for name in missing if name not in CORE_PACKAGE_NAMES]
     if (torch.needs_install or torch.code in ("broken", "wrong-version")) and "torch" not in missing:
         missing.append("torch")
     for name in SSH_PACKAGE_NAMES:
@@ -1285,6 +1348,10 @@ def _inspect_candidates(
         if not path.is_file():
             continue
         probe = probe_python(path, run=run)
+        if probe.user_torch and not probe.inference_ok and candidate.source != "venv":
+            user = probe_python(path, run=run, isolated=False)
+            if user.inference_ok or not probe.packages.get("torch"):
+                probe = user
         inspections.append(inspect_environment(
             root=root,
             force_cpu=force_cpu,
@@ -1362,6 +1429,9 @@ def select_environment(
     if ready is not None:
         return ready, inspections
     for inspection in inspections:
+        if inspection.local_ok:
+            return inspection, inspections
+    for inspection in inspections:
         if (inspection.python_source == "venv" and inspection.python_ok
                 and inspection.tkinter_ok
                 and (inspection.core_package_ok or inspection.has_core_packages)):
@@ -1397,20 +1467,45 @@ def select_environment(
 
 def launch_interpreter(
     python: str | Path, *, source: str = "venv", root: Path = ROOT,
+    probe: PythonProbe | None = None, cpu: bool = False,
 ) -> int:
     python = Path(python)
     executable = pythonw_for(python)
-    env = dict(os.environ)
+    env = _python_subprocess_env(python)
     for name in ("PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP"):
         env.pop(name, None)
     runtime = root / "runtime"
     if uses_runtime_tcl(python, source=source, root=root):
         env["TCL_LIBRARY"] = str(runtime / "tcl" / "tcl8.6")
         env["TK_LIBRARY"] = str(runtime / "tcl" / "tk8.6")
+    extra = []
+    if cpu:
+        env["CUDA_VISIBLE_DEVICES"] = "-1"
+    if probe and version_matches(probe.version):
+        ssh = runtime / "gpu-ssh"
+        if ssh.is_dir() and not uses_runtime_tcl(python, source=source, root=root):
+            extra.append(str(ssh))
+    if env.get("QIXI_GPU_LAUNCH") == "1":
+        triton = runtime / "gpu-triton"
+        cc = triton / "triton/runtime/tcc/tcc.exe"
+        if (not cpu and probe and probe.cuda_available and version_matches(probe.version)
+                and base_version(probe.packages["torch"]).startswith("2.8.")
+                and cc.is_file() and env.get("QIXI_TRITON") != "0"):
+            extra.append(str(triton))
+            env.update(CC=str(cc), CUDA_PATH=str(triton / "triton/backends/nvidia"),
+                       TRITON_CACHE_DIR=str(root / "work/triton-cache"), QIXI_TRITON="1")
+            env.setdefault("QIXI_SELFPLAY_ACTORS", "4")
+        else:
+            env["QIXI_TRITON"] = "0"
+    command = [str(executable), "-E", "-B", "-X", "utf8"]
+    if probe and probe.isolated:
+        command.append("-s")
+    if extra:
+        # Keep -E even when project-local optional packages are used.
+        command.extend(["-c", "import sys,runpy;sys.path[1:1]=" + repr(extra)
+                        + ";runpy.run_path('desk.py',run_name='__main__')"])
     else:
-        env.pop("TCL_LIBRARY", None)
-        env.pop("TK_LIBRARY", None)
-    command = [str(executable), "-E", "-B", "-X", "utf8", "desk.py"]
+        command.append("desk.py")
     options = {
         "cwd": str(root / "app"),
         "env": env,
@@ -1449,6 +1544,7 @@ def uses_runtime_tcl(
 def launch_app(inspection: Inspection, *, root: Path = ROOT) -> int:
     return launch_interpreter(
         inspection.python, source=inspection.python_source, root=root,
+        probe=inspection.probe, cpu=inspection.force_cpu or not inspection.use_cuda,
     )
 
 
@@ -1563,6 +1659,10 @@ def build_install_plan(
     if inspection.use_cuda and not CUDA_REQUIREMENTS.is_file():
         return [], "缺少 requirements-cuda.txt；NVIDIA 版无法准备 CUDA 依赖，请恢复发布包或改用 CPU 版。"
     requirements = CUDA_REQUIREMENTS if inspection.use_cuda else CPU_REQUIREMENTS
+    if inspection.required_ok:
+        return [], ""
+    if inspection.probe.version and not version_matches(inspection.probe.version):
+        return [], "自动安装仅支持 Python 3.12。请选择已通过推理验证的环境，或使用随包 3.12 安装。"
     if inspection.python_source == "venv":
         if not inspection.python_ok:
             return [], "项目 .venv 的 Python 不是 3.12；请将 .venv 移到回收站后重新运行 py -3.12 -B -X utf8 tools/check_env.py --install。"
@@ -1591,8 +1691,6 @@ def build_install_plan(
             if ssh_command:
                 commands.append(ssh_command)
         return [command for command in commands if command], ""
-    if inspection.required_ok:
-        return [], ""
     if inspection.python_source == "runtime" and not inspection.install_base_ok:
         return [], "随包轻量运行环境缺少 Tcl/Tk、venv 或 ensurepip；请补齐 runtime 后重新构建，或安装 CPython 3.12。"
     if version_matches(inspection.probe.version) and not inspection.probe.tkinter:
@@ -1601,6 +1699,7 @@ def build_install_plan(
     reuse_external_core = bool(
         inspection.core_package_ok
         and inspection.python_source != "venv"
+        and not (inspection.probe.inference_ok and not inspection.probe.isolated)
         and inspection.python_ok and inspection.tkinter_ok
     )
     if target.is_file():
@@ -1623,6 +1722,8 @@ def build_install_plan(
                     commands.append(ssh_command)
                 return commands, ""
             existing_missing = missing_packages(existing.packages, inspection.expected)
+            if existing.inference_ok:
+                existing_missing = [name for name in existing_missing if name not in CORE_PACKAGE_NAMES]
             core_missing, ssh_missing = _missing_by_group(existing_missing)
             existing_torch = evaluate_torch(
                 existing, inspection.nvidia, parse_requirements(CPU_REQUIREMENTS),
@@ -1729,12 +1830,14 @@ def render_report(
                    f"{inspection.python}（{source_label}）")
         else:
             status("缺失", f"Python {version}",
-                   f"需要 CPython 3.12；当前 {inspection.python}（{source_label}）")
+                   f"复用需 Python 3.10+ 并通过推理验证，自动安装需 3.12；当前 {inspection.python}（{source_label}）")
         status("完成" if inspection.tkinter_ok else "缺失", "Tcl/Tk",
                "tkinter 可用" if inspection.tkinter_ok else "当前 Python 缺少 tkinter")
         if inspection.python_source not in ("venv", "runtime") and inspection.python_ok:
             status("提示", "解释器复用",
-                   f"复用本机 Python 3.12（{source_label}），不修改该环境")
+                   f"复用本机 Python {version}（{source_label}），不修改该环境")
+    if inspection.probe.torch_file:
+        status("提示", "实际 PyTorch", inspection.probe.torch_file)
     if candidate_count and candidate_count > 1:
         status("提示", "候选环境", f"共发现 {candidate_count} 个候选解释器，已选择上述环境")
 
@@ -1872,17 +1975,21 @@ def main(argv=None) -> int:
         write_external_runtime_layer(Path(sys.prefix), source_probe)
         return 0
     explicit = args.python or os.environ.get("QIXI_PYTHON")
+    candidates = None
     if explicit:
-        explicit_path = Path(explicit).expanduser()
-        if not explicit_path.exists():
+        candidate = specified_python(explicit)
+        candidates = [candidate]
+        if not candidate.path.is_file():
             print(f"指定的 Python 解释器不存在：{explicit}", file=sys.stderr)
             return 1
     inspection, candidates = select_environment(
-        explicit=explicit, force_cpu=args.cpu,
+        explicit=explicit, candidates=candidates, force_cpu=args.cpu,
         check_dev_tools=not args.launch,
     )
     if args.launch:
-        if inspection.launch_ok:
+        if inspection.launch_ok or inspection.local_ok:
+            if not inspection.launch_ok:
+                print("SSH 组件未就绪，仅启动本地功能。", file=sys.stderr)
             try:
                 launch_app(inspection)
             except OSError as exc:

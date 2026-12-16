@@ -234,6 +234,7 @@ class FirstRunTests(unittest.TestCase):
             pythonw.with_name("python.exe"), source="venv", root=folder, edition="cpu",
         )
         self.assertTrue(marker.read_bytes().startswith(b"\xff\xfe"))
+        self.assertFalse(Path(marker.read_text(encoding="utf-16").splitlines()[0]).is_absolute())
         path, mode = first_run.read_launcher_marker(folder)
         self.assertEqual(Path(path), pythonw.resolve())
         self.assertEqual(mode, "runtime-tcl")
@@ -245,6 +246,84 @@ class FirstRunTests(unittest.TestCase):
         path, mode = first_run.read_launcher_marker(folder)
         self.assertEqual(Path(path), external.resolve())
         self.assertEqual(mode, "default")
+
+    def test_explicit_gpu_override_wins_over_cache_and_works_for_other_names(self):
+        folder, data = self.make_repo_files()
+        first_run.write_launcher_marker(data["runtime"], source="runtime", root=folder)
+        manual = folder / "深度学习 11" / "python.exe"
+        manual.parent.mkdir()
+        manual.touch()
+        app = object.__new__(first_run.FirstRunApp)
+        app.root_dir, app.choose = folder, False
+        app.explicit = str(manual.with_name("pythonw.exe"))
+        events = queue.Queue()
+        with patch.object(check_env, "select_environment", return_value=(None, [])) as select:
+            app._detect_worker(False, events)
+        self.assertEqual(events.get_nowait()[0], "ok")
+        self.assertEqual(select.call_args.kwargs["candidates"][0].path, manual)
+
+    def test_saved_local_cpu_is_rechecked_and_replaced_when_broken(self):
+        folder, data = self.make_repo_files()
+        first_run.write_launcher_marker(data["runtime"], source="runtime", root=folder,
+                                        local_only=True, force_cpu=True)
+        ready = self.inspect(folder, {"numpy": "1.26.4", "torch": "2.5.0+cpu"}, force_cpu=True)
+        ready.probe.inference_ok = True
+        broken = self.inspect(folder, {})
+        app = object.__new__(first_run.FirstRunApp)
+        app.root_dir, app.choose, app.explicit = folder, False, None
+        events = queue.Queue()
+        with patch.dict(first_run.os.environ, {"QIXI_GPU_LAUNCH": "0"}), patch.object(
+            check_env, "select_environment",
+            side_effect=[(ready, [ready]), (broken, [broken]), (ready, [broken, ready])],
+        ) as select:
+            app._detect_worker(False, events)
+            self.assertEqual(events.get_nowait(), ("saved", ready))
+            self.assertTrue(select.call_args.kwargs["force_cpu"])
+            app._detect_worker(False, events)
+            self.assertEqual(events.get_nowait(), ("ok", ready, [broken, ready]))
+            self.assertIsNone(select.call_args.kwargs["candidates"])
+
+    def test_picker_identifies_local_environment_and_uses_selected_python(self):
+        folder, _ = self.make_repo_files()
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        app = object.__new__(first_run.FirstRunApp)
+        app.root, app.edition, app.force_cpu = root, "auto", False
+        ready = self.inspect(folder, {"numpy":"1.26.4", "torch":"2.5.0+cpu"})
+        ready.probe.inference_ok = True
+        broken = self.inspect(folder, {})
+        app.candidates = [broken, ready]
+        app.show_candidates(ready)
+        root.update_idletasks()
+        def children(widget):
+            for w in widget.winfo_children():
+                yield w
+                yield from children(w)
+        widgets = list(children(root))
+        tree = next(w for w in widgets if w.winfo_class() == "Treeview")
+        self.assertEqual(tree.set("1", "status"), "仅本地可用")
+        self.assertEqual(tree.set("0", "status"), "未通过")
+        use = next(w for w in widgets if w.winfo_class() == "TButton" and w.cget("text") == "使用此环境")
+        with patch.object(app, "finish_ready") as finish:
+            use.invoke()
+            finish.assert_called_once_with(ready)
+
+    def test_switching_cpu_reuses_inference_and_keeps_selection(self):
+        folder, _ = self.make_repo_files()
+        cpu = self.inspect(folder, {"numpy": "1.26.4", "torch": "2.5.0+cpu"}, nvidia=["RTX"])
+        cpu.probe.inference_ok = True
+        app = object.__new__(first_run.FirstRunApp)
+        app.force_cpu = False
+        app.candidates = [self.inspect(folder, {}), cpu]
+        self.assertFalse(cpu.local_ok)
+        with patch.object(app, "show_candidates") as show, patch.object(check_env, "probe_python") as probe:
+            app.switch_device(1)
+            self.assertTrue(app.candidates[1].local_ok)
+            show.assert_called_once_with(app.candidates[1])
+            app.switch_device(1)
+            self.assertFalse(app.candidates[1].local_ok)
+            probe.assert_not_called()
 
     def test_pip_progress_parser_and_status_lines(self):
         self.assertEqual(

@@ -1,4 +1,4 @@
-"""首次启动棋习时检测环境、按需安装依赖并写入免检测启动标记。"""
+"""探测可用环境，按需安装依赖，优先复验上次选择的解释器。"""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import threading
 import tkinter as tk
 from dataclasses import dataclass, field
 from pathlib import Path
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -187,6 +187,7 @@ def load_release_profile(root: Path = ROOT) -> dict[str, object]:
 
 def write_launcher_marker(
     python: str | Path, *, source: str, root: Path = ROOT, edition: str = "auto",
+    local_only: bool = False, force_cpu: bool = False,
 ) -> Path:
     executable = check_env.pythonw_for(python)
     mode = "runtime-tcl" if check_env.uses_runtime_tcl(
@@ -196,13 +197,23 @@ def write_launcher_marker(
         executable_text = str(Path(executable).resolve())
     except OSError:
         executable_text = str(executable.absolute())
+    resolved = Path(executable_text)
+    if resolved.is_relative_to(Path(root).resolve()):
+        executable_text = str(resolved.relative_to(Path(root).resolve()))
     content = f"{executable_text}\r\n{mode}\r\n{edition}\r\n"
+    if local_only or force_cpu:
+        content += ("local" if local_only else "full") + ("-cpu" if force_cpu else "") + "\r\n"
     marker = Path(root) / MARKER_NAME
     marker.write_bytes(content.encode("utf-16"))
     return marker
 
 
 def read_launcher_marker(root: Path = ROOT) -> tuple[str, str] | None:
+    preference = _launcher_preference(root)
+    return preference[:2] if preference else None
+
+
+def _launcher_preference(root: Path) -> tuple[str, str, str] | None:
     marker = Path(root) / MARKER_NAME
     try:
         data = marker.read_bytes()
@@ -215,7 +226,12 @@ def read_launcher_marker(root: Path = ROOT) -> tuple[str, str] | None:
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     if len(lines) < 2:
         return None
-    return lines[0], lines[1]
+    executable = Path(lines[0])
+    if not executable.is_absolute():
+        executable = (root / executable).resolve()
+        if not executable.is_relative_to(root.resolve()):
+            return None
+    return str(executable), lines[1], lines[3] if len(lines) >= 4 else ""
 
 
 def strip_ansi(text: str) -> str:
@@ -701,6 +717,11 @@ class FirstRunApp:
         self.root_dir = Path(root_dir)
         self.edition = str(profile["edition"])
         self.force_cpu = self.edition == "cpu"
+        self.choose = os.environ.get("QIXI_SELECT_PYTHON") == "1"
+        self.explicit = os.environ.get("QIXI_PYTHON")
+        if os.environ.get("QIXI_GPU_LAUNCH") == "1":
+            self.explicit = os.environ.get("QIXI_CUDA_PYTHONW") or self.explicit
+        self.candidates = []
         self.exit_code = 1
         self.events: queue.Queue = queue.Queue()
         self.worker: InstallWorker | None = None
@@ -717,7 +738,7 @@ class FirstRunApp:
         self.root.after(100, self.detect)
 
     def _configure_window(self) -> None:
-        self.root.title("棋习 · 首次启动")
+        self.root.title("棋习 · 运行环境")
         width, height, x, y = initial_window_geometry(
             self.root.winfo_screenwidth(), self.root.winfo_screenheight(),
         )
@@ -785,7 +806,7 @@ class FirstRunApp:
         ).pack(fill="x", pady=(0, 10))
         return value
 
-    def _detail_box(self, parent: tk.Widget, text: str) -> None:
+    def _detail_box(self, parent: tk.Widget, text: str) -> tk.Text:
         container = tk.Frame(parent, bg="#fffdf8", highlightthickness=1,
                              highlightbackground="#ded4c5", highlightcolor="#ded4c5")
         container.pack(fill="both", expand=True, pady=(0, 4))
@@ -801,6 +822,7 @@ class FirstRunApp:
         widget.insert("1.0", text)
         widget.configure(state="disabled")
         self.detail_text = None
+        return widget
 
     def _buttons(self, parent: tk.Widget, items: list[tuple[str, object, str]]) -> None:
         row = tk.Frame(parent, bg="#f6f1e8")
@@ -817,7 +839,7 @@ class FirstRunApp:
         frame = self._frame()
         frame.pack(fill="both", expand=True)
         self._buttons(frame, [("退出", self.root.destroy, "quiet")])
-        self._title(frame, f"{EDITION_LABELS[self.edition]} · 首次启动环境检测")
+        self._title(frame, f"{EDITION_LABELS[self.edition]} · 运行环境检测")
         self.status_text = self._message(
             frame, text="正在检测本机 Python 与 PyTorch 环境…",
         )
@@ -837,11 +859,29 @@ class FirstRunApp:
 
     def _detect_worker(self, force_cpu: bool, events: queue.Queue) -> None:
         try:
+            cache = None if self.choose or self.explicit else _launcher_preference(self.root_dir)
+            explicit = self.explicit or (cache[0] if cache else None)
+            if cache and cache[2] and os.environ.get("QIXI_GPU_LAUNCH") != "1":
+                previous = check_env.specified_python(cache[0], self.root_dir)
+                if previous.path.is_file():
+                    saved, _ = check_env.select_environment(
+                        root=self.root_dir, candidates=[previous], check_dev_tools=False,
+                        force_cpu=force_cpu or cache[2].endswith("-cpu"),
+                    )
+                    if saved.launch_ok or (cache[2].startswith("local") and saved.local_ok):
+                        events.put(("saved", saved))
+                        return
+            candidates = None
+            if self.explicit:
+                selected = check_env.specified_python(self.explicit, self.root_dir)
+                if not selected.path.is_file():
+                    raise ValueError(f"找不到指定解释器 {selected.path}")
+                candidates = [selected]
+            elif self.choose:
+                candidates = check_env.discover_python_candidates(self.root_dir, current=sys.executable)
             inspection, inspections = check_env.select_environment(
-                root=self.root_dir,
-                current=sys.executable,
-                force_cpu=force_cpu,
-                check_dev_tools=False,
+                root=self.root_dir, current=sys.executable, explicit=explicit,
+                candidates=candidates, force_cpu=force_cpu, check_dev_tools=False,
             )
             events.put(("ok", inspection, inspections))
         except Exception as exc:
@@ -854,9 +894,21 @@ class FirstRunApp:
             self.root.after(80, self._poll_detection)
             return
         if event[0] == "error":
-            self.show_error("环境检测失败", event[1])
+            self.show_message("环境检测失败", event[1],
+                              [("手动选择", self.select_file), ("重新检测", self.rescan)])
+            return
+        if event[0] == "saved":
+            self.finish_ready(event[1])
             return
         _, inspection, inspections = event
+        self.candidates = inspections
+        if self.choose or not inspection.launch_ok:
+            self.show_candidates(inspection)
+            return
+        self.show_inspection(inspection)
+
+    def show_inspection(self, inspection):
+        inspections = [inspection]
         self.last_inspection = inspection
         plan = make_setup_plan(
             inspection,
@@ -874,6 +926,121 @@ class FirstRunApp:
             return
         self.show_plan(plan)
 
+    def select_file(self):
+        name = filedialog.askopenfilename(parent=self.root, title="选择 Python 解释器",
+                                          filetypes=[("Python", ("python.exe", "pythonw.exe"))])
+        if name:
+            self.explicit = name
+            self.choose = True
+            self.detect()
+
+    def rescan(self):
+        self.explicit = None
+        self.choose = True
+        self.detect()
+
+    def switch_device(self, index: int) -> None:
+        # 每次探测都包含 CPU 和可用的 CUDA 推理，切换算力只需重新判定。
+        self.force_cpu = not self.force_cpu
+        self.candidates = [
+            check_env.inspect_environment(
+                root=item.root, force_cpu=self.force_cpu,
+                python=item.python, python_source=item.python_source,
+                probe=item.probe, nvidia_adapters=item.nvidia, node_info=None, npm_info=None,
+            )
+            for item in self.candidates
+        ]
+        self.show_candidates(self.candidates[index])
+
+    def show_candidates(self, preferred):
+        self._clear()
+        frame = self._frame()
+        frame.pack(fill="both", expand=True)
+        self._title(frame, "选择 Python 运行环境")
+        pane = tk.Frame(frame, bg="#f6f1e8")
+        pane.pack(fill="x", pady=(0, 10))
+        table = ttk.Treeview(pane, columns=("python", "torch", "device", "status"),
+                             show="headings", selectmode="browse", height=7)
+        for key, title, width in (("python", "Python", 95), ("torch", "PyTorch", 150),
+                                  ("device", "算力", 95), ("status", "检测结果", 200)):
+            table.heading(key, text=title)
+            table.column(key, width=width, minwidth=65)
+        scroll = ttk.Scrollbar(pane, orient="vertical", command=table.yview)
+        table.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        table.pack(fill="x")
+        details = self._detail_box(frame, "")
+        for i, item in enumerate(self.candidates):
+            p = item.probe
+            status = ("可用" if item.launch_ok else "仅本地可用" if item.local_ok else
+                      "可切换 CPU" if p.inference_ok and item.tkinter_ok and not item.torch.ready
+                      else "未通过")
+            table.insert("", "end", iid=str(i), values=(
+                ".".join(map(str, p.version or ())) or "未知",
+                p.packages.get("torch", "未知" if p.error else "未安装"),
+                "CUDA" if item.torch.code == "cuda" else "CPU" if p.inference_ok else "—", status))
+
+        def selected():
+            return self.candidates[int(table.selection()[0])]
+
+        def refresh(event=None):
+            if not table.selection():
+                return
+            item = selected()
+            p = item.probe
+            lines = [str(item.python)]
+            if p.torch_file:
+                lines.append(p.torch_file)
+            if p.error:
+                lines.append(p.error)
+            elif not p.version or p.version[:2] < check_env.MIN_RUNTIME:
+                lines.append("需要 Python 3.10 或以上，自动安装使用 3.12。")
+            elif not p.tkinter:
+                lines.append(p.tkinter_error or "缺少 Tkinter。")
+            else:
+                lines.append(item.torch.message)
+                if not item.models_ok or not item.ui_bundle_ok:
+                    lines.append("请检查内置模型和界面文件。")
+                if item.local_ok and not item.launch_ok:
+                    lines.append("SSH 依赖未通过检查，可直接使用本地功能。")
+                    lines.extend(f"{name}: {error}" for name, error in p.ssh_import_errors.items())
+            details.configure(state="normal")
+            details.delete("1.0", "end")
+            details.insert("1.0", "\n".join(lines))
+            details.configure(state="disabled")
+            if item.local_ok and not item.launch_ok and check_env.version_matches(p.version):
+                ssh.pack(side="right", padx=2)
+            else:
+                ssh.pack_forget()
+            main.configure(text="使用此环境" if item.launch_ok or item.local_ok else "查看处理方案")
+
+        def use():
+            if table.selection():
+                item = selected()
+                if item.launch_ok or item.local_ok:
+                    self.finish_ready(item)
+                else:
+                    self.show_inspection(item)
+
+        row = tk.Frame(frame, bg="#f6f1e8")
+        row.pack(side="bottom", fill="x", before=pane)
+        ssh = ttk.Button(row, text="配置 SSH", style="Quiet.TButton",
+                         command=lambda: self.show_inspection(selected()))
+        main = ttk.Button(row, command=use, style="Qixi.TButton")
+        main.pack(side="right")
+        buttons = [("手动选择", self.select_file), ("重新检测", self.rescan)]
+        if self.edition != "cpu":
+            buttons.append(("自动算力" if self.force_cpu else "以 CPU 检测",
+                            lambda: self.switch_device(int(table.selection()[0]))))
+        for text, action in buttons:
+            ttk.Button(row, text=text, command=action, style="Quiet.TButton").pack(side="left", padx=3)
+        table.bind("<<TreeviewSelect>>", refresh)
+        table.bind("<Return>", lambda event: use())
+        idx = str(self.candidates.index(preferred))
+        table.selection_set(idx)
+        table.see(idx)
+        refresh()
+
     def show_plan(self, plan: SetupPlan) -> None:
         self._clear()
         frame = self._frame()
@@ -888,6 +1055,7 @@ class FirstRunApp:
             buttons.insert(0, (label, lambda: self.start_install(plan), "primary"))
         elif plan.error:
             buttons.insert(0, ("重新检测", lambda: self.detect(self.force_cpu), "quiet"))
+        buttons.append(("选择环境", self.rescan, "quiet"))
         self._buttons(frame, buttons)
         self._title(frame, plan.headline)
         self.status_text = self._message(frame, text=plan.summary)
@@ -903,9 +1071,9 @@ class FirstRunApp:
         if plan.error:
             details.append("无法自动安装：" + plan.error)
         if plan.ready:
-            details.append("启动成功后会记录本机环境，下次直接打开棋习，不再重复检测。")
+            details.append("启动成功后记录所选解释器，下次优先验证。")
         elif plan.commands:
-            details.append("安装成功后会自动启动棋习；下次双击启动将直接打开，不再重复检测。")
+            details.append("安装成功后会自动启动棋习，下次优先验证所选解释器。")
         self._detail_box(frame, "\n\n".join(details) or "没有需要处理的问题。")
 
     def _continue_ready(self) -> None:
@@ -921,6 +1089,8 @@ class FirstRunApp:
                     source=inspection.python_source,
                     root=self.root_dir,
                     edition=self.edition,
+                    local_only=not inspection.launch_ok,
+                    force_cpu=inspection.force_cpu and self.edition != "cpu",
                 )
             except OSError:
                 pass

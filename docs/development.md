@@ -17,9 +17,9 @@ py -3.12 -B -X utf8 tools/check_env.py
 py -3.12 -B -X utf8 tools/check_env.py --install
 ```
 
-`tools/check_env.py` 按显式指定（`--python` 或 `QIXI_PYTHON`）、项目 `.venv`、随包 `runtime`、当前解释器、`py --list-paths`、Conda 环境、uv 环境和 PATH/常见安装位置的顺序发现 Python 3.12。外部环境只读检测和复用，不会向 Conda 或全局 Python 安装包；默认只报告缺失项，加 `--install` 或按提示确认后才在项目 `.venv` 补齐 Python 依赖。仓库存在 `runtime/wheelhouse/paramiko/` 时，Paramiko 及传递依赖使用 `pip --no-index --find-links runtime/wheelhouse/paramiko` 离线安装到 `.venv`；发布包缺少或不匹配锁定 wheel 会直接报错，不会回退到联网安装。选定环境中 Paramiko 及依赖版本兼容且实际可导入时直接复用；缺失、版本不兼容或导入失败时离线安装到 `.venv`，安装后验证实际导入，失败则以完整随包 SSH 依赖栈强制覆盖。未检测到 NVIDIA 显卡时使用 `requirements.txt` 的 CPU 版 PyTorch；检测到 NVIDIA 显卡但当前只有 CPU 版 PyTorch 时提示安装 `requirements-cuda.txt` 的 CUDA 版（首次下载约 2.34 GB）；已有可用 CUDA 版与显卡驱动时只读复用。NVIDIA 驱动异常时提示更新驱动，可加 `--cpu` 强制按 CPU 检测。Paramiko 不可用时不会写就绪标记直接进入应用。仓库内已提交的 `app/ui/glisse-controls.js` 可直接运行，不需要先安装 `node_modules`。
+`tools/check_env.py` 可通过 `--python` 或 `QIXI_PYTHON` 指定解释器。自动发现包括项目 `.venv`、随包 `runtime`、当前解释器、Windows `py`、Conda、uv 及 PATH。既有 Python 3.10+ 环境通过 Tk、应用模块导入、内置第 200 轮权重加载、NumPy 转换和 15×15 预测检查后可复用。CUDA 另做设备推理。先以 `-E -s` 排除用户包干扰，必要时再验证用户目录安装的 PyTorch，实际启动保持同样的隔离参数。SSH 依赖按锁文件与实际导入结果单独判定。自动安装和外部依赖层限定 Python 3.12，安装到项目 `.venv`，不修改外部解释器。`--cpu` 可强制按 CPU 检测。
 
-发布包首次启动由 `tools/first_run.py` 负责图形引导：窗口按屏幕大小居中显示，操作按钮固定在底部，检测说明较长时在内部滚动；环境探测子进程在 Windows 下通过 `CREATE_NO_WINDOW` 隐藏控制台。引导显示检测进度，复用本机可用且兼容的 Python/PyTorch/Paramiko 环境；缺少依赖时展示缺失项、安装位置和预计下载量，用户确认后自动在项目 `.venv` 安装，并通过 pip 的 raw 进度输出动态显示当前文件进度、阶段进度与离线 wheel 准备情况。仅缺 Paramiko 时整条安装链路不访问网络；只缺 PyTorch 时才联网。安装完成后会先对目标 `.venv` 实际导入验证 Paramiko 及依赖，失败时用随包完整 SSH 依赖栈强制覆盖并重新验证，再验证 Python 与 PyTorch；成功写入 UTF-16 编码的 `.qixi-launcher.txt`（解释器路径、`runtime-tcl` 或 `default` 模式、版本标识）。`启动棋习.vbs` 与 `备用启动.cmd` 在标记有效时直接启动 `app/desk.py`，不再执行任何环境检测；标记不存在或解释器路径失效时才重新进入首次引导。
+`tools/first_run.py` 在后台检测。双击 `备用启动.cmd` 可列出候选项、查看具体失败原因、选择文件或重新检测。普通和 GPU 入口共用该流程，GPU 入口优先采用 `QIXI_CUDA_PYTHONW`。用户可选择仅本地可用的环境，或在符合条件的 3.12 环境中查看 SSH 安装计划。确认后才会安装。UTF-16 的 `.qixi-launcher.txt` 记录解释器、Tcl 模式、发布类型及可选的本地或 CPU 选择。项目内路径相对保存，旧绝对路径仍可读取。每次启动优先验证历史选择，失效时重新发现。
 
 `CPU版`固定按 CPU 检测与安装 `requirements.txt`；`NVIDIA版`优先只读复用已有可用 CUDA 环境，显卡存在但只有 CPU PyTorch 时提示安装 CUDA 版，没有 NVIDIA 显卡时提示建议换 CPU 版并允许按 CPU 模式继续，CUDA 驱动不可用时提示更新驱动或切换 CPU 模式。发布包内的轻量 `runtime/` 仅提供 Bootstrap 能力：兼容且可导入的外部环境可直接复用，否则由项目 `.venv` 承载，PyTorch 安装在 `.venv` 或通过受控环境层只读复用外部环境，Paramiko 及依赖从随包 wheel 离线安装到 `.venv` 并做实际导入验证。应用先尝试打开 Edge 的本机窗口，启动失败时使用 Tk。只有修改 `app/ui/components.jsx` 或共享动效源码时，才需要在仓库根目录执行 `npm.cmd --prefix app/ui ci` 安装依赖，再用 `npm.cmd --prefix app/ui run build` 重新生成界面组件。`-B` 禁止写入 `.pyc`，`-X utf8` 启用 Python UTF-8 模式。
 
@@ -80,14 +80,14 @@ py -3.12 -B -X utf8 app/setup_katago.py
 py -3.12 -B tools\build_offline_zip.py --variant all
 ```
 
-只构建某一个版本时可用 `--variant cpu` 或 `--variant nvidia`。输出位于 `dist/`，两个 ZIP 的归档路径、发布标识、权重轮次、ZIP CRC、KataGo、轻量 runtime 能力与缓存排除都会在落盘前校验。包烟测应在干净 Windows 环境解压后启动，分别检查首次检测/复用/自动安装/动态进度/免检测二次启动，以及本地五子棋权重、围棋 KataGo CPU 分析、棋谱存取和报告；CPU 版与 NVIDIA 版需分别验证。单元测试不能代替此烟测。项目协作流程见 [贡献指南](../CONTRIBUTING.md)，源码入口见根目录 [README](../README.md)。`.env.example` 是供人参考的示例文本，程序不会加载 dotenv 或据此自动配置进程环境。界面约定见 [UI 组件](ui-components.md)，模块地图见 [代码索引](ai/INDEX.md)。
+只构建某一个版本时可用 `--variant cpu` 或 `--variant nvidia`。输出位于 `dist/`，两个 ZIP 的归档路径、发布标识、权重轮次、ZIP CRC、KataGo、轻量 runtime 能力与缓存排除都会在落盘前校验。包烟测应在干净 Windows 环境解压后启动，分别检查首次检测/复用/自动安装/动态进度/二次启动复验，以及本地五子棋权重、围棋 KataGo CPU 分析、棋谱存取和报告；CPU 版与 NVIDIA 版需分别验证。单元测试不能代替此烟测。项目协作流程见 [贡献指南](../CONTRIBUTING.md)，源码入口见根目录 [README](../README.md)。`.env.example` 是供人参考的示例文本，程序不会加载 dotenv 或据此自动配置进程环境。界面约定见 [UI 组件](ui-components.md)，模块地图见 [代码索引](ai/INDEX.md)。
 
 ## 常见问题
 
 - `py -3.12` 找不到解释器：安装 64 位 CPython 3.12 并确认 Python Launcher 可见，再运行 `py -3.12 -B -X utf8 tools/check_env.py --install` 创建项目 `.venv`。
 - `tkinter` 导入失败或初始化报 Tcl 错误：检查 Python 安装是否包含 Tcl/Tk；`tools/check_env.py` 会在创建虚拟环境前报告该缺失。源码开发无需复制发布包 `runtime`。
 - PyTorch 或 NumPy 缺失、版本不符，或 NVIDIA 机器仍只有 CPU 版 PyTorch：运行 `py -3.12 -B -X utf8 tools/check_env.py` 查看计划，再用 `--install` 安装到 `.venv`。没有 NVIDIA 显卡时使用 `requirements.txt`，检测到 NVIDIA 显卡时使用 `requirements-cuda.txt`；`--python PATH` 或 `QIXI_PYTHON` 可指定其他位置的 Python 环境；发布包自带的轻量 runtime 不包含 PyTorch。
-- 首次启动没有再次检测或想重新选择环境：删除项目根目录的 `.qixi-launcher.txt`（移到回收站）后重新双击启动即可进入引导；已有 `.venv` 会继续被复用。
+- 想切换解释器时双击 `备用启动.cmd`，可选择 `python.exe` 或 `pythonw.exe`。显式指定路径失效时可手动选择或重新扫描。
 - `npm.cmd` 不存在或 UI 构建找不到依赖：只有修改前端源码时才需要安装 Node 24，然后执行 `npm.cmd --prefix app/ui ci` 与 `npm.cmd --prefix app/ui run build`。运行已提交的界面组件不需要 Node。
 - 浏览器提示未授权或服务无法连接：从 `app/desk.py` 启动正式应用，不要直接双击 `index.html`。本机页面依赖启动时注入的会话令牌和环回服务。
 - `QIXI_LEGACY_UI` 设置后仍开 Edge：确保变量设置在启动 Python 的同一个进程环境中，且值精确为 `1`。
