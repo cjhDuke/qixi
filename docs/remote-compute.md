@@ -26,7 +26,8 @@ for key in /etc/ssh/ssh_host_*_key.pub; do [ -f "$key" ] && ssh-keygen -lf "$key
 ## 任务验证
 
 - 对局与分析同时启用两种棋。围棋先执行简短推理，启动时复核引擎、配置和模型摘要。镜像 GTP 配置只覆盖 numSearchThreads，避免分析线程参数冲突。默认权重直接使用镜像文件；自选围棋权重和五子棋权重按需同步并校验。对局和复盘留在本机。
-- 五子棋检查 CUDA 运算，训练还检查反向传播。训练可指定 9 路或 15 路，远端按同一棋盘尺寸执行自对弈、晋级门禁和评估；训练产物位于远端工作目录的 `app/runs/local-training/`，不自动激活。
+- 五子棋检查 CUDA 运算，训练还检查反向传播。混训可指定 9～15 路，远端按同一尺寸配额执行自对弈、晋级门禁和评估；训练产物位于远端工作目录的 `app/runs/local-training/`，不自动激活。
+- 远端 Linux CUDA 训练会先探测 PyTorch／Triton；探针通过后自动启用 Triton 融合推理、CUDA Graph 与 GPU 端 D4 样本变换，并把 PyTorch CPU 线程数设为 1，与 Windows 本机 CUDA 训练保持一致。Triton 不可用或探针失败时自动回退到 `torch.compile`／融合 FP16 路径，训练室和报告会显示实际 `inferenceBackend` 与 `ratingGraphs`。显式设置 `QIXI_TRITON=0` 可关闭优化，并行搜索仍由工作端按 Linux CPU 配额自动选择。
 - 官方贡献检查 CUDA 模型加载、Linux memfd 和官网 443 端口。在训练室填写已验证邮箱的 katagotraining.org 用户名和密码。HTTP 401 时核对官网账号，403 时检查账号状态或远端网络，429 时稍后重试。官网分配任务和模型，最终上传记录以官网为准。
 
 ## 算力监控

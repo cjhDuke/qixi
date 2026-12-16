@@ -3,6 +3,7 @@ PyTorch 2.5.0+cpu / 2.5.0+cu121，https://pytorch.org/。发布包不直接打�
 远程密码 SSH 使用 Paramiko 5.1.0，https://www.paramiko.org/。CPU版和 NVIDIA版均随包携带 requirements-paramiko.txt 锁定的离线 wheel（paramiko、bcrypt、cryptography、invoke、pynacl、cffi、pycparser）作为兜底；当前选定环境的 Paramiko 及依赖版本兼容且实际导入成功时直接复用，否则离线安装到项目 .venv，并在安装后实际导入验证、失败时以完整随包 SSH 依赖栈覆盖。各组件版本和许可证随安装后的 dist-info 目录提供。
 远端按需安装的 Python 使用 Astral Python Build Standalone，https://github.com/astral-sh/python-build-standalone/；CPython 和其内含组件的许可证见下载包。
 KataGo v1.16.3（CPU / Eigen） https://github.com/lightvector/KataGo/releases/download/v1.16.3/katago-v1.16.3-eigen-windows-x64.zip
+KataGo v1.16.3（CUDA 12.1 / cuDNN 8.9.7，仅 NVIDIA 版） https://github.com/lightvector/KataGo/releases/download/v1.16.3/katago-v1.16.3-cuda12.1-cudnn8.9.7-windows-x64.zip
 围棋预训练模型 https://github.com/lightvector/KataGo/releases/tag/v1.4.5
 五子棋内置权重为第 3、20、80、98、200 轮全卷积模型（第 3 轮为 2026-12-15 00:38 训练的 1594 Elo 权重，第 98 轮为 1694 Elo 权重），可用于 9 路和 15 路。原有训练报告保留历史实验结果。
 离线界面使用 Glisse、React、React DOM 与 Scheduler。随包许可证见 ui/THIRD-PARTY-NOTICES.txt。新版界面使用系统已有 Microsoft Edge 作为窗口宿主。

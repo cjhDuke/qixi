@@ -111,6 +111,17 @@ class ModelDebugTests(unittest.TestCase):
 
 
 class ModelSearchTests(unittest.TestCase):
+    def test_gomoku_default_visits_match_training_and_gate(self):
+        import training_profile
+        import training_rating
+
+        budget = training_profile.GAMEPLAY_VISITS
+        self.assertEqual(budget, 64)
+        self.assertEqual(desk.MODEL_DEBUG_DEFAULTS["gomoku"]["visits"], budget)
+        self.assertEqual(training_profile.CPU_VISITS, budget)
+        self.assertEqual(set(training_profile.GPU_VISITS.values()), {budget})
+        self.assertEqual(training_rating.GATE_VISITS, budget)
+
     def test_katago_request_uses_supported_settings(self):
         engine = KataGo()
         engine.process = SimpleNamespace(stdin=io.StringIO(), stdout=io.StringIO('{"id":"1","moveInfos":[]}\n'))

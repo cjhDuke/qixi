@@ -60,13 +60,14 @@ APP_FILES = (
     "training_rating.py",
     "training_selfplay.py",
     "training_update.py",
+    "triton_fcn.py",
     "compute_metrics.py",
     "web_desk.py",
     "web_host.py",
     "go_analysis.cfg",
     "第三方说明.txt",
 )
-NVIDIA_APP_FILES = ("training_resume.py", "triton_fcn.py")
+NVIDIA_APP_FILES = ("training_resume.py",)
 LAUNCHER_FILES = (
     "启动棋习.vbs",
     "备用启动.cmd",
@@ -135,6 +136,7 @@ KATAGO_FILES = (
     "vcruntime140.dll",
     "vcruntime140_1.dll",
 )
+NVIDIA_KATAGO_FILES = ("katago-cuda.exe",)
 RUNTIME_CORE_FILES = (
     "python.exe",
     "pythonw.exe",
@@ -253,6 +255,7 @@ def _required_files(variant: str = "cpu") -> list[Path]:
     if variant == "nvidia":
         paths += [ROOT / name for name in (*NVIDIA_LAUNCHER_FILES, *NVIDIA_LOCK_FILES)]
         paths += [ROOT / "app" / name for name in NVIDIA_APP_FILES]
+        paths += [ROOT / "app" / "models" / "katago" / name for name in NVIDIA_KATAGO_FILES]
     paths += [ROOT / "app" / "ui" / name for name in UI_FILES]
     paths += [ROOT / "app" / "puzzles" / name for name in PUZZLE_FILES]
     paths += [ROOT / "app" / "models" / "gomoku-checkpoints" / name for name in GOMOKU_WEIGHTS]
@@ -352,6 +355,7 @@ def _source_files(variant: str = "cpu") -> list[Path]:
     if variant == "nvidia":
         fixed += [ROOT / name for name in (*NVIDIA_LAUNCHER_FILES, *NVIDIA_LOCK_FILES)]
         fixed += [ROOT / "app" / name for name in NVIDIA_APP_FILES]
+        fixed += [ROOT / "app/models/katago" / name for name in NVIDIA_KATAGO_FILES]
     fixed += [ROOT / "app/ui" / name for name in UI_FILES]
     fixed += [ROOT / "app/puzzles" / name for name in PUZZLE_FILES]
     fixed += [ROOT / "app/models/gomoku-checkpoints" / name for name in (*GOMOKU_WEIGHTS, "manifest.json")]
@@ -410,7 +414,8 @@ def _wrong_archive_member(name: str, package: str, variant: str) -> str:
     if rel in REMOVED_ARCHIVE_FILES:
         return f"ZIP 不应包含已移除的启动器：{rel}"
     if variant == "cpu":
-        nvidia_only = {"requirements-cuda.txt", "启动棋习-GPU.vbs"}
+        nvidia_only = {"requirements-cuda.txt", "启动棋习-GPU.vbs",
+                       "app/models/katago/katago-cuda.exe"}
         nvidia_only.update(f"app/{name}" for name in NVIDIA_APP_FILES)
         gpu_runtime = (
             len(lower_parts) >= 2

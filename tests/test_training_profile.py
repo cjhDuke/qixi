@@ -86,12 +86,11 @@ class TrainingProfileTests(unittest.TestCase):
 
     def test_search_visits_device_and_interpolation(self):
         net = FCNNetwork(width=8, blocks=1).eval()
-        self.assertEqual(search_visits(None, 9), 32)
-        self.assertEqual(search_visits(net, 15), 32)
+        self.assertEqual(search_visits(None, 9), 64)
+        self.assertEqual(search_visits(net, 15), 64)
         cuda = SimpleNamespace(parameters=lambda: iter([SimpleNamespace(device=SimpleNamespace(type="cuda"))]))
-        expected = {9: 192, 10: 213, 11: 235, 12: 256, 13: 277, 14: 299, 15: 320}
-        for size, visits in expected.items():
-            self.assertEqual(search_visits(cuda, size), visits)
+        for size in range(9, 16):
+            self.assertEqual(search_visits(cuda, size), 64)
 
     def test_move_temperature_interpolation(self):
         expected = {9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12}

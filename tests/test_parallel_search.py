@@ -129,10 +129,14 @@ class ParallelSearchTests(unittest.TestCase):
                 net, positions, inference=inference)
         backend_class.assert_called_once_with(net, 8, inference=inference)
 
-    def test_cpu_inference_keeps_baseline_and_reports_cpu_mode(self):
+    def test_cpu_inference_uses_fused_copy_and_reports_cpu_mode(self):
         net = FCNNetwork(width=4, blocks=1).eval()
-        self.assertIsNone(prepare_training_inference(net))
+        inference = prepare_training_inference(net)
+        self.assertIsNotNone(inference)
+        self.assertEqual(inference.mode, "cpu-fp32-fused")
+        self.assertEqual(training_inference_label(net, inference), "cpu-fp32-fused")
         self.assertEqual(training_inference_label(net), "cpu-fp32")
+        inference.close()
 
     def test_fused_inference_matches_unfused_mixed_outputs(self):
         torch.set_num_threads(1)

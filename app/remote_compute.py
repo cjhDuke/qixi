@@ -273,6 +273,56 @@ def _clean_learning(data, rounds, board, last, board_size=9):
         except (KeyError, TypeError, IndexError):
             return None
 
+    def clean_evaluation(value):
+        if not isinstance(value, dict):
+            return None
+        phase = value.get("phase")
+        completed, total = value.get("completed"), value.get("total")
+        wins, draws, losses = (value.get(key) for key in ("wins", "draws", "losses"))
+        game = value.get("game")
+        if (phase not in ("gate", "seed", "random", "reference")
+                or not integer(completed, 0, MAX_TRAINING_GAMES)
+                or not integer(total, 1, MAX_TRAINING_GAMES)
+                or completed > total
+                or not all(integer(count, 0, total) for count in (wins, draws, losses))
+                or wins + draws + losses != completed
+                or not isinstance(game, dict)):
+            return None
+        number, opening = game.get("number"), game.get("opening")
+        side, turn = game.get("side"), game.get("turn")
+        size = game.get("size")
+        last = game.get("last")
+        ply = game.get("ply")
+        ended = game.get("ended")
+        result = game.get("result")
+        if (not integer(number, 1, total) or not integer(opening, 0, total)
+                or side not in ("black", "white") or turn not in ("black", "white")
+                or size != board_size or type(ended) is not bool
+                or not integer(ply, 0, cells) or ply != sum(point != 0 for point in board)
+                or (last is not None and (not integer(last, 0, cells - 1) or not board[last]))
+                or (ended and result not in ("win", "draw", "loss"))
+                or (not ended and result is not None)):
+            return None
+        return {
+            "phase": phase,
+            "completed": completed,
+            "total": total,
+            "wins": wins,
+            "draws": draws,
+            "losses": losses,
+            "game": {
+                "number": number,
+                "opening": opening,
+                "side": side,
+                "size": size,
+                "last": last,
+                "ply": ply,
+                "turn": turn,
+                "ended": ended,
+                "result": result,
+            },
+        }
+
     if not isinstance(data, dict):
         return None
     try:
@@ -317,6 +367,11 @@ def _clean_learning(data, rounds, board, last, board_size=9):
         example = clean_example(data.get("example"))
         if example is not None:
             cleaned["example"] = example
+        if data.get("evaluation") is not None:
+            evaluation = clean_evaluation(data.get("evaluation"))
+            if evaluation is None:
+                return None
+            cleaned["evaluation"] = evaluation
         return cleaned
     except (TypeError, KeyError):
         return None
@@ -376,8 +431,9 @@ def _clean_learner(data, rounds, metrics, samples, board_size=9, capacity=None):
         if integer(data.get("searchActors"), 0, 64):
             cleaned["searchActors"] = data["searchActors"]
         if data.get("inferenceBackend") in (
-                "cpu-fp32", "cuda-autocast", "cuda-fp16-fused",
-                "cuda-fp16-compile", "mps-fp32"):
+                "cpu-fp32", "cpu-fp32-fused", "cuda-autocast", "cuda-fp16-fused",
+                "cuda-fp16-compile", "cuda-triton-graph",
+                "cuda-triton-bias-graph", "mps-fp32"):
             cleaned["inferenceBackend"] = data["inferenceBackend"]
         return cleaned
     except (KeyError, TypeError):

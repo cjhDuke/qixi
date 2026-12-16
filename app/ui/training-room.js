@@ -34,6 +34,7 @@
     "cuda-triton-bias-graph": "GPU · Triton 大批次融合 + CUDA Graph",
     "cuda-autocast": "GPU · FP16 autocast",
     "cpu-fp32": "CPU · float32",
+    "cpu-fp32-fused": "CPU · FP32 + BN 融合",
     "mps-fp32": "MPS · float32",
   })[value] || (String(value || "").trim() || "—");
   const tabs = {
@@ -119,7 +120,8 @@
     const spent = Math.max(0, (snap.elapsed || 0) - measured.reduce((sum, row) => sum + row.diagnostics.roundSeconds, 0));
     const remaining = running ? Math.max(0, median * (snap.rounds - measured.length) - Math.min(spent, median)) : 0;
     const rating = currentMetric?.rating ?? currentMetric?.elo;
-    const current = savedRound ? "第 " + savedRound + " 轮" + (rating == null ? "权重" : " · " + rating + " Elo") : origin;
+    const current = savedRound ? "第 " + savedRound + " 轮" + (rating == null ? "权重" : " · " + rating + " Elo")
+      : snap.seedName ? "起始模型 · " + snap.seedName : origin;
     const actualDevice = info?.device || metrics.findLast(row => row.diagnostics?.device)?.diagnostics?.device || "";
     const started = Boolean(snap.runId || snap.compute || metrics.length);
     const execution = started ? computeLabel(snap.compute || "本机", actualDevice, snap.location) : "未启动";
@@ -129,6 +131,11 @@
     const parallelActors = Number.isInteger(info?.searchActors)
       ? info.searchActors : lastDiag.searchActors;
     const inferenceBackend = info?.inferenceBackend || lastDiag.inferenceBackend;
+    const evaluation = learn?.evaluation;
+    const evaluationLabel = ({
+      gate:"晋级对弈", seed:"起始模型对照",
+      random:"随机落子基准", reference:"参考模型复测",
+    })[evaluation?.phase] || "模型评估";
     const updateStages = ["save", "evaluate", "complete", "transfer"];
     const updateProgress = Number(learn?.batches) > 0 ? (() => {
       const epochs = Math.max(1, Number(learn.epochs) || 1);
@@ -142,7 +149,9 @@
         Number.isFinite(learn.roundBatch) ? learn.roundBatch : (epoch - 1) * batches + batch);
       return { epoch, epochs, batches, batch, roundBatch, roundBatches, done };
     })() : null;
-    const roundProgress = updateProgress
+    const roundProgress = evaluation
+      ? evaluationLabel + " " + evaluation.completed + " / " + evaluation.total + " 局"
+      : updateProgress
       ? updateProgress.done
         ? "更新已完成 " + updateProgress.roundBatch + " / " + updateProgress.roundBatches + " 批"
         : "第 " + updateProgress.epoch + " / " + updateProgress.epochs + " epoch · " +
@@ -154,7 +163,9 @@
       ? "第 " + updateProgress.epoch + " / " + updateProgress.epochs + " epoch · " +
         updateProgress.batch + " / " + updateProgress.batches + " 批"
       : learn?.stage === "save" ? "写入临时检查点" : "按批次反向传播";
-    const playStageText = learn?.stage === "selfplay" && learn.gameTotal
+    const playStageText = evaluation
+      ? evaluationLabel + " " + evaluation.completed + " / " + evaluation.total + " 局"
+      : learn?.stage === "selfplay" && learn.gameTotal
       ? "自对弈 " + (learn.games || 0) + " / " + learn.gameTotal + " 局" : "搜索与落子中";
     return {
       session: { id: snap.runId, phase:snap.phase, active, played:snap.games ?? null,
@@ -194,7 +205,10 @@
         phaseStep(1, "数据采集", "整理策略与价值目标", "待生成"),
         phaseStep(2, "网络训练", updateStageText, "待训练"),
         phaseStep(3, "暂存权重", "写入临时检查点", "待暂存"),
-        phaseStep(4, "模型评估", "换色对弈与 Elo 评估", "待评估"),
+        phaseStep(4, "模型评估", evaluation
+          ? evaluationLabel + " " + evaluation.completed + " / " + evaluation.total
+            + " 局 · " + evaluation.wins + " 胜 " + evaluation.draws + " 和 " + evaluation.losses + " 负"
+          : "换色对弈与 Elo 评估", "待评估"),
       ],
       compute:[["实际执行设备", execution], ["下次计算位置", nextCompute],
         ["底层设备", actualDevice ? actualDevice.toUpperCase() : "未报告"],
@@ -204,6 +218,7 @@
         ["已完成优化批次", count(info?.updates)], ["优化器学习率", finite(info?.learningRate) ? String(info.learningRate) : "—"],
         ["最近梯度范数", num(last?.gradNorm ?? last?.diagnostics?.gradNorm, 3)],
         ["策略熵（nat）", num(last?.policyEntropy ?? last?.diagnostics?.policyEntropy, 3)],
+        ...(Number.isInteger(info?.cpuThreads) ? [["训练 CPU 线程", info.cpuThreads + " 线程"]] : []),
         ...(Number.isInteger(parallelActors) ? [["搜索并行度",
           parallelActors > 0 ? parallelActors + " 个 actor" : "串行"]] : []),
         ...(inferenceBackend ? [["推理路径", inferenceLabel(inferenceBackend)]] : [])],

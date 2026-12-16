@@ -47,6 +47,23 @@ test("混训概览显示当前训练轮次、epoch 与保留权重轮次的区�
   assert.equal(selfPlay.stages[0].status, "自对弈 40 / 200 局");
 });
 
+test("模型评估阶段概览显示实时对局进度和胜负", () => {
+  const view = adapt("gomoku", {
+    phase: "running", rounds: 3, round: 1, metrics: [],
+    learning: {
+      stage: "evaluate", round: 1, gameTotal: 200,
+      evaluation: {
+        phase: "gate", completed: 3, total: 24, wins: 2, draws: 0, losses: 1,
+        game: { number: 4, size: 9, ply: 18 },
+      },
+    },
+  });
+  assert.ok(view.kpis.some(([label, value]) =>
+    label === "本轮进度" && value === "晋级对弈 3 / 24 局"));
+  assert.equal(view.stages[4].tone, "active");
+  assert.equal(view.stages[4].status, "晋级对弈 3 / 24 局 · 2 胜 0 和 1 负");
+});
+
 test("快速模拟按完整轮次估算剩余时间，保留未晋级的实际得分", () => {
   const view = adapt("gomoku", {
     phase: "running", rounds: 5, elapsed: 90, seedRating: 1500,
@@ -124,6 +141,12 @@ test("Gomoku uses actual optimizer metrics and is compatible with absent worker 
     phase:"running", compute:"worker", metrics:[], learner:{ device:"cpu" },
   });
   assert.deepEqual(remoteCpu.compute[0], ["实际执行设备", "远程 CPU · worker"]);
+  const retainedSeed = adapt("gomoku", {
+    phase: "finished", seedName: "内置第 98 轮",
+    learner: { checkpointRound: 0 },
+    metrics: [{ round: 1, policy: 1, value: 0.2, accepted: false }],
+  });
+  assert.deepEqual(retainedSeed.kpis[0], ["当前模型", "起始模型 · 内置第 98 轮"]);
   const diversity = adapt("gomoku", {
     phase:"running",
     metrics:[{ round:1, policy:1, value:0.2, elo:1510,

@@ -54,10 +54,11 @@ class TrainingTests(unittest.TestCase):
             self.assertGreater(state["samples"], 0)
             self.assertEqual([m["round"] for m in state["metrics"]], [1])
             self.assertGreater(state["metrics"][0]["policy"], 0)
-            self.assertEqual(len(state["board"]), 81)
-            self.assertEqual(state["boardSize"], 9)
+            self.assertIn(state["boardSize"], (9, 15))
+            self.assertEqual(len(state["board"]), state["boardSize"] ** 2)
             self.assertIsNotNone(state["last"])
-            self.assertEqual(state["gameId"], "1-0")
+            self.assertTrue(state["gameId"] == "1-0"
+                            or state["gameId"].startswith(("gate-", "seed-", "random-", "reference-")))
             self.assertGreater(state["ply"], 0)
             self.assertEqual(state["round"], 1)
             self.assertEqual(state["completedInRound"], 1)
@@ -71,6 +72,9 @@ class TrainingTests(unittest.TestCase):
             self.assertEqual(learning["roundBatch"], learning["roundBatches"])
             self.assertEqual(learning["positions"], state["samples"])
             self.assertEqual(sum(learning["targets"]), state["samples"])
+            self.assertIn(learning["evaluation"]["phase"],
+                          ("gate", "seed", "random", "reference"))
+            self.assertEqual(learning["evaluation"]["game"]["size"], state["boardSize"])
             learner = state["learner"]
             self.assertEqual(learner["architecture"], {"arch": "fcn", "width": 32, "blocks": 2})
             self.assertEqual(learner["device"], "cpu")
@@ -482,7 +486,7 @@ class TrainingTests(unittest.TestCase):
         sample = (encode(Position(board=(0,) * 81)), np.full(81, 1 / 81, dtype=np.float32), 1.0)
         seen = []
 
-        def reject(candidate, previous, cancel, board_size=9):
+        def reject(candidate, previous, cancel, board_size=9, on_update=None):
             seen.append((
                 {key: value.detach().cpu().clone()
                  for key, value in candidate.state_dict().items()},

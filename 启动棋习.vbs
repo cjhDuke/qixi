@@ -30,14 +30,7 @@ If files.FileExists(markerPath) Then
 End If
 
 If pythonw <> "" And files.FileExists(pythonw) Then
-    Set env = shell.Environment("Process")
-    If secondLine = "runtime-tcl" Then
-        env("TCL_LIBRARY") = files.BuildPath(runtime, "tcl\tcl8.6")
-        env("TK_LIBRARY") = files.BuildPath(runtime, "tcl\tk8.6")
-    Else
-        env("TCL_LIBRARY") = ""
-        env("TK_LIBRARY") = ""
-    End If
+    SetTclEnvironment secondLine
     shell.CurrentDirectory = files.BuildPath(folder, "app")
     If LCase(files.GetFileName(pythonw)) = "pythonw.exe" Then
         launchWindow = 1
@@ -61,9 +54,7 @@ shell.CurrentDirectory = folder
 consolePython = files.BuildPath(runtime, "python.exe")
 pythonw = files.BuildPath(runtime, "pythonw.exe")
 If files.FileExists(consolePython) And files.FileExists(pythonw) Then
-    Set env = shell.Environment("Process")
-    env("TCL_LIBRARY") = files.BuildPath(runtime, "tcl\tcl8.6")
-    env("TK_LIBRARY") = files.BuildPath(runtime, "tcl\tk8.6")
+    SetTclEnvironment "runtime-tcl"
     probeRc = RunHiddenWait("""" & consolePython & """ -E -B -c ""import tkinter, venv, ensurepip""")
     If probeRc = 0 Then
         rc = RunFirstRunWait("""" & pythonw & """ -E -B -X utf8 """ & firstRun & """")
@@ -74,13 +65,10 @@ End If
 venvConsole = files.BuildPath(folder, ".venv\Scripts\python.exe")
 venvPythonw = files.BuildPath(folder, ".venv\Scripts\pythonw.exe")
 If files.FileExists(venvConsole) Then
-    Set env = shell.Environment("Process")
     If UsesRuntimeTcl(folder) Then
-        env("TCL_LIBRARY") = files.BuildPath(runtime, "tcl\tcl8.6")
-        env("TK_LIBRARY") = files.BuildPath(runtime, "tcl\tk8.6")
+        SetTclEnvironment "runtime-tcl"
     Else
-        env("TCL_LIBRARY") = ""
-        env("TK_LIBRARY") = ""
+        SetTclEnvironment "default"
     End If
     probeRc = RunHiddenWait("""" & venvConsole & """ -E -B -c ""import tkinter""")
     If probeRc = 0 Then
@@ -94,9 +82,7 @@ If files.FileExists(venvConsole) Then
     End If
 End If
 
-Set env = shell.Environment("Process")
-env("TCL_LIBRARY") = ""
-env("TK_LIBRARY") = ""
+SetTclEnvironment "default"
 probeRc = RunHiddenWait("py -3.12 -E -B -c ""import tkinter""")
 If probeRc = 0 Then
     rc = RunFirstRunWait("py -3.12 -E -B -X utf8 """ & firstRun & """")
@@ -110,6 +96,20 @@ End If
 
 MsgBox "CPython 3.12 with Tcl/Tk was not found. Extract the full release package, or install 64-bit CPython 3.12 with Tcl/Tk.", vbExclamation, "Qixi"
 WScript.Quit 1
+
+Sub SetTclEnvironment(mode)
+    On Error Resume Next
+    Set env = shell.Environment("Process")
+    If mode = "runtime-tcl" Then
+        env("TCL_LIBRARY") = files.BuildPath(runtime, "tcl\tcl8.6")
+        env("TK_LIBRARY") = files.BuildPath(runtime, "tcl\tk8.6")
+    Else
+        env.Remove "TCL_LIBRARY"
+        env.Remove "TK_LIBRARY"
+    End If
+    Err.Clear
+    On Error GoTo 0
+End Sub
 
 Function RunHiddenWait(command)
     RunHiddenWait = RunWait(command, 0)

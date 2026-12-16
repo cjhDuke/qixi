@@ -1,6 +1,7 @@
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -58,8 +59,98 @@ class TransportTests(unittest.TestCase):
             with self.subTest(updates=updates), self.assertRaises(ValueError):
                 clean_training_snapshot(json.dumps({**snapshot, **updates}).encode(), 3)
 
+    def test_remote_training_progress_preserves_live_evaluation_board_metadata(self):
+        board = [0] * 81
+        board[40] = 1
+        snapshot = {
+            "phase": "running", "rounds": 1, "round": 1, "boardSize": 9,
+            "board": board, "last": 40, "metrics": [], "games": 0, "samples": 0,
+            "elapsed": 1, "checkpoint": "", "profileId": "gomoku-mixed-v1",
+            "trainingSizes": list(range(9, 16)),
+            "learning": {
+                "stage": "evaluate", "round": 1, "gameTotal": 24, "games": 24,
+                "positions": 81, "batch": 1, "batches": 1,
+                "evaluation": {
+                    "phase": "gate", "completed": 3, "total": 24,
+                    "wins": 2, "draws": 0, "losses": 1,
+                    "game": {
+                        "number": 4, "opening": 2, "side": "white", "size": 9,
+                        "last": 40, "ply": 1, "turn": "black",
+                        "ended": False, "result": None,
+                    },
+                },
+            },
+        }
+        cleaned = clean_training_snapshot(
+            json.dumps(snapshot).encode(), 1, training_sizes=list(range(9, 16)),
+        )
+        evaluation = cleaned["learning"]["evaluation"]
+        self.assertEqual((evaluation["phase"], evaluation["wins"], evaluation["losses"]),
+                         ("gate", 2, 1))
+        self.assertEqual(evaluation["game"]["number"], 4)
+
+        snapshot["learning"]["evaluation"]["losses"] = 2
+        invalid = clean_training_snapshot(
+            json.dumps(snapshot).encode(), 1, training_sizes=list(range(9, 16)),
+        )
+        self.assertIsNone(invalid["learning"])
+
 
 class RemoteWorkerTests(unittest.TestCase):
+    @staticmethod
+    def worker_module():
+        spec = importlib.util.spec_from_file_location("worker_runtime", ROOT / "tools/remote_worker.py")
+        worker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(worker)
+        return worker
+
+    def test_worker_enables_verified_cuda_training_runtime(self):
+        worker = self.worker_module()
+        with patch.dict(os.environ, {}, clear=True), \
+                patch.object(worker, "compute_device", return_value="cuda"), \
+                patch.object(worker, "_training_triton_available", return_value=True), \
+                patch("torch.set_num_threads") as set_threads:
+            worker._configure_training_runtime()
+            self.assertEqual(os.environ.get("QIXI_TRITON"), "1")
+            set_threads.assert_called_once_with(1)
+
+    def test_worker_keeps_explicit_triton_disable_on_cuda(self):
+        worker = self.worker_module()
+        with patch.dict(os.environ, {"QIXI_TRITON": "0"}, clear=True), \
+                patch.object(worker, "compute_device", return_value="cuda"), \
+                patch.object(worker, "_training_triton_available") as probe, \
+                patch("torch.set_num_threads") as set_threads:
+            worker._configure_training_runtime()
+            self.assertEqual(os.environ.get("QIXI_TRITON"), "0")
+            probe.assert_not_called()
+            set_threads.assert_called_once_with(1)
+
+    def test_worker_skips_cuda_runtime_settings_on_cpu(self):
+        worker = self.worker_module()
+        with patch.dict(os.environ, {}, clear=True), \
+                patch.object(worker, "compute_device", return_value="cpu"), \
+                patch("torch.set_num_threads") as set_threads:
+            worker._configure_training_runtime()
+            self.assertNotIn("QIXI_TRITON", os.environ)
+            set_threads.assert_not_called()
+
+    def test_remote_progress_keeps_triton_backend_labels(self):
+        base = dict(phase="running", rounds=1, board=[0] * 81, last=None,
+                    metrics=[], games=0, samples=0, elapsed=0, checkpoint="",
+                    boardSize=9, profileId="gomoku-mixed-v1", trainingSizes=list(range(9, 16)))
+        learner = dict(
+            architecture={"width": 128, "blocks": 8}, device="cuda",
+            learningRate=.0001, checkpointRound=0, updates=0,
+            generatedPositions=0, selfPlaySeconds=0, positionsPerSecond=None,
+            latestBatch=None,
+        )
+        for backend in ("cpu-fp32-fused", "cuda-triton-graph", "cuda-triton-bias-graph"):
+            raw = {**base, "learner": {**learner, "inferenceBackend": backend}}
+            cleaned = clean_training_snapshot(
+                json.dumps(raw).encode(), 1, training_sizes=list(range(9, 16)),
+            )
+            self.assertEqual(cleaned["learner"]["inferenceBackend"], backend)
+
     def test_heartbeat_watchdog_waits_for_opt_in_and_expires_after_silence(self):
         import threading
         spec = importlib.util.spec_from_file_location("worker_watch", ROOT / "tools/remote_worker.py")
@@ -82,10 +173,10 @@ class RemoteWorkerTests(unittest.TestCase):
                   "import remote_worker, training, torch; torch.set_num_threads(1); "
                   "training.TRAIN_EPOCHS = 1; "
                   "training.GAMES = training.VISITS = 1; training.GATE_MIN_RATE = 0; "
-                  "training.random_benchmark_games = lambda *args: 'W'*12; "
-                  "gates = iter(['W'*12, 'D'*12]); training.gate_match = lambda *args: next(gates); "
+                  "training.random_benchmark_games = lambda *args, **kwargs: 'W'*12; "
+                  "gates = iter(['W'*12, 'D'*12]); training.gate_match = lambda *args, **kwargs: next(gates); "
                   "outcomes = iter(['D'*12, 'W'*12, 'L'*12]); "
-                  "training.benchmark_games = lambda *args: next(outcomes); "
+                  "training.benchmark_games = lambda *args, **kwargs: next(outcomes); "
                   "remote_worker.APP = Path(sys.argv[1]); remote_worker.training()")
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -202,10 +293,10 @@ class RemoteWorkerTests(unittest.TestCase):
                   "training.GAMES = training.VISITS = training.RATING_VISITS = 1; "
                   "training.TRAIN_EPOCHS = 1; "
                   "training.GATE_MIN_RATE = 0; "
-                  "training.random_benchmark_games = lambda *args: 'W'*12; "
-                  "training.gate_match = lambda *args: 'W'*12; "
-                  "training.benchmark_games = lambda *args: 'D'*12; "
-                  "training_rating.mixed_games = lambda *args: [{'result': 'draw'}] * 12; "
+                  "training.random_benchmark_games = lambda *args, **kwargs: 'W'*12; "
+                  "training.gate_match = lambda *args, **kwargs: 'W'*12; "
+                  "training.benchmark_games = lambda *args, **kwargs: 'D'*12; "
+                  "training_rating.mixed_games = lambda *args, **kwargs: [{'result': 'draw'}] * 12; "
                   "remote_worker.ROOT = Path(sys.argv[1]); "
                   "remote_worker.APP = Path(sys.argv[1]) / 'app'; remote_worker.training()")
         with (tempfile.TemporaryDirectory() as folder,

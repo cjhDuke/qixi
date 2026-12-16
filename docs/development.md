@@ -53,20 +53,20 @@ node --test tests/test_compute_ui.js tests/test_winrate_chart.js
 
 ## KataGo 与发布包
 
-`app/setup_katago.py` 面向开发环境，下载 KataGo OpenCL Windows x64 发布包和围棋网络。它不是发布包资源生成流程，OpenCL 结果不等同于发布包所需 CPU Eigen 版本。五子棋本地双人及其他无需围棋 AI 的流程不要求安装/使用 KataGo；`py -3.12 -B -X utf8 tools/check_env.py` 会列出缺少的引擎、配置和网络，并给出安装入口。使用围棋 AI 才需要对应引擎和网络。
+`app/setup_katago.py` 面向开发环境，下载 KataGo v1.16.3 的 CPU Eigen 与 CUDA 12.1／cuDNN 8.9.7 Windows x64 引擎以及围棋网络。CUDA 引擎保存为 `katago-cuda.exe`，CPU Eigen 保存为 `katago.exe` 并作为回退。五子棋本地双人及其他无需围棋 AI 的流程不要求安装/使用 KataGo；`py -3.12 -B -X utf8 tools/check_env.py` 会列出缺少的引擎、配置和网络，并给出安装入口。使用围棋 AI 才需要对应引擎和网络。
 
-仅在开发环境确实要用 OpenCL 时，从仓库根目录运行：
+需要准备本机 KataGo 时，从仓库根目录运行：
 
 ```powershell
 py -3.12 -B -X utf8 app/setup_katago.py
 ```
 
-该脚本会将下载的文件解压到 `app/models/katago/`。如果那里已有 CPU 包，请勿运行以免覆盖同名引擎文件。发布包要求的 CPU Eigen 官方发布链接记录在 [第三方说明](../app/第三方说明.txt)，请按该记录准备独立资源。首发素材清单见 [首发发布说明](releases/v0.1.0.md)。
+该脚本会将下载的文件解压到 `app/models/katago/`，并覆盖其中的同名引擎与 DLL；如目录里已有自定义版本，请先备份。运行时会先检查 NVIDIA 驱动和 CUDA 设备，条件满足且 `katago-cuda.exe` 存在时优先使用 CUDA；驱动、CUDA 运行库或引擎初始化失败时自动改用 `katago.exe` CPU 回退。CUDA 引擎需要本机可用的 CUDA 12 运行库与 cuDNN 8 运行库；程序会把随包目录和 PyTorch 的 `torch/lib` 加入子进程 DLL 搜索路径。远程连接始终使用镜像预装的 KataGo，不受此选择影响。官方发布链接和 SHA-256 记录在 `app/setup_katago.py` 与 [第三方说明](../app/第三方说明.txt)。
 
 发布包构建器 `tools/build_offline_zip.py` 按运行环境构建两个发布版：
 
-- `cpu`（`棋习-Windows-x64-CPU版.zip`）：包含源码、预编译界面、题库、内置五子棋权重（第 3、20、80、98、200 轮）、普通启动脚本、`tools/check_env.py`、`tools/first_run.py`、`tools/paramiko_wheels.py`、依赖锁文件、锁定的 Paramiko 离线 wheel、CPU Eigen KataGo 与围棋网络，以及轻量 CPython `runtime/`（Tcl/Tk、venv、ensurepip 与 `_bundled/pip-*.whl`）。不含 PyTorch/CUDA，不携带 `requirements-cuda.txt`、`启动棋习-GPU.vbs`、`app/triton_fcn.py`、`app/training_resume.py` 或 `runtime/gpu-*`。
-- `nvidia`（`棋习-Windows-x64-NVIDIA版.zip`）：在 CPU 版共享资源基础上加入 CUDA 依赖锁、GPU 启动器、Triton/续训模块及 `runtime/gpu-*`，包内 `release-profile.json` 标记为 `nvidia`，首次启动按 NVIDIA 显卡准备 CUDA 版 PyTorch。
+- `cpu`（`棋习-Windows-x64-CPU版.zip`）：包含源码、预编译界面、题库、内置五子棋权重（第 3、20、80、98、200 轮）、普通启动脚本、`tools/check_env.py`、`tools/first_run.py`、`tools/paramiko_wheels.py`、依赖锁文件、锁定的 Paramiko 离线 wheel、CPU Eigen KataGo 与围棋网络，以及轻量 CPython `runtime/`（Tcl/Tk、venv、ensurepip 与 `_bundled/pip-*.whl`）。不含 PyTorch/CUDA，不携带 `requirements-cuda.txt`、`启动棋习-GPU.vbs`、`app/training_resume.py` 或 `runtime/gpu-*`；保留 `app/triton_fcn.py` 源代码，供远程 GPU 训练自动上传。
+- `nvidia`（`棋习-Windows-x64-NVIDIA版.zip`）：在 CPU 版共享资源基础上加入 CUDA 依赖锁、GPU 启动器、续训模块、`katago-cuda.exe` 及 `runtime/gpu-*`，包内 `release-profile.json` 标记为 `nvidia`，首次启动按 NVIDIA 显卡准备 CUDA 版 PyTorch。即使 CUDA 引擎不可用，包内仍保留 `katago.exe` 作为 CPU 回退。
 
 仅克隆 Git 仓库不代表这些第三方/运行时资源都已存在。源码树需备齐 CPU Eigen KataGo 及 DLL、预训练网络、`runtime/` 与报告等清单文件。`runtime/` 需同时包含 Python 的 SSL/socket/hashlib 动态库（首次安装 PyTorch 需要 HTTPS）、Tcl/Tk 与 `_tkinter`、`Lib/venv`、`Lib/ensurepip` 与 `_bundled/pip-*.whl`。另外，`runtime/wheelhouse/paramiko/` 必须包含 `requirements-paramiko.txt` 锁定的 7 个 Windows x64 / CPython 3.12 wheel；该目录与 `runtime/` 一样不进入 Git，可先下载：
 

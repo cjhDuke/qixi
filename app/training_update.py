@@ -64,6 +64,43 @@ def make_batches(data, rng, batch_size=BATCH_SIZE):
     return [batches[int(index)] for index in order]
 
 
+def validation_loss(net, data, *, value_weight=1.0, batch_size=BATCH_SIZE):
+    """Evaluate unaugmented policy/value loss without changing network mode."""
+    if batch_size < 1:
+        raise ValueError("批次大小必须为正整数")
+    device = _device(net)
+    policy_total = value_total = 0.0
+    count = 0
+    with torch.inference_mode():
+        for size in sorted(data):
+            items = list(data[size])
+            for start in range(0, len(items), batch_size):
+                batch = items[start:start + batch_size]
+                planes = np.stack([item[0] for item in batch])
+                targets = np.stack([item[1] for item in batch])
+                values = np.asarray([item[2] for item in batch], dtype=np.float32)
+                cells = size * size
+                if targets.shape != (len(batch), cells):
+                    raise ValueError("策略目标形状与批次尺寸不一致")
+                inputs = torch.from_numpy(planes).to(device)
+                policy_target = torch.from_numpy(targets).to(device)
+                value_target = torch.from_numpy(values).to(device)
+                logits, predicted = net(inputs)
+                logits = logits.flatten(1)
+                predicted = predicted.flatten()
+                if logits.shape != policy_target.shape or predicted.shape != (len(batch),):
+                    raise ValueError("网络输出形状与训练目标不一致")
+                policy_loss = -(policy_target * logits.log_softmax(1)).sum(1).mean()
+                value_loss = F.mse_loss(predicted, value_target)
+                weight = len(batch)
+                policy_total += float(policy_loss.item()) * weight
+                value_total += float(value_loss.item()) * weight
+                count += weight
+    if not count:
+        return None, 0
+    return policy_total / count + value_weight * value_total / count, count
+
+
 def _augment_sample(planes, policy, symmetry):
     """对单个样本同步旋转/镜像棋盘与策略下标，价值标签不变。"""
     planes = np.asarray(planes, dtype=np.float32)

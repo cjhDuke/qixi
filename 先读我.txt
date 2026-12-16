@@ -6,7 +6,7 @@
 3. 请让启动文件与 app、runtime 等文件和文件夹保持在一起。发布包分为两个完整版本：
    - “CPU版”适合没有 NVIDIA 显卡或不需要 CUDA 运行库的电脑，缺失时自动准备 CPU 版 PyTorch（约 200 MB）。
    - “NVIDIA版”适合有 NVIDIA 显卡的电脑，优先复用本机兼容 CUDA 环境，缺失时自动准备 CUDA 版 PyTorch（约 2.34 GB）。
-   两个包都随包提供轻量 Python 3.12（含 Tcl/Tk、venv、ensurepip 与 pip 引导）、KataGo、围棋网络、五子棋权重、题库、界面，以及锁定的 Paramiko 及依赖离线 wheel；不包含 PyTorch/CUDA 大运行库。CUDA 依赖锁、GPU 启动器、Triton 与续训模块只放在 NVIDIA 版，CPU 版不携带这些 NVIDIA 专用文件。
+   两个包都随包提供轻量 Python 3.12（含 Tcl/Tk、venv、ensurepip 与 pip 引导）、KataGo、围棋网络、五子棋权重、题库、界面，以及锁定的 Paramiko 及依赖离线 wheel；不包含 PyTorch/CUDA 大运行库。CUDA 依赖锁、GPU 启动器、续训模块与本地 Triton runtime 只放在 NVIDIA 版；两版都携带 `app/triton_fcn.py` 源代码，用于连接远端 GPU 训练时自动上传。
 4. 首次启动会检查当前选定环境的 Python 3.12、PyTorch、NumPy 与 Paramiko。Paramiko 及依赖版本兼容且实际导入成功时直接复用，不重复安装；缺失、版本不兼容或导入失败时，从随包离线 wheel 安装到项目 .venv，不访问网络。外部 Conda、uv、py 启动器或 PATH 环境只读复用兼容的 PyTorch/NumPy，不修改外部环境。缺少 PyTorch 时才需要联网，确认后自动安装到项目 .venv 并显示动态下载与安装进度。Paramiko 安装采用逐文件离线进度，安装后会实际导入验证，失败时用随包完整 SSH 依赖栈覆盖。
    安装或启动成功后会在目录中写入 .qixi-launcher.txt。以后再次双击启动会直接打开棋习，不再重复检测。若要重新检测环境，把这个标记文件移到 Windows 回收站后再启动。
 

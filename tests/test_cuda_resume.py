@@ -68,7 +68,7 @@ class CudaResumeTests(unittest.TestCase):
                     self.assertEqual(len(result["metrics"]), index)
                     self.assertEqual(result["model"]["round"], 2)
                     self.assertEqual(result["best"]["round"], 2)
-                    self.assertEqual(len(result["replay"]), 1)
+                    self.assertEqual(len(result["replay"]), index - 1)
                     self.assertEqual(result["metrics"][-1]["replay"], index - 2)
                     lr = result["metrics"][-1]["diagnostics"]["learningRate"]
                     self.assertAlmostEqual(lr, training.FINE_TUNE_LR * .85 ** (index - 1))

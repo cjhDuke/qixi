@@ -11,9 +11,16 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
   const stop = byId("checkpoint-eval-stop");
   const play = byId("checkpoint-eval-play");
   const report = byId("checkpoint-eval-report");
+  const livePanel = byId("checkpoint-eval-live");
+  const liveTitle = byId("checkpoint-eval-live-title");
+  const liveProgressLabel = byId("checkpoint-eval-progress-label");
+  const liveProgress = byId("checkpoint-eval-progress");
+  const liveMeta = byId("checkpoint-eval-live-meta");
+  const liveCounts = byId("checkpoint-eval-live-counts");
+  const liveBoard = byId("checkpoint-eval-board");
   const path = "/api/training-evaluation";
   let location, saved = [], selected = "", statusData, busy = false, busyAction = "", playing = false;
-  let seq = 0, timer, error = "", optionsKey, resultKey;
+  let seq = 0, timer, error = "", optionsKey, resultKey, liveBoardKey;
   const phases = {
     idle: "",
     running: "正在运行换色对局…",
@@ -48,6 +55,126 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
     return n;
   }
 
+  function svgNode(tag, attrs = {}) {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, value);
+    return node;
+  }
+
+  function starPoints(size) {
+    const edge = size >= 13 ? 3 : 2;
+    const center = Math.floor((size - 1) / 2);
+    const points = new Set();
+    for (const x of [edge, size - 1 - edge]) {
+      for (const y of [edge, size - 1 - edge]) points.add(y * size + x);
+    }
+    for (const value of [edge, center, size - 1 - edge]) {
+      points.add(center * size + value);
+      points.add(value * size + center);
+    }
+    return [...points].filter(point => point >= 0 && point < size * size);
+  }
+
+  function drawLiveBoard(game) {
+    const size = Number(game?.size);
+    const stones = Array.isArray(game?.board) ? game.board : [];
+    const valid = Number.isInteger(size) && size >= 9 && size <= 15 && stones.length === size * size;
+    const key = valid ? JSON.stringify([size, stones, game?.last]) : "";
+    if (key === liveBoardKey) return;
+    liveBoardKey = key;
+    liveBoard.replaceChildren();
+    liveBoard.hidden = !valid;
+    if (!valid) return;
+    const margin = 30, end = 310, step = (end - margin) / (size - 1);
+    const radius = Math.max(6.2, Math.min(11, step * 0.43));
+    const letters = "ABCDEFGHIJKLMNO".slice(0, size);
+    const view = svgNode("svg", {
+      viewBox: "0 0 340 340", role: "img",
+      "aria-label": `${size} 路模型评估棋盘，第 ${game.ply || 0} 手`,
+    });
+    let grid = "";
+    for (let i = 0; i < size; i++) {
+      const p = margin + step * i;
+      grid += `M${margin} ${p}H${end}M${p} ${margin}V${end}`;
+    }
+    view.append(svgNode("path", { d: grid, class: "eval-board-grid" }));
+    for (let i = 0; i < size; i++) {
+      const p = margin + step * i;
+      const column = svgNode("text", { x: p, y: 18, "text-anchor": "middle", class: "eval-board-label" });
+      column.textContent = letters[i];
+      const row = svgNode("text", { x: 17, y: p + 3.5, "text-anchor": "middle", class: "eval-board-label" });
+      row.textContent = String(i + 1);
+      view.append(column, row);
+    }
+    for (const point of starPoints(size)) {
+      view.append(svgNode("circle", {
+        cx: margin + step * (point % size), cy: margin + step * Math.floor(point / size),
+        r: Math.max(1.8, radius * 0.18), class: "eval-board-star",
+      }));
+    }
+    stones.forEach((side, index) => {
+      if (!side) return;
+      const cx = margin + step * (index % size), cy = margin + step * Math.floor(index / size);
+      view.append(svgNode("circle", {
+        cx, cy, r: radius, class: "eval-board-stone " + (side === 1 ? "black" : "white"),
+      }));
+      if (index === Number(game.last)) {
+        view.append(svgNode("circle", {
+          cx, cy, r: Math.max(2.2, radius * 0.28),
+          class: "eval-board-last " + (side === 1 ? "on-black" : "on-white"),
+        }));
+      }
+    });
+    liveBoard.append(view);
+  }
+
+  function drawLive(state) {
+    const working = Boolean(state && ["running", "stopping"].includes(state.status));
+    if (!working) {
+      livePanel.hidden = true;
+      liveBoard.hidden = true;
+      liveBoard.replaceChildren();
+      liveBoardKey = "";
+      return;
+    }
+    livePanel.hidden = false;
+    const total = Math.max(1, Number(state.totalGames) || 24);
+    const completed = Math.max(0, Math.min(total, Number(
+      state.completedGames ?? ((state.games || 0) + (state.randomGames || 0)))));
+    liveProgress.max = total;
+    liveProgress.value = completed;
+    liveProgressLabel.textContent = `已完成 ${completed} / ${total} 局`;
+    const stage = state.evaluationStage;
+    const random = stage === "random";
+    const prefix = random ? "对随机落子基准" : "对基准模型";
+    const game = state.currentGame;
+    if (game && Array.isArray(game.board) && game.board.length) {
+      const number = Number.isInteger(game.number) ? game.number : Math.min(total, completed + 1);
+      const side = game.side === "black" ? "黑" : "白";
+      liveTitle.textContent = `第 ${number} / ${total} 局 · ${game.size} 路 · 新权重执${side}`;
+      const turn = game.turn === "black" ? "黑" : "白";
+      const stateText = game.ended
+        ? `本局结束：${labels[game.result] || "—"}`
+        : `第 ${game.ply || 0} 手 · 轮到${turn}方`;
+      liveMeta.textContent = `${prefix} · 开局 ${game.opening} · ${stateText}`;
+      drawLiveBoard(game);
+    } else {
+      liveTitle.textContent = random ? "正在切换到随机落子基准…" : "正在加载并准备评估模型…";
+      liveMeta.textContent = "模型就绪后显示当前对局的棋盘和落子。";
+      liveBoardKey = "";
+      liveBoard.replaceChildren();
+      liveBoard.hidden = true;
+    }
+    if (stage === "baseline" || random) {
+      const wins = random ? state.randomWins : state.wins;
+      const draws = random ? state.randomDraws : state.draws;
+      const losses = random ? state.randomLosses : state.losses;
+      liveCounts.textContent = `${prefix} · 实时战绩 ${wins || 0} 胜 · ${draws || 0} 和 · ${losses || 0} 负`;
+    } else {
+      liveCounts.textContent = "模型加载完成后开始记录实时战绩。";
+    }
+  }
+
   function setText(id, text) {
     const node = byId(id);
     if (node.textContent !== text) node.textContent = text;
@@ -62,14 +189,22 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
     tiles.replaceChildren();
     host.replaceChildren();
     byId("checkpoint-details").hidden = !state?.results?.length;
+    drawLive(state);
     if (!state || state.status === "idle") return;
     const score = state.scoreRate == null ? "—" : (state.scoreRate * 100).toFixed(1) + "%";
     const randomScore = state.randomScoreRate == null ? "—" : (state.randomScoreRate * 100).toFixed(1) + "%";
+    const total = Math.max(0, Number(state.totalGames) || 0);
+    const completed = Math.max(0, Number(
+      state.completedGames ?? ((state.games || 0) + (state.randomGames || 0))));
+    const stageLabel = state.evaluationStage === "random" ? "对随机落子基准"
+      : state.evaluationStage === "baseline" ? "对基准模型"
+      : ["running", "stopping"].includes(state.status) ? "准备评估" : "已完成";
     const ranges = Array.isArray(state.trainingSizes) && state.trainingSizes.length
       ? state.trainingSizes : runSizes(selectedRun());
     for (const [label,value] of [
       ["训练范围", sizesLabel(ranges)],
-      ["比较基准", state.baseline], ["完成对局", state.games + " / " + state.totalGames],
+      ["比较基准", state.baseline], ["评估进度", completed + " / " + total],
+      ["当前阶段", stageLabel],
       ["对基准模型", state.wins + " 胜 · " + state.draws + " 和 · " + state.losses + " 负"],
       ["基准模型得分率", score],
       ["对随机落子", state.randomWins + " 胜 · " + state.randomDraws + " 和 · " + state.randomLosses + " 负"],
@@ -124,7 +259,7 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
     }
     choose.value = selected ? selected + ":" + round : "";
     choose.disabled = !choices.length || busy || playing;
-    byId("checkpoint-eval-picker").hidden = location !== "room";
+    byId("checkpoint-eval-picker").hidden = location !== "report";
     const run = selectedRun();
     upload.disabled = busy || playing;
     const state = statusData?.runId === selected ? statusData : null;
@@ -290,7 +425,7 @@ window.createQixiTrainingEvaluation = function createQixiTrainingEvaluation(api,
       location = next;
       ++seq;
       panel.hidden = !next;
-      if (next) byId(next === "room" ? "room-eval-mount" : "report-eval-mount").append(panel);
+      if (next) byId("report-eval-mount").append(panel);
       render();
       schedule(0);
     },
