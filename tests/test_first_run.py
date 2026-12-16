@@ -326,9 +326,10 @@ class FirstRunTests(unittest.TestCase):
 
     def test_ready_environment_needs_no_install(self):
         folder, _ = self.make_repo_files()
-        inspection = self.inspect(folder, {
-            "numpy": "1.26.4", "torch": "2.5.0+cpu", **SSH_PACKAGES,
-        }, source="venv")
+        with patch.object(check_env, "CUDA_REQUIREMENTS", folder / "requirements-cuda.removed"):
+            inspection = self.inspect(folder, {
+                "numpy": "1.26.4", "torch": "2.5.0+cpu", **SSH_PACKAGES,
+            }, source="venv", force_cpu=True)
         plan = first_run.make_setup_plan(inspection, edition="cpu", force_cpu=True, root=folder)
         self.assertTrue(plan.ready)
         self.assertEqual(plan.commands, ())

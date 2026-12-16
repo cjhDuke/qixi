@@ -1225,10 +1225,16 @@ def inspect_environment(
     if nvidia_adapters is None:
         nvidia_adapters = detect_nvidia(run=run)
     cpu_requirements = parse_requirements(CPU_REQUIREMENTS)
-    cuda_requirements = parse_requirements(CUDA_REQUIREMENTS)
-    use_cuda = bool(nvidia_adapters) and not force_cpu
+    cuda_requirements = (
+        parse_requirements(CUDA_REQUIREMENTS)
+        if CUDA_REQUIREMENTS.is_file() else None
+    )
+    use_cuda = bool(nvidia_adapters) and not force_cpu and cuda_requirements is not None
     expected = cuda_requirements if use_cuda else cpu_requirements
-    torch = evaluate_torch(probe, nvidia_adapters, cpu_requirements, force_cpu=force_cpu)
+    torch = evaluate_torch(
+        probe, nvidia_adapters, cpu_requirements,
+        force_cpu=force_cpu or cuda_requirements is None,
+    )
     installed = dict(probe.packages)
     if probe.torch_error:
         installed.pop("torch", None)
@@ -1554,6 +1560,8 @@ def build_install_plan(
         )
     if missing_assets:
         return [], "；".join(missing_assets)
+    if inspection.use_cuda and not CUDA_REQUIREMENTS.is_file():
+        return [], "缺少 requirements-cuda.txt；NVIDIA 版无法准备 CUDA 依赖，请恢复发布包或改用 CPU 版。"
     requirements = CUDA_REQUIREMENTS if inspection.use_cuda else CPU_REQUIREMENTS
     if inspection.python_source == "venv":
         if not inspection.python_ok:

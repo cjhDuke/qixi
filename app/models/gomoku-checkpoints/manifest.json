@@ -32,6 +32,16 @@
       "random": "WWWWWWWWWWWW",
       "sizes": [9, 10, 11, 12, 13, 14, 15],
       "sha256": "ee2228f2548cd3c3611e492ba462df2e2108f4b1777073a6fff18714a02052d5"
+    },
+    "自训 · 第98轮": {
+      "file": "round-00098.pt",
+      "round": 98,
+      "trainedAt": null,
+      "rating": 1694,
+      "ratingVersion": 3,
+      "ratingSource": "training",
+      "sizes": [9, 10, 11, 12, 13, 14, 15],
+      "sha256": "898770fa20eba7ac8ad4fd03c23f1a64e39c9fdfec47e2b066a1aa1440a53df5"
     }
   }
 }

@@ -74,7 +74,7 @@ class BuildReleaseTests(unittest.TestCase):
                         "file": f"round-{round_index:05d}.pt",
                         "round": round_index,
                     }
-                    for round_index in (3, 20, 80, 200)
+                    for round_index in (3, 20, 80, 98, 200)
                 },
             }),
             encoding="utf-8",
@@ -84,6 +84,12 @@ class BuildReleaseTests(unittest.TestCase):
             cache.parent.mkdir(parents=True, exist_ok=True)
             cache.write_bytes(b"cache")
             (folder / "runtime/Lib/site-packages/example-1.0.whl").write_bytes(b"wheel")
+            gpu_triton = folder / "runtime/gpu-triton/triton/runtime/tcc/tcc.exe"
+            gpu_triton.parent.mkdir(parents=True, exist_ok=True)
+            gpu_triton.write_bytes(b"tcc")
+            gpu_ssh = folder / "runtime/gpu-ssh/example.txt"
+            gpu_ssh.parent.mkdir(parents=True, exist_ok=True)
+            gpu_ssh.write_bytes(b"ssh")
         return folder
 
     def test_cpu_build_includes_lightweight_runtime_katago_and_profile(self):
@@ -100,21 +106,23 @@ class BuildReleaseTests(unittest.TestCase):
         self.assertIn(prefix + "tools/first_run.py", names)
         self.assertIn(prefix + "tools/check_env.py", names)
         self.assertIn(prefix + "tools/paramiko_wheels.py", names)
-        self.assertIn(prefix + "requirements-cuda.txt", names)
+        self.assertIn(prefix + "requirements.txt", names)
+        self.assertNotIn(prefix + "requirements-cuda.txt", names)
         self.assertIn(prefix + "requirements-paramiko.txt", names)
         for wheel_name in PARAMIKO_WHEELS:
             self.assertIn(prefix + "runtime/wheelhouse/paramiko/" + wheel_name, names)
         self.assertIn(prefix + "app/model_labels.py", names)
         self.assertIn(prefix + "app/parallel_search.py", names)
-        self.assertIn(prefix + "app/training_resume.py", names)
-        self.assertIn(prefix + "app/triton_fcn.py", names)
+        self.assertNotIn(prefix + "app/training_resume.py", names)
+        self.assertNotIn(prefix + "app/triton_fcn.py", names)
         self.assertIn(prefix + "app/models/gomoku-checkpoints/round-00003.pt", names)
-        self.assertIn(prefix + "app/runs/gomoku-98-500/de32ce27e2ee-latest.pt", names)
+        self.assertIn(prefix + "app/models/gomoku-checkpoints/round-00098.pt", names)
+        self.assertNotIn(prefix + "app/runs/gomoku-98-500/de32ce27e2ee-latest.pt", names)
         self.assertIn(prefix + "app/runs/gomoku-98-500/report.html", names)
         self.assertIn(prefix + "app/ui/glisse-controls.js", names)
         self.assertIn(prefix + "app/models/katago/katago.exe", names)
-        self.assertIn(prefix + "启动棋习-GPU.vbs", names)
-        self.assertIn(prefix + "启动棋习-续训.vbs", names)
+        self.assertNotIn(prefix + "启动棋习-GPU.vbs", names)
+        self.assertNotIn(prefix + "启动棋习-续训.vbs", names)
         self.assertIn(prefix + "runtime/python.exe", names)
         self.assertIn(prefix + "runtime/Lib/venv/__init__.py", names)
         self.assertIn(
@@ -125,9 +133,11 @@ class BuildReleaseTests(unittest.TestCase):
         self.assertFalse(any("__pycache__" in name or name.endswith(".pyc")
                              for name in names))
         self.assertNotIn(prefix + "runtime/Lib/site-packages/example-1.0.whl", names)
+        self.assertNotIn(prefix + "runtime/gpu-triton/triton/runtime/tcc/tcc.exe", names)
+        self.assertNotIn(prefix + "runtime/gpu-ssh/example.txt", names)
 
     def test_nvidia_build_has_same_runtime_and_assets_with_nvidia_profile(self):
-        folder = self.make_tree(("cpu", "nvidia"))
+        folder = self.make_tree(("cpu", "nvidia"), extra_runtime=True)
         output = builder.build("nvidia")
         self.assertEqual(output, folder / "dist" / "棋习-Windows-x64-NVIDIA版.zip")
         with zipfile.ZipFile(output) as archive:
@@ -141,8 +151,11 @@ class BuildReleaseTests(unittest.TestCase):
         self.assertIn(prefix + "app/models/katago/katago.exe", names)
         self.assertIn(prefix + "app/training_resume.py", names)
         self.assertIn(prefix + "app/triton_fcn.py", names)
+        self.assertIn(prefix + "app/models/gomoku-checkpoints/round-00098.pt", names)
         self.assertIn(prefix + "启动棋习-GPU.vbs", names)
-        self.assertIn(prefix + "启动棋习-续训.vbs", names)
+        self.assertNotIn(prefix + "启动棋习-续训.vbs", names)
+        self.assertIn(prefix + "runtime/gpu-triton/triton/runtime/tcc/tcc.exe", names)
+        self.assertIn(prefix + "runtime/gpu-ssh/example.txt", names)
         self.assertIn(prefix + "tools/first_run.py", names)
         self.assertIn(prefix + "requirements.txt", names)
         self.assertIn(prefix + "requirements-cuda.txt", names)
@@ -203,7 +216,8 @@ class BuildReleaseTests(unittest.TestCase):
 
     def test_builder_lists_cover_app_modules_and_ui_references(self):
         app_modules = {path.name for path in (PROJECT / "app").glob("*.py")}
-        self.assertEqual(app_modules - set(builder.APP_FILES), set())
+        covered = set(builder.APP_FILES) | set(builder.NVIDIA_APP_FILES)
+        self.assertEqual(app_modules - covered, set())
         index = (PROJECT / "app" / "ui" / "index.html").read_text(encoding="utf-8")
         referenced = set(re.findall(r'(?:src|href)="/ui/([^"]+)"', index))
         self.assertEqual(referenced - set(builder.UI_FILES), set())

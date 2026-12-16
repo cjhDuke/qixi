@@ -163,10 +163,12 @@ flowchart LR
 | **CPU 版** | `qixi-v1.0.0-windows-x64-cpu.zip` | 没有 NVIDIA 显卡或不需要 CUDA 的电脑；缺失时自动准备 CPU 版 PyTorch，已有的兼容 PyTorch 环境会直接复用 |
 | **NVIDIA 版** | `qixi-v1.0.0-windows-x64-nvidia.zip` | 有 NVIDIA 显卡的电脑；优先复用本机已有的兼容 CUDA 环境，缺失时自动准备 CUDA 版 PyTorch |
 
+CPU 版不携带 CUDA 依赖锁、GPU 启动器、Triton／续训模块与 `runtime/gpu-*`；这些 NVIDIA 专用文件只放入 NVIDIA 版。两版都包含普通启动器、共享模型、界面与远程算力支持。
+
 1. 将压缩包**完整解压**到任意本地目录（保持 `启动棋习.vbs`、`app/`、`runtime/` 与同目录资源相对位置不变）。
 2. 首次双击 **`启动棋习.vbs`**：先显示环境检测窗口，窗口会按屏幕自适应，说明区可滚动并固定底部操作按钮；Windows 环境探测不再弹出黑色控制台窗口。当前选定环境（包括项目 `.venv`、Conda、uv、PATH 等）已有版本兼容且能实际导入的 Python 3.12、PyTorch、NumPy、Paramiko 及依赖时直接复用，不重复安装。Paramiko 缺失、版本不兼容或导入失败时，从随包离线 wheel 安装到项目 `.venv`，不访问网络并显示逐文件安装进度；如果外部环境已有兼容 NumPy/PyTorch，则通过项目 `.venv` 中的受控环境层只读复用，不修改外部环境。安装后会实际导入验证目标 `.venv`，失败时用随包完整 SSH 依赖栈强制覆盖。缺少 PyTorch 时才需要联网（CPU 版约 200 MB，CUDA 版约 2.34 GB）。NVIDIA 版在未检测到显卡或驱动不可用时，会提示改用 CPU 版或选择 CPU 模式继续。
 3. 首次启动或安装成功后写入 `.qixi-launcher.txt`，之后双击启动会直接打开棋习，不再重复检测。若要重新检测环境，把 `.qixi-launcher.txt` 移到 Windows 回收站后再启动。系统禁用 Windows Script Host 时，可双击 **`备用启动.cmd`**。两个包均内置轻量 CPython 3.12（含 Tcl/Tk、venv、ensurepip 与 pip 引导）、KataGo CPU Eigen、围棋网络、内置五子棋权重、题库、已编译界面和锁定的 Paramiko 及传递依赖离线 wheel，不打包 PyTorch/CUDA/cuDNN 大运行库。
-4. 普通启动器在 CUDA 版 PyTorch 就绪时会自动使用本机 CUDA；已有独立 CUDA 环境时可使用 **`启动棋习-GPU.vbs`** 指定环境，并在配套 Triton 存在时启用融合加速。旧版命令行训练迁移后可使用 **`启动棋习-续训.vbs`** 从断点继续。发布包同时附带 `app/runs/gomoku-98-500/` 第 98 轮权重与 500 局独立评测记录。
+4. 普通启动器在 CUDA 版 PyTorch 就绪时会自动使用本机 CUDA；已有独立 CUDA 环境时可使用 NVIDIA 版的 **`启动棋习-GPU.vbs`** 指定环境，并在配套 Triton 存在时启用融合加速。第 98 轮权重已加入内置模型列表，`app/runs/gomoku-98-500/` 同时保留 500 局独立评测记录。
 5. 更多说明见根目录 [先读我.txt](先读我.txt) 与 [开发指南](docs/development.md)。
 
 ### 方式二：从源码运行
@@ -225,7 +227,7 @@ py -3.12 -B tools\build_offline_zip.py --variant all
 
 | 路径 | 职责说明 |
 | --- | --- |
-| `启动棋习.vbs` / `启动棋习-GPU.vbs` / `启动棋习-续训.vbs` / `备用启动.cmd` | Windows 一键启动入口；普通环境引导、本机 CUDA 训练与断点续训 |
+| `启动棋习.vbs` / `启动棋习-GPU.vbs` / `备用启动.cmd` | Windows 一键启动入口；普通环境引导与本机 CUDA 训练（GPU 启动器仅随 NVIDIA 版提供） |
 | `app/desk.py`、`app/web_host.py`、`app/web_desk.py` | 桌面主控、本机安全环回服务与前后端桥接 |
 | `app/rules.py`、`app/engines.py`、`app/az.py`、`app/coach.py`、`app/sgf.py` | 围棋/五子棋（含连珠禁手）规则、KataGo 适配、原生多尺寸 FCN + MCTS 搜索、教练分析与统一 SGF |
 | `app/training*.py`、`app/cloud_training.py`、`app/remote_*.py`、`app/ssh_password.py` | 训练室、KataGo 官方贡献、SSH 远程算力直连与远端依赖自动准备 |
@@ -241,9 +243,9 @@ py -3.12 -B tools\build_offline_zip.py --variant all
 
 - **最新版本**：[v1.0.0 发布说明](docs/releases/v1.0.0.md) — 与 v0.10.0 相比：
   - **本机 CUDA 训练加速**：新增 Triton 融合推理、CUDA Graph、GPU 端 D4 样本增强与 Windows `spawn` 并行搜索；训练参数更新保持 FP32，训练室显示推理路径、更新精度、搜索并行度和预计完成时间。
-  - **100 轮本机训练与续训**：本机混训上限提高到 100 轮，支持保存/恢复权重、优化器、随机数状态、回放池与逐轮指标；远程训练仍保持 20 轮。新增 `启动棋习-GPU.vbs` 与 `启动棋习-续训.vbs`。
+  - **100 轮本机训练与续训**：本机混训上限提高到 100 轮，支持保存/恢复权重、优化器、随机数状态、回放池与逐轮指标；远程训练仍保持 20 轮。新增 `启动棋习-GPU.vbs`，第 98 轮权重已加入模型列表。
   - **第 98 轮共享成果**：附带第 98 轮权重与 500 局独立换色评测，对内置第 200 轮得分率 71.30%（约 +158 Elo，95% 区间 68.0%～74.6%）。
-  - **发布包完整性**：CPU / NVIDIA 双包均包含新增 CUDA 模块、GPU/续训启动器和第 98 轮权重及评测文件。
+  - **发布包完整性**：CUDA 锁文件、GPU 启动器、Triton 与续训模块只放入 NVIDIA 版；CPU 版不携带 NVIDIA 专用文件，两版都包含第 98 轮权重与评测文件。
 - **历史版本**：[v0.10.0](https://github.com/cjhDuke/qixi/releases/tag/v0.10.0) · [v0.9.1](https://github.com/cjhDuke/qixi/releases/tag/v0.9.1) · [v0.9.0](https://github.com/cjhDuke/qixi/releases/tag/v0.9.0) · [v0.8.0](https://github.com/cjhDuke/qixi/releases/tag/v0.8.0) · [v0.7.0（发布说明）](docs/releases/v0.7.0.md) · [v0.6.0](docs/releases/v0.6.0.md) · [v0.5.1](docs/releases/v0.5.1.md) · [v0.5.0](docs/releases/v0.5.0.md) · [v0.4.0](docs/releases/v0.4.0.md) · [v0.3.0](docs/releases/v0.3.0.md) · [v0.2.0](docs/releases/v0.2.0.md) · [v0.1.0](docs/releases/v0.1.0.md)
 - **完整差异**：[v0.10.0...v1.0.0](https://github.com/cjhDuke/qixi/compare/v0.10.0...v1.0.0)
 - **后续规划**：详见 [路线图](docs/roadmap.md)
