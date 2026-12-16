@@ -57,15 +57,23 @@ APP_FILES = (
     "training_evaluation.py",
     "training_profile.py",
     "training_rating.py",
+    "training_resume.py",
     "training_selfplay.py",
     "training_update.py",
     "compute_metrics.py",
+    "triton_fcn.py",
     "web_desk.py",
     "web_host.py",
     "go_analysis.cfg",
     "第三方说明.txt",
 )
-LAUNCHER_FILES = ("启动棋习.vbs", "备用启动.cmd", "先读我.txt")
+LAUNCHER_FILES = (
+    "启动棋习.vbs",
+    "启动棋习-GPU.vbs",
+    "启动棋习-续训.vbs",
+    "备用启动.cmd",
+    "先读我.txt",
+)
 UI_FILES = (
     "index.html",
     "layout.css",
@@ -94,6 +102,14 @@ CURRENT_REPORT_FILES = (
     "training-summary.html",
     "head-to-head-50-125-200.json",
     "head-to-head-15x15-50-125-200.json",
+)
+SHARED_REPORT_FILES = (
+    "README.md",
+    "de32ce27e2ee-latest.pt",
+    "games.jsonl",
+    "report.html",
+    "settings.json",
+    "summary.json",
 )
 GOMOKU_WEIGHTS = (
     "round-00003.pt",
@@ -239,6 +255,7 @@ def _required_files(variant: str = "cpu") -> list[Path]:
     paths += [ROOT / "app" / "models" / "gomoku-checkpoints" / "manifest.json"]
     paths += [ROOT / "app" / "runs" / "local-4060" / name for name in LEGACY_REPORT_FILES]
     paths += [ROOT / "app" / "runs" / "gomoku-v2-50-125-200" / name for name in CURRENT_REPORT_FILES]
+    paths += [ROOT / "app" / "runs" / "gomoku-98-500" / name for name in SHARED_REPORT_FILES]
     paths += [ROOT / "app" / "models" / "katago" / name for name in KATAGO_FILES]
     paths += [ROOT / "runtime" / name for name in RUNTIME_CORE_FILES]
     paths += _runtime_ensurepip_wheels()
@@ -329,6 +346,7 @@ def _source_files(variant: str = "cpu") -> list[Path]:
     fixed += [ROOT / "app/models/gomoku-checkpoints" / name for name in (*GOMOKU_WEIGHTS, "manifest.json")]
     fixed += [ROOT / "app/runs/local-4060" / name for name in LEGACY_REPORT_FILES]
     fixed += [ROOT / "app/runs/gomoku-v2-50-125-200" / name for name in CURRENT_REPORT_FILES]
+    fixed += [ROOT / "app/runs/gomoku-98-500" / name for name in SHARED_REPORT_FILES]
     fixed += [ROOT / "app/models/katago" / name for name in KATAGO_FILES]
     fixed += _runtime_files()
     return sorted(fixed, key=lambda p: p.relative_to(ROOT).as_posix().casefold())
