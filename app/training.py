@@ -21,7 +21,7 @@ import numpy as np
 import torch
 from torch.nn import functional as F
 
-from az import FCNNetwork, Network, best, encode, load_net, searches
+from az import FCNNetwork, Network, best, encode, load_net, searches, rating_graphs
 from compute_metrics import ComputeMetrics
 from model_labels import trained_model_name
 from rules import Position, RULES, rules_for
@@ -31,7 +31,7 @@ import training_selfplay
 import training_update
 
 
-MAX_ROUNDS = 20
+MAX_ROUNDS = 100
 GAMES = 200
 VISITS = 32
 BOARD_SIZES = (9, 15)
@@ -59,8 +59,8 @@ REPORT_NAME = re.compile(r"(\d{14})-([a-f0-9]{12})-result\.json")
 CHECKPOINT_NAME = re.compile(r"[a-f0-9]{12}-latest\.pt")
 ALIAS = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}|[\w.-]{1,64}@(?:[\w.-]{1,253}|\[[a-fA-F0-9:]+\]):[0-9]{1,5}", re.ASCII)
 REPORT_LIMIT = 30
-# 每轮含七个尺寸的胜负与训练诊断，保留 20 轮完整记录。
-REPORT_BYTES = 128 * 1024
+# 每轮含七个尺寸的胜负与训练诊断，按轮数限制报告读取大小。
+REPORT_BYTES = MAX_ROUNDS * 8 * 1024
 
 
 OPENINGS = ((40, 41, 31, 49), (40, 30, 42, 38))
@@ -848,9 +848,9 @@ class Training:
             self.remote = remote
 
     def start(self, rounds, seed=None, seed_name=None, seed_rating=None, board_size=None, *,
-              profile_id=None, simulation_visits=None):
+              profile_id=None, simulation_visits=None, resume=None):
         if type(rounds) is not int or not 1 <= rounds <= MAX_ROUNDS:
-            raise ValueError("训练轮数须为 1–20 的整数。")
+            raise ValueError(f"训练轮数须为 1–{MAX_ROUNDS} 的整数。")
         if simulation_visits is not None and (type(simulation_visits) is not int or simulation_visits < 1):
             raise ValueError("模拟搜索次数必须为正整数。")
         if profile_id is not None and profile_id != PROFILE_ID:
@@ -873,9 +873,14 @@ class Training:
                 raise ValueError("当前已有训练任务，或正在关闭。")
             if self.state.get("pending"):
                 raise ValueError("请先提交或放弃上一次训练结果。")
+            if self.remote is not None:
+                from remote_compute import MAX_TRAINING_ROUNDS
+                if rounds > MAX_TRAINING_ROUNDS:
+                    raise ValueError(f"远程训练最多支持 {MAX_TRAINING_ROUNDS} 轮。")
             if simulation_visits is not None and self.remote is not None:
                 raise ValueError("快速模拟仅支持本机。")
             self.simulation_visits = simulation_visits
+            self.resume = resume
             if seed and self.remote is not None and getattr(self.remote, "kind", "alias") != "password":
                 raise ValueError("当前远程连接方式无法上传起始模型，请改用密码连接或从零训练。")
             if self.manual_submit:
@@ -1323,6 +1328,7 @@ class Training:
             if not isinstance(net, FCNNetwork):
                 raise ValueError("混训只接受全卷积（FCN）网络")
             net.board_size = None
+            use_triton = self.device.type == "cuda" and os.environ.get("QIXI_TRITON") == "1"
             reference = load_net(REFERENCE, self.device)[0] if REFERENCE.is_file() else None
             reference_rating = next((model["rating"] for model in builtin_models()
                                      if model["round"] == 200), RATING_REFERENCE)
@@ -1354,6 +1360,7 @@ class Training:
             accepted_state = _snapshot_training_state(net, optimizer)
             self._update(learner={
                 "architecture": dict(net.config), "device": next(net.parameters()).device.type,
+                "updatePrecision": "fp32", "ratingGraphs": use_triton,
                 "learningRate": optimizer.param_groups[0]["lr"], "valueWeight": value_weight,
                 "backboneLearningRate": (FINE_TUNE_BACKBONE_LR if seed else learning_rate),
                 "learningRateSchedule": LEARNING_RATE_SCHEDULE,
@@ -1367,12 +1374,47 @@ class Training:
             replay = deque(maxlen=REPLAY_ROUNDS)
             games_by_size = {size: 0 for size in TRAINING_SIZES}
             trained_sizes = set()
-            with _visit_budget():
-                for index in range(1, rounds + 1):
+            if self.resume:
+                from training_resume import pack_replay, save_session, unpack_replay
+                session_path, saved = self.resume
+                metrics = rated_metrics(saved["metrics"])
+                sample_count = saved["samples"]
+                updates = sum(row["diagnostics"]["optimizerSteps"] for row in metrics)
+                games_by_size = {int(k): v for k, v in saved["gamesBySize"].items()}
+                trained_sizes = {s for s, n in games_by_size.items() if n}
+                accepted_round = saved["model"]["round"]
+                checkpoint = self.work_dir / f"{self.run_id}-latest.pt"
+                torch.save(saved["model"], checkpoint)
+                if saved["best"]["round"] != accepted_round:
+                    torch.save(saved["best"], self.work_dir / f"{self.run_id}-r{saved['best']['round']}.pt")
+                net.load_state_dict(saved["model"]["weights"])
+                previous = deepcopy(net).eval()
+                if saved["optimizer"] is not None:
+                    optimizer.load_state_dict(saved["optimizer"])
+                    play_rng.bit_generator.state = saved["playRng"]
+                    train_rng.bit_generator.state = saved["trainRng"]
+                    replay.extend(unpack_replay(bucket) for bucket in saved["replay"])
+                else:
+                    # The older weights-only format never persisted RNG or AdamW state.
+                    play_rng = rng_for(0x53454C46 + len(metrics))
+                    train_rng = rng_for(0x54524149 + len(metrics))
+                accepted_state = _snapshot_training_state(net, optimizer)
+                started -= saved["elapsed"]
+                with self.lock:
+                    self.local_started = started
+                self._update(metrics=metrics, samples=sample_count, games=sum(games_by_size.values()),
+                             gamesBySize=dict(games_by_size), elapsed=saved["elapsed"],
+                             checkpoint=f"{OUTPUT_RELATIVE}{checkpoint.name}",
+                             learner={**self.state["learner"], "updates": updates,
+                                      "generatedPositions": sample_count, "checkpointRound": accepted_round,
+                                      "selfPlaySeconds": sum(r["diagnostics"]["selfPlaySeconds"] for r in metrics)})
+            with _visit_budget(), rating_graphs(use_triton):
+                for index in range(len(metrics) + 1, rounds + 1):
                     round_started = time.monotonic()
                     if self.device.type == "cuda":
                         torch.cuda.reset_peak_memory_stats(self.device)
                     self._update(round=index, completedInRound=0, gameId=None, ply=0,
+                                 usingReplay=bool(replay),
                                  gamesBySize=dict(games_by_size), learning={
                                      "stage": "selfplay", "round": index, "games": 0,
                                      "gameTotal": GAMES, "positions": 0, "batches": 0,
@@ -1405,6 +1447,10 @@ class Training:
                             )
                     training_data, replay_count = replay_sample(data, replay, train_rng)
                     training_data = _bucket_samples(training_data)
+                    batch_options = {}
+                    if use_triton:
+                        from triton_fcn import RoundSamples
+                        batch_options["gpu_samples"] = RoundSamples(training_data)
                     endings = [value for items in data.values() for _, _, value in items]
                     targets = [sum(1 for value in endings if value < 0),
                                sum(1 for value in endings if value == 0),
@@ -1445,13 +1491,14 @@ class Training:
                                        replay=replay_count)
                         epoch_policy, epoch_value = training_update.train_batches(
                             net, optimizer, epoch_batches, train_rng, on_batch=on_batch,
-                            cancel=self.cancel, stats=stats, value_weight=value_weight)
+                            cancel=self.cancel, stats=stats, value_weight=value_weight, **batch_options)
                         policy_total += epoch_policy
                         value_total += epoch_value
                         samples_processed += epoch_samples
                         processed_batches += len(epoch_batches)
                         if self.cancel.is_set():
                             break
+                    batch_options.clear()
                     if self.cancel.is_set():
                         break
                     eval_started = time.monotonic()
@@ -1515,6 +1562,8 @@ class Training:
                         "policySource": "mcts-visits",
                         "searchActors": selfplay.get("searchActors", 0),
                         "inferenceBackend": selfplay.get("inferenceBackend"),
+                        "updatePrecision": "fp32",
+                        "ratingGraphs": use_triton,
                         "simulationVisits": self.simulation_visits,
                         "seed": self.rng_seed,
                         "device": self.device.type,
@@ -1620,6 +1669,16 @@ class Training:
                     self._update(metrics=metrics, elapsed=int(time.monotonic() - started))
                     if not accepted:
                         _restore_training_state(net, optimizer, accepted_state)
+                    if self.resume:
+                        if accepted:
+                            saved["model"] = torch.load(checkpoint, map_location="cpu", weights_only=True)
+                            if best_round(metrics) == index:
+                                saved["best"] = saved["model"]
+                            saved["replay"] = (saved["replay"] + [pack_replay(data)])[-REPLAY_ROUNDS:]
+                        saved.update(metrics=metrics, samples=sample_count, gamesBySize=dict(games_by_size),
+                                     elapsed=int(time.monotonic() - started), optimizer=accepted_state[1],
+                                     playRng=play_rng.bit_generator.state, trainRng=train_rng.bit_generator.state)
+                        save_session(session_path, saved)
                     self._learning(stage="complete")
         except Exception as exc:
             phase = "failed"

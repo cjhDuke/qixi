@@ -515,11 +515,39 @@ class TrainingTests(unittest.TestCase):
             self.assertFalse(all(torch.equal(first_candidate[key], second_candidate[key])
                                  for key in first_candidate))
 
+    def test_full_local_history_is_readable_after_restart(self):
+        with tempfile.TemporaryDirectory() as output:
+            service = Training(output)
+            self.addCleanup(service.close)
+            with patch.object(service, "_run"):
+                service.start(100)
+                service.worker.join()
+            metrics = [{"round": i, "policy": 1.2, "value": 0.6, "accepted": True,
+                        "ratingVersion": 3, "startRating": 1500, "referenceRating": 1500,
+                        "match": "WD" * 12, "diagnostics": {"device": "cuda"},
+                        "selfPlay": {"positions": list(range(400))}} for i in range(1, 101)]
+            with service.lock:
+                service._finish_locked("finished", metrics=metrics, games=20000)
+            restored = Training(output)
+            self.addCleanup(restored.close)
+            report, = restored.reports()
+            self.assertEqual(report["completedRounds"], 100)
+            self.assertEqual(report["metrics"][-1]["round"], 100)
+            self.assertGreater((Path(output) / Path(report["manifest"]).name).stat().st_size, 128 * 1024)
+            evaluation = TrainingEvaluation(restored)
+            self.assertEqual(evaluation._archive_index(report["id"], 99), 99)
+            with self.assertRaises(ValueError):
+                evaluation._archive_index(report["id"], 101)
+
     def test_round_limit_and_closed_state(self):
         service = Training()
-        for invalid in (False, 0, 21, 1.5, "2"):
+        for invalid in (False, 0, 101, 1.5, "2"):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 service.start(invalid)
+        service.set_remote(SimpleNamespace(alias="test"))
+        with self.assertRaisesRegex(ValueError, "远程训练最多支持 20 轮"):
+            service.start(21)
+        service.set_remote(None)
         service.close()
         with self.assertRaises(ValueError):
             service.start(1)

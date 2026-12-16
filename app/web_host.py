@@ -16,7 +16,7 @@ import torch
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
-from training import BOARD_SIZES, RATING_ANCHOR, RATING_REFERENCE, BUILTINS, Training, builtin_models
+from training import BOARD_SIZES, MAX_ROUNDS, RATING_ANCHOR, RATING_REFERENCE, BUILTINS, Training, builtin_models
 from model_labels import imported_model_name, trained_model_name
 from compute_metrics import ComputeMetrics
 from remote_compute import (MIXED_PROFILE_ID, complete_training_snapshot,
@@ -256,7 +256,8 @@ def launch(root) -> bool:
                         if len(params.get("runId", [])) != 1 or set(params) - {"runId", "round"} or not re.fullmatch(r"[a-f0-9]{12}", params["runId"][0]):
                             raise ValueError("需要有效的训练任务编号。")
                         index = params.get("round", [None])[0]
-                        if index is not None and not re.fullmatch(r"[1-9]|1[0-9]|20", index):
+                        if index is not None and (not re.fullmatch(r"[1-9][0-9]{0,2}", index)
+                                                  or int(index) > MAX_ROUNDS):
                             raise ValueError("无效的权重轮次。")
                         snapshot = evaluation.snapshot(params["runId"][0], int(index) if index else None)
                     except ValueError as error:
@@ -491,7 +492,7 @@ def launch(root) -> bool:
             if path == "/api/training-evaluation":
                 try:
                     if (set(body) - {"round"} != {"action", "runId"} or type(body["runId"]) is not str
-                            or ("round" in body and (type(body["round"]) is not int or not 1 <= body["round"] <= 20))):
+                            or ("round" in body and (type(body["round"]) is not int or not 1 <= body["round"] <= MAX_ROUNDS))):
                         raise ValueError("需要指定训练任务。")
                     if body["action"] == "start":
                         with training_job_lock:
@@ -599,7 +600,8 @@ def launch(root) -> bool:
         server_thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .1}, daemon=True)
         server_thread.start()
         profile = tempfile.mkdtemp(prefix="qixi-edge-")
-        url = server.origin + "/"
+        resume_cuda = os.environ.get("QIXI_RESUME_CUDA") == "1"
+        url = server.origin + ("/#training" if resume_cuda else "/")
         process = subprocess.Popen([edge, "--app=" + url, "--user-data-dir=" + profile,
                                     "--no-first-run", "--disable-background-mode",
                                     "--disable-background-networking"],
@@ -641,6 +643,12 @@ def launch(root) -> bool:
                 return snapshot
 
         desk = WebDesk(root, publish, training=training, remote_sessions=remote_sessions)
+        if resume_cuda:
+            from training_resume import start_session
+            try:
+                start_session(training)
+            except (OSError, ValueError, RuntimeError) as exc:
+                training._update(phase="failed", error=f"续训未启动 · {exc}")
         publish()  # Initial immutable snapshot, created only on the Tk thread.
         root.after(POLL_MS, drain_requests)
 

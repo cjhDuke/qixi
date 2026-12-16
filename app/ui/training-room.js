@@ -30,6 +30,8 @@
   const inferenceLabel = value => ({
     "cuda-fp16-compile": "GPU · FP16 + 编译",
     "cuda-fp16-fused": "GPU · FP16 + BN 融合",
+    "cuda-triton-graph": "GPU · Triton + CUDA Graph",
+    "cuda-triton-bias-graph": "GPU · Triton 大批次融合 + CUDA Graph",
     "cuda-autocast": "GPU · FP16 autocast",
     "cpu-fp32": "CPU · float32",
     "mps-fp32": "MPS · float32",
@@ -102,10 +104,20 @@
     const completed = metrics.findLast(row => Number.isFinite(row.elo));
     const lastGame = completed?.selfPlay;
     const measured = metrics.filter(row => finite(row.diagnostics?.roundSeconds) && Number.isFinite(row.elo));
-    const recent = measured.slice(-3);
-    const average = recent.length && recent.reduce((total, row) => total + row.diagnostics.roundSeconds, 0) / recent.length;
-    const remaining = average && running ? Math.max(0, average * (snap.rounds - measured.length)
-      - Math.max(0, (snap.elapsed || 0) - measured.reduce((sum, row) => sum + row.diagnostics.roundSeconds, 0))) : 0;
+    const latest = completed?.diagnostics || {};
+    const comparable = measured.filter(row => {
+      const d = row.diagnostics;
+      return d.inferenceBackend === (info?.inferenceBackend || latest.inferenceBackend)
+        && d.searchActors === (info?.searchActors ?? latest.searchActors)
+        && (d.updatePrecision || "fp32") === (info?.updatePrecision || latest.updatePrecision || "fp32")
+        && Boolean(d.ratingGraphs) === Boolean(info?.ratingGraphs ?? latest.ratingGraphs)
+        && Boolean(row.replay) === (snap.usingReplay ?? Boolean(completed?.replay));
+    });
+    const recent = comparable.slice(-7).map(row => row.diagnostics.roundSeconds).sort((a, b) => a - b);
+    const mid = Math.floor(recent.length / 2);
+    const median = recent.length ? (recent[mid] + recent[Math.floor((recent.length - 1) / 2)]) / 2 : 0;
+    const spent = Math.max(0, (snap.elapsed || 0) - measured.reduce((sum, row) => sum + row.diagnostics.roundSeconds, 0));
+    const remaining = running ? Math.max(0, median * (snap.rounds - measured.length) - Math.min(spent, median)) : 0;
     const rating = currentMetric?.rating ?? currentMetric?.elo;
     const current = savedRound ? "第 " + savedRound + " 轮" + (rating == null ? "权重" : " · " + rating + " Elo") : origin;
     const actualDevice = info?.device || metrics.findLast(row => row.diagnostics?.device)?.diagnostics?.device || "";
@@ -173,7 +185,9 @@
         ...(finite(lastGame?.selfPlayPolicyEntropy) ? [["自对弈策略熵（nat）",
           num(lastGame.selfPlayPolicyEntropy, 3)]] : []),
         ...(measured.length ? [["最近一轮耗时", num(measured.at(-1).diagnostics.roundSeconds, 1) + " 秒"]] : []),
-        ...(remaining > 0 ? [["按最近 " + recent.length + " 轮估算", "约剩 " + Math.ceil(remaining / 60) + " 分钟"]] : []),
+        ...(remaining > 0 ? [["同配置近 " + recent.length + " 轮中位数", "约剩 " + Math.ceil(remaining / 60) + " 分钟"],
+          ["预计完成", new Date(Date.now() + remaining * 1000).toLocaleString("zh-CN", {
+            month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false })]] : []),
         ["训练轮次", trainingRound]],
       stages:[
         phaseStep(0, "自我对弈", playStageText, "等待开始"),
@@ -185,6 +199,8 @@
       compute:[["实际执行设备", execution], ["下次计算位置", nextCompute],
         ["底层设备", actualDevice ? actualDevice.toUpperCase() : "未报告"],
         ["自对弈局面 / 秒", num(info?.positionsPerSecond)],
+        ...(info?.updatePrecision ? [["参数更新精度", info.updatePrecision.toUpperCase()]] : []),
+        ...(info?.ratingGraphs ? [["对局评测", "CUDA Graph · 原精度"]] : []),
         ["已完成优化批次", count(info?.updates)], ["优化器学习率", finite(info?.learningRate) ? String(info.learningRate) : "—"],
         ["最近梯度范数", num(last?.gradNorm ?? last?.diagnostics?.gradNorm, 3)],
         ["策略熵（nat）", num(last?.policyEntropy ?? last?.diagnostics?.policyEntropy, 3)],

@@ -45,7 +45,7 @@ let setupTrigger;
 let modelDebugOpen = false;
 let modelDebugTrigger;
 let notice;
-let mainView = "play";
+let mainView = window.location?.hash === "#training" ? "training" : "play";
 let immersive = false;
 let trainingMode = "gomoku";
 let pending = false;

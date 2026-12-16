@@ -88,7 +88,7 @@ def _device(net):
 
 
 def train_batches(net, optimizer, batches, rng, on_batch=None, cancel=None, *,
-                  stats=None, value_weight=1.0, max_grad_norm=MAX_GRAD_NORM):
+                  stats=None, value_weight=1.0, max_grad_norm=MAX_GRAD_NORM, gpu_samples=None):
     """逐批更新网络，返回按批次样本数加权累计的 (policy_total, value_total)。"""
     total = len(batches)
     policy_total = 0.0
@@ -99,24 +99,27 @@ def train_batches(net, optimizer, batches, rng, on_batch=None, cancel=None, *,
             break
         if not batch:
             continue
-        augmented = []
-        for planes, policy, value in batch:
-            transformed_planes, transformed_policy = _augment_sample(
-                planes, policy, int(rng.integers(8)))
-            if transformed_planes.shape[-1] != size:
-                raise ValueError("批次内棋盘尺寸不一致")
-            augmented.append((transformed_planes, transformed_policy, value))
-        planes = np.stack([item[0] for item in augmented])
-        targets = np.stack([item[1] for item in augmented])
-        if any(item[2] is None for item in augmented):
-            raise ValueError("自对弈样本缺少终局结果")
-        values = np.asarray([item[2] for item in augmented], dtype=np.float32)
-        cells = size * size
-        if targets.shape != (len(batch), cells):
-            raise ValueError("策略目标形状与批次尺寸不一致")
-        inputs = torch.from_numpy(planes).to(device)
-        policy_target = torch.from_numpy(targets).to(device)
-        value_target = torch.from_numpy(values).to(device)
+        if gpu_samples is not None:
+            inputs, policy_target, value_target = gpu_samples.batch(size, batch, rng)
+        else:
+            augmented = []
+            for planes, policy, value in batch:
+                transformed_planes, transformed_policy = _augment_sample(
+                    planes, policy, int(rng.integers(8)))
+                if transformed_planes.shape[-1] != size:
+                    raise ValueError("批次内棋盘尺寸不一致")
+                augmented.append((transformed_planes, transformed_policy, value))
+            planes = np.stack([item[0] for item in augmented])
+            targets = np.stack([item[1] for item in augmented])
+            if any(item[2] is None for item in augmented):
+                raise ValueError("自对弈样本缺少终局结果")
+            values = np.asarray([item[2] for item in augmented], dtype=np.float32)
+            cells = size * size
+            if targets.shape != (len(batch), cells):
+                raise ValueError("策略目标形状与批次尺寸不一致")
+            inputs = torch.from_numpy(planes).to(device)
+            policy_target = torch.from_numpy(targets).to(device)
+            value_target = torch.from_numpy(values).to(device)
         logits, predicted = net(inputs)
         logits = logits.flatten(1)
         predicted = predicted.flatten()
@@ -131,19 +134,22 @@ def train_batches(net, optimizer, batches, rng, on_batch=None, cancel=None, *,
         optimizer.zero_grad()
         loss.backward()
         clipped = None
+        if max_grad_norm is not None and max_grad_norm > 0:
+            clipped = torch.nn.utils.clip_grad_norm_(net.parameters(), max_grad_norm)
         if stats is not None:
             with torch.no_grad():
-                norms = [p.grad.norm() for p in net.parameters() if p.grad is not None]
-                grad = torch.stack(norms).norm().item()
+                if clipped is not None:
+                    # clip_grad_norm_ returns the norm before clipping.
+                    grad = float(clipped)
+                    stats["clippedGradNorm"] = grad
+                else:
+                    norms = [p.grad.norm() for p in net.parameters() if p.grad is not None]
+                    grad = torch.stack(norms).norm().item()
                 if not np.isfinite(grad):
                     raise ValueError("训练梯度不是有限值")
                 entropy = -(log_probs.exp() * log_probs).sum(1).mean().item()
                 stats.update(gradNorm=grad, maxGradNorm=max(grad, stats.get("maxGradNorm", 0)),
                              policyEntropy=entropy, maxGradNormLimit=max_grad_norm)
-        if max_grad_norm is not None and max_grad_norm > 0:
-            clipped = torch.nn.utils.clip_grad_norm_(net.parameters(), max_grad_norm)
-            if stats is not None:
-                stats["clippedGradNorm"] = float(clipped)
         optimizer.step()
         weight = len(batch)
         policy_batch = float(policy_loss.detach().item())
