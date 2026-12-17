@@ -1234,8 +1234,13 @@ class FirstRunApp:
 
 
 def main() -> int:
+    import first_run_web
     root = tk.Tk()
     profile = load_release_profile(ROOT)
+    exit_code = first_run_web.run_web_first_run(root, profile, root_dir=ROOT)
+    if exit_code is not None:
+        return exit_code
+    root.deiconify()
     app = FirstRunApp(root, profile, root_dir=ROOT)
     root.mainloop()
     return app.exit_code

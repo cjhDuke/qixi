@@ -999,3 +999,142 @@ body.liquid-controls dialog.compute-dialog[open]:not([data-qixi-revealing]) .com
   background: color-mix(in srgb, var(--lg-fill) 13%, transparent);
   color: var(--lg-fill);
 }
+
+/* Unified Glisse bridges & native form controls */
+.liquid-controls .qixi-glisse-hidden {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  padding: 0 !important;
+  margin: -1px !important;
+  overflow: hidden !important;
+  clip: rect(0 0 0 0) !important;
+  white-space: nowrap !important;
+  border: 0 !important;
+  pointer-events: none !important;
+}
+.qixi-native-select-host {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  vertical-align: middle;
+}
+.qixi-native-select-host[data-for="training-seed"] {
+  min-width: 240px;
+}
+.qixi-native-select-host[data-for="run-report-select"],
+.qixi-native-select-host[data-for="checkpoint-eval-run"] {
+  min-width: 210px;
+}
+.qixi-native-select-host[data-for="run-report-round"],
+.qixi-native-select-host[data-for="ranking-filter"],
+.qixi-native-select-host[data-for="experiment-filter"] {
+  min-width: 132px;
+}
+.qixi-native-select-host[data-for="variation-count"] {
+  min-width: 82px;
+}
+.setup-field.setup-inline {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 0;
+  width: 100%;
+  min-width: 0;
+}
+.setup-field.setup-inline .setup-dropdown-inline {
+  width: 100%;
+  min-width: 0;
+}
+body.liquid-controls .setup-dropdown .lg-input input,
+body.liquid-controls .lg-input input {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.qixi-native-checkbox-host {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  margin-right: 4px;
+}
+.qixi-glisse-check-label {
+  display: inline-flex !important;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.model-analysis-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.cloud-replay-slider {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 210px;
+}
+.cloud-replay-slider > span {
+  white-space: nowrap;
+  font-size: 13px;
+  color: var(--muted);
+}
+.cloud-download-progress {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 220px;
+}
+.cloud-game-picker {
+  max-width: 380px;
+  margin-bottom: 10px;
+}
+body.liquid-controls #training-rounds,
+body.liquid-controls #compute-form input:not([type="checkbox"]) {
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 12px;
+  border: 1px solid var(--qixi-glass-edge, #d8cec3);
+  background: rgb(255 254 251 / .78);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / .88), 0 1px 2px rgb(44 34 27 / .05);
+  color: var(--lg-foreground);
+  font-family: var(--serif);
+  font-size: 14px;
+  outline: none;
+  transition: border-color .16s ease, box-shadow .16s ease, background .16s ease;
+}
+body.liquid-controls #training-rounds {
+  width: 72px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+body.liquid-controls #training-rounds:focus,
+body.liquid-controls #compute-form input:not([type="checkbox"]):focus {
+  border-color: var(--lg-fill);
+  background: rgb(255 254 251 / .95);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--lg-fill) 18%, transparent);
+}
+body.liquid-controls progress {
+  appearance: none;
+  -webkit-appearance: none;
+  height: 8px;
+  border: 0;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgb(120 105 88 / .14);
+  box-shadow: inset 0 1px 2px rgb(44 34 27 / .08);
+}
+body.liquid-controls progress::-webkit-progress-bar {
+  background: rgb(120 105 88 / .14);
+  border-radius: 999px;
+}
+body.liquid-controls progress::-webkit-progress-value {
+  background: var(--lg-fill);
+  border-radius: 999px;
+  transition: width .2s ease;
+}

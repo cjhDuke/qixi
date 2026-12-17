@@ -1,6 +1,7 @@
 """首次启动环境引导、进度解析与免检测标记回归。"""
 
 import json
+import io
 import queue
 import sys
 import tempfile
@@ -634,6 +635,197 @@ class FirstRunTests(unittest.TestCase):
             event[0] == "stage" and "导入校验失败" in event[1]
             for event in received
         ))
+
+
+import first_run_web
+import urllib.request
+import urllib.error
+import http.client
+
+
+class WebFirstRunTests(unittest.TestCase):
+    def test_controller_and_web_host(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory(dir=PROJECT / "tests")))
+        ui_dir = folder / "app" / "ui"
+        ui_dir.mkdir(parents=True)
+        (ui_dir / "first-run.html").write_text("<html><body>__QIXI_SESSION__</body></html>", encoding="utf-8")
+        for name in first_run_web.UI_STATIC_FILES:
+            (ui_dir / name).write_text("/* static */", encoding="utf-8")
+
+        profile = {"edition": "cpu", "displayName": "CPU 版"}
+        controller = first_run_web.FirstRunController(profile, root_dir=folder)
+        self.assertEqual(controller.edition, "cpu")
+        
+        # Test snapshot
+        snap = controller.snapshot()
+        self.assertIn("phase", snap)
+        self.assertIn("edition", snap)
+
+        # Test handle_action select_candidate
+        res = controller.handle_action({"action": "select_candidate", "index": 0})
+        self.assertIn("selectedIndex", res)
+
+        # Test handler with mock request / wfile
+        token = "test-token-123"
+        authority = "127.0.0.1:8080"
+        origin = "http://127.0.0.1:8080"
+
+        handler_cls = first_run_web.make_handler(controller, ui_dir, token, authority, origin)
+
+        # Helper to invoke request
+        def invoke(method, path, headers=None, body=None):
+            req_body = body.encode("utf-8") if isinstance(body, str) else (body or b"")
+            req_lines = [f"{method} {path} HTTP/1.1"]
+            hdrs = {"Host": authority, "X-Qixi-Session": token, "Origin": origin}
+            if headers:
+                hdrs.update(headers)
+            if req_body:
+                hdrs["Content-Length"] = str(len(req_body))
+            for k, v in hdrs.items():
+                req_lines.append(f"{k}: {v}")
+            req_lines.append("")
+            req_lines.append("")
+            req_data = "\r\n".join(req_lines).encode("utf-8") + req_body
+
+            rfile = io.BytesIO(req_data)
+            wfile = io.BytesIO()
+            
+            class DummySocket:
+                def makefile(self, mode, *args, **kwargs):
+                    if "r" in mode:
+                        return rfile
+                    return wfile
+                def sendall(self, data):
+                    wfile.write(data)
+                def close(self):
+                    pass
+
+            class DummyServer:
+                server_address = ("127.0.0.1", 8080)
+
+            class TestableHandler(handler_cls):
+                def __init__(self):
+                    self.server = DummyServer()
+                    self.request = DummySocket()
+                    self.client_address = ("127.0.0.1", 12345)
+                    try:
+                        self.setup()
+                        self.handle()
+                    finally:
+                        self.finish()
+
+            handler = TestableHandler()
+            return wfile.getvalue()
+
+        # 1. GET /
+        raw = invoke("GET", "/")
+        self.assertIn(b"200 OK", raw)
+        self.assertIn(b"test-token-123", raw)
+
+        # 2. GET /ui/first-run.css
+        raw = invoke("GET", "/ui/first-run.css")
+        self.assertIn(b"200 OK", raw)
+        self.assertIn(b"/* static */", raw)
+
+        # 3. GET /api/state without auth
+        raw = invoke("GET", "/api/state", headers={"X-Qixi-Session": "bad"})
+        self.assertIn(b"403", raw)
+
+        # 4. GET /api/state with valid auth
+        raw = invoke("GET", "/api/state")
+        self.assertIn(b"200 OK", raw)
+        self.assertIn(b"phase", raw)
+
+        # 5. POST /api/action
+        raw = invoke("POST", "/api/action", body=json.dumps({"action": "select_candidate", "index": 0}))
+        self.assertIn(b"200 OK", raw)
+        self.assertIn(b"selectedIndex", raw)
+
+        # 6. Path traversal is blocked
+        raw = invoke("GET", "/ui/../first-run.html")
+        self.assertIn(b"404", raw)
+
+    def test_controller_real_inspections_switch_cpu_and_launch(self):
+        helper = FirstRunTests()
+        helper.addCleanup = self.addCleanup
+        helper.enterContext = self.enterContext
+        folder, _ = helper.make_repo_files()
+        python_path = folder / "conda" / "python.exe"
+        python_path.parent.mkdir(parents=True, exist_ok=True)
+        python_path.write_bytes(b"python")
+
+        cpu_probe = check_env.PythonProbe(
+            executable=python_path,
+            version=(3, 12, 6),
+            packages={"numpy": "1.26.4", "torch": "2.5.0+cpu", **SSH_PACKAGES},
+            tkinter=True,
+            venv_ok=True,
+            ensurepip_ok=True,
+            pip_ok=True,
+            inference_ok=True,
+            ssh_import_errors={},
+            torch_file=str(folder / "torch" / "__init__.py"),
+        )
+        local_gpu_probe = check_env.PythonProbe(
+            executable=python_path,
+            version=(3, 12, 14),
+            packages={"numpy": "1.26.4", "torch": "2.11.0+cu128"},
+            torch_cuda="12.8",
+            cuda_available=True,
+            tkinter=True,
+            venv_ok=True,
+            ensurepip_ok=True,
+            pip_ok=True,
+            inference_ok=True,
+            ssh_import_errors={"paramiko": "No module named 'paramiko'"},
+            torch_file=str(folder / "torch-gpu" / "__init__.py"),
+        )
+        nvidia = ["NVIDIA GeForce RTX 4060 Laptop GPU"]
+        cpu_item = check_env.inspect_environment(
+            root=folder, force_cpu=False, python=python_path, python_source="conda",
+            probe=cpu_probe, nvidia_adapters=nvidia, node_info=None, npm_info=None,
+        )
+        gpu_item = check_env.inspect_environment(
+            root=folder, force_cpu=False, python=python_path, python_source="conda",
+            probe=local_gpu_probe, nvidia_adapters=nvidia, node_info=None, npm_info=None,
+        )
+
+        exited = []
+        controller = first_run_web.FirstRunController(
+            {"edition": "auto", "displayName": "开发版"},
+            root_dir=folder,
+            on_exit=lambda: exited.append(True),
+        )
+        controller.candidates = [cpu_item, gpu_item]
+        controller._show_candidates(gpu_item)
+
+        snap = controller.snapshot()
+        self.assertEqual(snap["phase"], "candidates")
+        self.assertEqual(snap["selectedIndex"], 1)
+        self.assertEqual(snap["candidates"][0]["status"], "可切换 CPU")
+        self.assertEqual(snap["candidates"][0]["statusKind"], "cpu-switch")
+        self.assertEqual(snap["candidates"][1]["status"], "仅本地可用")
+        self.assertEqual(snap["candidates"][1]["statusKind"], "local")
+        self.assertTrue(snap["candidates"][1]["canConfigureSsh"])
+
+        # Switch to CPU detection mode: first item becomes ready
+        switched = controller.handle_action({"action": "switch_device", "index": 0})
+        self.assertTrue(switched["forceCpu"])
+        self.assertEqual(switched["candidates"][0]["status"], "可用")
+        self.assertEqual(switched["candidates"][0]["statusKind"], "ready")
+
+        # Configure SSH opens plan page
+        plan_snap = controller.handle_action({"action": "configure_ssh", "index": 1})
+        self.assertEqual(plan_snap["phase"], "plan")
+        self.assertIsNotNone(plan_snap["plan"])
+
+        # Launch ready environment
+        controller._show_candidates(controller.candidates[0])
+        with patch.object(check_env, "launch_app") as launch_mock:
+            launched = controller.handle_action({"action": "use_candidate", "index": 0})
+        self.assertEqual(launched["phase"], "launching")
+        self.assertEqual(controller.exit_code, 0)
+        launch_mock.assert_called_once()
 
 
 if __name__ == "__main__":

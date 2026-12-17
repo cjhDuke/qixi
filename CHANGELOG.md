@@ -1,5 +1,12 @@
 # 更新日志
 
+## 1.1.2 — 2026-12-17
+
+- 首次启动环境检测与解释器选择引导升级为 Edge Web + Glisse Liquid Glass 界面（`tools/first_run_web.py` 与 `app/ui/first-run.html/css/js`），复用项目暖白玻璃面板、状态胶囊及 Glisse `Button` / `Progress` / `Spinner`；Edge 不可用或设置 `QIXI_LEGACY_UI=1` 时自动回退原 Tk 引导。
+- 全站表单控件统一复用 Glisse UI 规范：训练室「起始模型」「快速模拟」、复盘「候选数量」、训练报告与模型评估下拉框以及远程算力用途复选框无缝桥接为 Glisse `SetupChoice` 与 `Checkbox`；「模型调试」与「围棋远程贡献」弹窗同步替换为 Glisse `Switch`、`Slider`、`Input`、`Progress` 与 `SetupChoice`；静态数字/文本输入框与进度条统一为暖白毛玻璃样式。
+
+完整说明见 [v1.1.2 发布说明](docs/releases/v1.1.2.md)。
+
 ## 1.1.1 — 2026-12-16
 
 - 修复 Windows 启动器漏检不同版本 Python、PyTorch 和不同名称 Conda 环境的问题。已有 Python 3.10+ 环境以实际模型推理结果判断能否复用，自动安装仍使用 Python 3.12。

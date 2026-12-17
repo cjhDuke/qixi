@@ -8,7 +8,7 @@
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](docs/development.md)
 [![PyTorch](https://img.shields.io/badge/PyTorch-CPU%20%2F%20NVIDIA-EE4C2C?logo=pytorch&logoColor=white)](docs/development.md)
 [![Engine](https://img.shields.io/badge/Go%20Engine-KataGo-2E7D32)](docs/development.md)
-[![Release](https://img.shields.io/badge/Release-v1.1.1-9C4D34)](https://github.com/cjhDuke/qixi/releases/tag/v1.1.1)
+[![Release](https://img.shields.io/badge/Release-v1.1.2-9C4D34)](https://github.com/cjhDuke/qixi/releases/tag/v1.1.2)
 [![Windows checks](https://github.com/cjhDuke/qixi/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/cjhDuke/qixi/actions/workflows/ci.yml)
 
 [界面一览](#-界面一览) · [核心特性](#-核心特性) · [系统架构](#-系统架构) · [快速上手](#-快速上手) · [开发与测试](#-开发与测试) · [版本记录](#-版本记录)
@@ -156,12 +156,12 @@ flowchart LR
 
 ### 方式一：直接运行 Windows 发布包（推荐）
 
-从 [棋习 v1.1.1 Release](https://github.com/cjhDuke/qixi/releases/tag/v1.1.1) 按电脑配置选择一个压缩包：
+从 [棋习 v1.1.2 Release](https://github.com/cjhDuke/qixi/releases/tag/v1.1.2) 按电脑配置选择一个压缩包：
 
 | 版本 | 附件 | 适用场景 |
 | --- | --- | --- |
-| **CPU 版** | `qixi-v1.1.1-windows-x64-cpu.zip` | 没有 NVIDIA 显卡或不需要 CUDA 的电脑；缺失时自动准备 CPU 版 PyTorch，已有的兼容 PyTorch 环境会直接复用 |
-| **NVIDIA 版** | `qixi-v1.1.1-windows-x64-nvidia.zip` | 有 NVIDIA 显卡的电脑；优先复用本机已有的兼容 CUDA 环境，缺失时自动准备 CUDA 版 PyTorch |
+| **CPU 版** | `qixi-v1.1.2-windows-x64-cpu.zip` | 没有 NVIDIA 显卡或不需要 CUDA 的电脑；缺失时自动准备 CPU 版 PyTorch，已有的兼容 PyTorch 环境会直接复用 |
+| **NVIDIA 版** | `qixi-v1.1.2-windows-x64-nvidia.zip` | 有 NVIDIA 显卡的电脑；优先复用本机已有的兼容 CUDA 环境，缺失时自动准备 CUDA 版 PyTorch |
 
 CPU 版不携带 CUDA 依赖锁、GPU 启动器、续训模块、CUDA KataGo 与 `runtime/gpu-*`；这些 NVIDIA 专用文件只放入 NVIDIA 版。两版都包含普通启动器、共享模型、界面、远程算力支持、CUDA/CPU KataGo 回退能力，以及用于远端 GPU 训练上传的 `app/triton_fcn.py`。
 
@@ -185,7 +185,7 @@ py -3.12 -B -X utf8 tools/check_env.py --install
 
 > **提示**
 > - 仓库只提交轻量、项目专用的资产：题库与许可、已打包的界面组件、配置、依赖锁文件和内置五子棋权重。Python 虚拟环境、PyTorch/CUDA、`node_modules`、KataGo、随包 `runtime/` 与 `dist/` 不进入 Git。
-> - `tools/first_run.py` 负责环境选择、安装进度、验证与启动。复用已有环境时按推理结果判断，自动安装仍采用 Python 3.12 和锁定版本，用户确认后安装到项目 `.venv`。两个发布包均携带 `requirements-paramiko.txt` 锁定的离线 wheel 作为兜底。`tools/check_env.py` 提供同一套发现与安装计划，也支持 `--python 路径` 或 `QIXI_PYTHON` 指定环境；外部 Conda、uv、PATH 环境不会被写入依赖。
+> - `tools/first_run.py` 与 `tools/first_run_web.py` 负责环境选择、安装进度、验证与启动（优先使用与主界面统一的 Edge Web + Glisse 引导窗口，Edge 不可用或设置 `QIXI_LEGACY_UI=1` 时自动回退 Tk）。复用已有环境时按推理结果判断，自动安装仍采用 Python 3.12 和锁定版本，用户确认后安装到项目 `.venv`。两个发布包均携带 `requirements-paramiko.txt` 锁定的离线 wheel 作为兜底。`tools/check_env.py` 提供同一套发现与安装计划，也支持 `--python 路径` 或 `QIXI_PYTHON` 指定环境；外部 Conda、uv、PATH 环境不会被写入依赖。
 > - 检查通过后双击 `启动棋习.vbs`，或使用检测结果选中的解释器运行 `app\desk.py`。需要补齐依赖时脚本会创建项目 `.venv`，之后可用 `.\.venv\Scripts\python.exe -B -X utf8 app\desk.py`。
 > - 首次启用围棋 KataGo AI 或排查 OpenCL/CPU 引擎问题，请参阅 [开发指南](docs/development.md)。
 > - 如需调试传统 Tkinter 界面，可参考 [.env.example](.env.example) 设置 `QIXI_LEGACY_UI=1`。
@@ -241,11 +241,11 @@ py -3.12 -B tools\build_offline_zip.py --variant all
 
 ## 📌 版本记录
 
-- **最新版本** [v1.1.1 发布说明](docs/releases/v1.1.1.md)
-  - Windows 启动器按实际模型推理结果复用已有 Python 和 PyTorch 环境，支持手动选择解释器和查看失败原因。
-  - 上次使用的环境会在启动时重新验证。缺少 SSH 依赖时可继续使用本地功能。
-- **历史版本**：[v1.1.0](docs/releases/v1.1.0.md) · [v1.0.0](https://github.com/cjhDuke/qixi/releases/tag/v1.0.0) · [v0.10.0](https://github.com/cjhDuke/qixi/releases/tag/v0.10.0) · [v0.9.1](https://github.com/cjhDuke/qixi/releases/tag/v0.9.1) · [v0.9.0](https://github.com/cjhDuke/qixi/releases/tag/v0.9.0) · [v0.8.0](https://github.com/cjhDuke/qixi/releases/tag/v0.8.0) · [v0.7.0（发布说明）](docs/releases/v0.7.0.md) · [v0.6.0](docs/releases/v0.6.0.md) · [v0.5.1](docs/releases/v0.5.1.md) · [v0.5.0](docs/releases/v0.5.0.md) · [v0.4.0](docs/releases/v0.4.0.md) · [v0.3.0](docs/releases/v0.3.0.md) · [v0.2.0](docs/releases/v0.2.0.md) · [v0.1.0](docs/releases/v0.1.0.md)
-- **完整差异**：[v1.1.0...v1.1.1](https://github.com/cjhDuke/qixi/compare/v1.1.0...v1.1.1)
+- **最新版本** [v1.1.2 发布说明](docs/releases/v1.1.2.md)
+  - 首次启动环境加载与解释器选择引导升级为 Edge Web + Glisse 界面，与主界面视觉和交互完全统一。
+  - 全站训练室、训练报告、复盘、远程算力、模型调试与围棋贡献面板的下拉框、勾选框、开关、滑块、输入框与进度条全面统一为 Glisse UI 规范。
+- **历史版本**：[v1.1.1](docs/releases/v1.1.1.md) · [v1.1.0](docs/releases/v1.1.0.md) · [v1.0.0](https://github.com/cjhDuke/qixi/releases/tag/v1.0.0) · [v0.10.0](https://github.com/cjhDuke/qixi/releases/tag/v0.10.0) · [v0.9.1](https://github.com/cjhDuke/qixi/releases/tag/v0.9.1) · [v0.9.0](https://github.com/cjhDuke/qixi/releases/tag/v0.9.0) · [v0.8.0](https://github.com/cjhDuke/qixi/releases/tag/v0.8.0) · [v0.7.0（发布说明）](docs/releases/v0.7.0.md) · [v0.6.0](docs/releases/v0.6.0.md) · [v0.5.1](docs/releases/v0.5.1.md) · [v0.5.0](docs/releases/v0.5.0.md) · [v0.4.0](docs/releases/v0.4.0.md) · [v0.3.0](docs/releases/v0.3.0.md) · [v0.2.0](docs/releases/v0.2.0.md) · [v0.1.0](docs/releases/v0.1.0.md)
+- **完整差异**：[v1.1.1...v1.1.2](https://github.com/cjhDuke/qixi/compare/v1.1.1...v1.1.2)
 - **后续规划**：详见 [路线图](docs/roadmap.md)
 
 ---

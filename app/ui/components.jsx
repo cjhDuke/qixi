@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { createPortal } from "react-dom";
-import { Button, Combobox, Dialog, Input, Menu, Modal, SegmentedControl } from "glisse";
+import { Button, Checkbox, Combobox, Dialog, Input, Menu, Modal, Progress, SegmentedControl, Slider, Spinner, Switch } from "glisse";
 import { animateReveal } from "./reveal.js";
 
 const navItems = [
@@ -42,8 +42,10 @@ const puzzleGameChips = [
   { key: "go_9", label: "9路围棋" },
   { key: "go_19", label: "19路围棋" },
 ];
+const firstRunHost = document.getElementById("first-run-root");
 const templateHost = document.getElementById("component-template");
-const root = createRoot(templateHost || document.getElementById("glisse-root"));
+const rootHost = firstRunHost || templateHost || document.getElementById("glisse-root");
+const root = rootHost ? createRoot(rootHost) : null;
 
 
 function portal(id, children) {
@@ -86,13 +88,14 @@ function Icon({ name }) {
   );
 }
 
-function SetupChoice({ id, label, items, value, onValueChange, wide = false }) {
+function SetupChoice({ id, label, items, value, onValueChange, wide = false, disabled = false, inline = false, ariaLabel }) {
   const field = useRef(null);
-  const labelId = id + "-label";
-  const selected = items.find(item => item.value === value);
+  const labelId = label ? id + "-label" : undefined;
+  const selected = items.find(item => item.value === value) || items[0];
 
   useLayoutEffect(() => {
-    const input = field.current.querySelector("input");
+    const input = field.current?.querySelector("input");
+    if (!input) return;
     let frame;
     let cancel;
     const observer = new MutationObserver(() => {
@@ -114,37 +117,236 @@ function SetupChoice({ id, label, items, value, onValueChange, wide = false }) {
   }, []);
 
   function closeWithInput(event) {
-    if (event.currentTarget.getAttribute("aria-expanded") !== "true") return;
+    if (disabled || event.currentTarget.getAttribute("aria-expanded") !== "true") return;
     event.preventDefault();
-    field.current.querySelector(".lg-combobox-toggle").click();
+    field.current.querySelector(".lg-combobox-toggle")?.click();
   }
 
   function openWithKeyboard(event) {
-    if ((event.key !== "Enter" && event.key !== " ") ||
+    if (disabled || (event.key !== "Enter" && event.key !== " ") ||
         event.currentTarget.getAttribute("aria-expanded") === "true") return;
     event.preventDefault();
     event.currentTarget.click();
   }
 
+  const cls = inline ? "setup-field setup-inline" : wide ? "setup-field setup-wide" : "setup-field";
   return (
-    <div ref={field} className={wide ? "setup-field setup-wide" : "setup-field"}>
-      <label id={labelId} htmlFor={id}>{label}</label>
+    <div ref={field} className={cls}>
+      {label && <label id={labelId} htmlFor={id}>{label}</label>}
       <Combobox
         id={id}
-        className="setup-dropdown"
+        size={inline ? "sm" : undefined}
+        className={inline ? "setup-dropdown setup-dropdown-inline" : "setup-dropdown"}
         aria-labelledby={labelId}
+        aria-label={!label ? (ariaLabel || id) : undefined}
         aria-autocomplete="none"
         items={items}
-        value={value}
+        value={selected ? selected.value : value}
         inputValue={selected?.label || ""}
+        disabled={disabled}
         readOnly
         inputMode="none"
         onClick={closeWithInput}
         onKeyDown={openWithKeyboard}
-        onValueChange={next => { if (next !== null) onValueChange(next); }}
+        onValueChange={next => { if (next !== null && !disabled) onValueChange(next); }}
       />
     </div>
   );
+}
+
+const NATIVE_SELECT_IDS = [
+  "training-seed",
+  "variation-count",
+  "run-report-select",
+  "run-report-round",
+  "ranking-filter",
+  "experiment-filter",
+  "checkpoint-eval-run",
+];
+
+function NativeSelectProxy({ element }) {
+  const read = () => ({
+    items: Array.from(element.options).map(opt => ({ value: opt.value, label: opt.textContent || opt.label || opt.value })),
+    value: element.value,
+    disabled: element.disabled,
+    ariaLabel: element.getAttribute("aria-label") || element.closest("label")?.textContent?.trim() || element.id,
+  });
+  const [snap, setSnap] = useState(read);
+
+  useEffect(() => {
+    const sync = () => setSnap(prev => {
+      const next = read();
+      if (
+        prev.value === next.value &&
+        prev.disabled === next.disabled &&
+        prev.items.length === next.items.length &&
+        prev.items.every((item, i) => item.value === next.items[i].value && item.label === next.items[i].label)
+      ) return prev;
+      return next;
+    });
+    const observer = new MutationObserver(sync);
+    observer.observe(element, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["disabled", "aria-label"] });
+    element.addEventListener("change", sync);
+    const valDesc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value");
+    const disDesc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "disabled");
+    const idxDesc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "selectedIndex");
+    if (valDesc?.set) {
+      Object.defineProperty(element, "value", {
+        configurable: true,
+        get() { return valDesc.get.call(this); },
+        set(v) { valDesc.set.call(this, v); sync(); },
+      });
+    }
+    if (disDesc?.set) {
+      Object.defineProperty(element, "disabled", {
+        configurable: true,
+        get() { return disDesc.get.call(this); },
+        set(v) { disDesc.set.call(this, v); sync(); },
+      });
+    }
+    if (idxDesc?.set) {
+      Object.defineProperty(element, "selectedIndex", {
+        configurable: true,
+        get() { return idxDesc.get.call(this); },
+        set(v) { idxDesc.set.call(this, v); sync(); },
+      });
+    }
+    sync();
+    return () => {
+      observer.disconnect();
+      element.removeEventListener("change", sync);
+      delete element.value;
+      delete element.disabled;
+      delete element.selectedIndex;
+    };
+  }, [element]);
+
+  const onValueChange = next => {
+    if (element.value === next) return;
+    element.value = next;
+    element.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+
+  return (
+    <SetupChoice
+      id={`glisse-proxy-${element.id}`}
+      inline
+      ariaLabel={snap.ariaLabel}
+      items={snap.items.length ? snap.items : [{ value: "", label: "—" }]}
+      value={snap.value}
+      disabled={snap.disabled}
+      onValueChange={onValueChange}
+    />
+  );
+}
+
+function NativeCheckboxProxy({ element }) {
+  const read = () => ({
+    checked: element.checked,
+    disabled: element.disabled,
+    ariaLabel: element.getAttribute("aria-label") || element.closest("label")?.textContent?.trim() || element.name || element.id || "勾选",
+  });
+  const [snap, setSnap] = useState(read);
+
+  useEffect(() => {
+    const sync = () => setSnap(prev => {
+      const next = read();
+      if (prev.checked === next.checked && prev.disabled === next.disabled) return prev;
+      return next;
+    });
+    const observer = new MutationObserver(sync);
+    observer.observe(element, { attributes: true, attributeFilter: ["disabled", "checked", "aria-label"] });
+    element.addEventListener("change", sync);
+    element.addEventListener("input", sync);
+    const chkDesc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "checked");
+    const disDesc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "disabled");
+    if (chkDesc?.set) {
+      Object.defineProperty(element, "checked", {
+        configurable: true,
+        get() { return chkDesc.get.call(this); },
+        set(v) { chkDesc.set.call(this, v); sync(); },
+      });
+    }
+    if (disDesc?.set) {
+      Object.defineProperty(element, "disabled", {
+        configurable: true,
+        get() { return disDesc.get.call(this); },
+        set(v) { disDesc.set.call(this, v); sync(); },
+      });
+    }
+    sync();
+    return () => {
+      observer.disconnect();
+      element.removeEventListener("change", sync);
+      element.removeEventListener("input", sync);
+      delete element.checked;
+      delete element.disabled;
+    };
+  }, [element]);
+
+  const onCheckedChange = next => {
+    if (element.disabled) return;
+    element.checked = Boolean(next);
+    element.dispatchEvent(new Event("input", { bubbles: true }));
+    element.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+
+  return (
+    <Checkbox
+      aria-label={snap.ariaLabel}
+      checked={snap.checked}
+      disabled={snap.disabled}
+      onCheckedChange={onCheckedChange}
+    />
+  );
+}
+
+function NativeGlisseBridge() {
+  const [mounts, setMounts] = useState([]);
+
+  useLayoutEffect(() => {
+    const created = [];
+    for (const id of NATIVE_SELECT_IDS) {
+      const el = document.getElementById(id);
+      if (!el || el.tagName !== "SELECT") continue;
+      el.classList.add("qixi-glisse-hidden");
+      let host = el.nextElementSibling;
+      if (!host || !host.classList.contains("qixi-native-select-host")) {
+        host = document.createElement("span");
+        host.className = "qixi-native-select-host";
+        host.dataset.for = id;
+        el.insertAdjacentElement("afterend", host);
+      }
+      created.push({ kind: "select", key: `select-${id}`, element: el, host });
+    }
+    const checkboxNodes = [
+      document.getElementById("training-simulation"),
+      ...document.querySelectorAll('#compute-form input[type="checkbox"]'),
+    ].filter(Boolean);
+    checkboxNodes.forEach((el, index) => {
+      el.classList.add("qixi-glisse-hidden");
+      const label = el.closest("label");
+      if (label) label.classList.add("qixi-glisse-check-label");
+      let host = el.nextElementSibling;
+      if (!host || !host.classList.contains("qixi-native-checkbox-host")) {
+        host = document.createElement("span");
+        host.className = "qixi-native-checkbox-host";
+        el.insertAdjacentElement("afterend", host);
+      }
+      created.push({ kind: "checkbox", key: `check-${el.id || el.name || index}`, element: el, host });
+    });
+    setMounts(created);
+  }, []);
+
+  return <>
+    {mounts.map(item => createPortal(
+      item.kind === "select"
+        ? <NativeSelectProxy element={item.element} />
+        : <NativeCheckboxProxy element={item.element} />,
+      item.host,
+      item.key,
+    ))}
+  </>;
 }
 
 function RevealModal({ open, trigger, onOpenChange, children, id = "glass-setup-dialog", className = "", ...props }) {
@@ -330,8 +532,8 @@ function ModelDebug({ view, actions }) {
   const field = (game, key, label, min, max, step) => (
     <label className="model-debug-field" key={key}>
       <span>{label}</span>
-      <input type="number" min={min} max={max} step={step} value={values[game][key]}
-        onChange={event => change(game, key, event.target.value)} />
+      <Input type="number" aria-label={label} min={min} max={max} step={step} value={values[game][key]}
+        onValueChange={next => change(game, key, next)} />
     </label>
   );
   const last = view.modelDebug?.last;
@@ -355,9 +557,11 @@ function ModelDebug({ view, actions }) {
           <SetupChoice id="debug-go-weight" label="围棋权重" wide value={weights.go}
             items={view.modelDebug.weightOptions.go.map(value => ({ value, label: view.modelDebug.weightLabels.go[value] }))}
             onValueChange={value => setWeights(current => ({ ...current, go: value }))} />
-          <label className="model-analysis-toggle"><input type="checkbox" checked={analysis.go}
-            disabled={view.pending}
-            onChange={event => setAnalysis(current => ({ ...current, go: event.target.checked }))} />启用 AI 对弈和分析</label>
+          <div className="model-analysis-toggle">
+            <Switch aria-label="启用围棋 AI 对弈和分析" checked={analysis.go} disabled={view.pending}
+              onCheckedChange={checked => setAnalysis(current => ({ ...current, go: checked }))} />
+            <span>启用 AI 对弈和分析</span>
+          </div>
           {field("go", "visits", "访问次数上限（至少 2 次）", 2, 100000, 1)}
           {field("go", "maxTime", "思考时间上限（秒）", 0, 600, "any")}
           {field("go", "policyTemperature", "搜索宽度（0 为引擎默认）", 0, 5, "any")}
@@ -367,9 +571,11 @@ function ModelDebug({ view, actions }) {
           <SetupChoice id="debug-gomoku-weight" label="五子棋权重" wide value={weights.gomoku}
             items={view.modelDebug.weightOptions.gomoku.map(value => ({ value, label: view.modelDebug.weightLabels.gomoku[value] }))}
             onValueChange={value => setWeights(current => ({ ...current, gomoku: value }))} />
-          <label className="model-analysis-toggle"><input type="checkbox" checked={analysis.gomoku}
-            disabled={view.pending}
-            onChange={event => setAnalysis(current => ({ ...current, gomoku: event.target.checked }))} />启用 AI 对弈和分析</label>
+          <div className="model-analysis-toggle">
+            <Switch aria-label="启用五子棋 AI 对弈和分析" checked={analysis.gomoku} disabled={view.pending}
+              onCheckedChange={checked => setAnalysis(current => ({ ...current, gomoku: checked }))} />
+            <span>启用 AI 对弈和分析</span>
+          </div>
           {field("gomoku", "visits", "访问次数上限", 1, 100000, 1)}
           {field("gomoku", "maxTime", "思考时间上限（秒）", 0, 600, "any")}
           {field("gomoku", "exploration", "探索系数（默认 1.5）", 0.1, 5, "any")}
@@ -553,13 +759,18 @@ function ContributionBoard({ games }) {
     return <p className="cloud-empty">等 KataGo 开始落子后，这里会显示实际局面。连接、下载模型或显卡自检时还没有棋盘。</p>;
   }
   return <>
-    <label className="cloud-game-picker">选择对局
-      <select value={game.id} onChange={event => select(event.target.value)}>
-        {games.map(entry => <option key={entry.id} value={entry.id}>
-          {entry.width}×{entry.height} · {entry.id.slice(-8)} · {contributionStatuses[entry.status]}
-        </option>)}
-      </select>
-    </label>
+    <div className="cloud-game-picker">
+      <SetupChoice
+        id="cloud-game-select"
+        label="选择对局"
+        items={games.map(entry => ({
+          value: entry.id,
+          label: `${entry.width}×${entry.height} · ${entry.id.slice(-8)} · ${contributionStatuses[entry.status]}`,
+        }))}
+        value={game.id}
+        onValueChange={value => select(value)}
+      />
+    </div>
     <ContributionPosition key={game.id} game={game} />
   </>;
 }
@@ -617,10 +828,11 @@ function ContributionPosition({ game: live }) {
   return <>
     <div className="cloud-replay">
       <Button size="md" disabled={selected === first} onClick={() => pin(selected - 1)}>上一手</Button>
-      <label>第 {selected} 手
-        <input type="range" aria-label="回看贡献棋谱手数" min={first} max={live.moveNumber} value={selected}
-          disabled={first === live.moveNumber} onChange={event => pin(Number(event.target.value))} />
-      </label>
+      <div className="cloud-replay-slider">
+        <span>第 {selected} 手</span>
+        <Slider aria-label="回看贡献棋谱手数" min={first} max={Math.max(first, live.moveNumber)} value={selected}
+          disabled={first === live.moveNumber} onValueChange={value => pin(Math.round(value))} />
+      </div>
       <Button size="md" disabled={selected === live.moveNumber} onClick={() => pin(selected + 1)}>下一手</Button>
       <Button size="md" disabled={pinned === null} onClick={() => pin(null)}>跟随最新</Button>
       {frame && <Button size="md" aria-pressed={showBefore} onClick={() => setBefore(!showBefore)}>
@@ -804,10 +1016,10 @@ function CloudTrainingPage({ view, actions }) {
       <div className="cloud-status" role="status">
         <strong>{cloud.message || "尚未开始贡献。"}</strong>
         <span>算力：{active ? cloud.execution === "remote" ? "远程" : "本机" : remote ? "远程 · " + remote : "本机"}</span>
-        {cloud.download && cloud.message?.startsWith("正在下载") && <label className="cloud-download-progress">下载进度
-          <progress value={cloud.download.received} max={cloud.download.total} />
-          {Math.floor(cloud.download.received / cloud.download.total * 100)}%
-        </label>}
+        {cloud.download && cloud.message?.startsWith("正在下载") && <div className="cloud-download-progress"><span>下载进度</span>
+          <Progress aria-label="下载进度" value={cloud.download.received} max={cloud.download.total || 1} />
+          <span>{Math.floor(cloud.download.received / Math.max(1, cloud.download.total) * 100)}%</span>
+        </div>}
       </div>
     </section>
     <ContributionPane name="search" active={pane}>
@@ -851,13 +1063,20 @@ function CloudTrainingPage({ view, actions }) {
           <div className="cloud-buttons"><Button size="md" disabled={locked} onClick={actions.installCloudEngine}>安装或更新 OpenCL 引擎</Button><Button size="md" disabled={locked} onClick={actions.selectCloudEngine}>选择其他官方引擎…</Button></div>
         </div>}
         <div className="cloud-fields">
-          <label>用户名<input autoComplete="username" value={username} disabled={active} onChange={event => setUsername(event.target.value)} /></label>
-          <label>密码<input type="password" autoComplete="off" value={password} disabled={active} onChange={event => setPassword(event.target.value)} /></label>
-          <label>同时对局数<input type="number" min="1" max="64" value={games} disabled={active} onChange={event => setGames(event.target.value)} /></label>
+          <label>用户名<Input aria-label="用户名" autoComplete="username" value={username} disabled={active} onValueChange={setUsername} /></label>
+          <label>密码<Input aria-label="密码" type="password" autoComplete="off" value={password} disabled={active} onValueChange={setPassword} /></label>
+          <label>同时对局数<Input aria-label="同时对局数" type="number" min="1" max="64" value={games} disabled={active} onValueChange={setGames} /></label>
         </div>
         <details className="cloud-advanced" open={!remote}><summary>{remote ? "AutoDL · KataGo 1.18.2 CUDA · 指定显卡编号" : "显卡选择（可选）"}</summary><div className="cloud-device-fields">
-          {!remote && <label>所选引擎类型<select value={backend} disabled={active} onChange={event => setBackend(event.target.value)}><option value="opencl">OpenCL</option><option value="cuda">CUDA</option><option value="rocm">ROCm</option><option value="tensorrt">TensorRT</option></select></label>}
-          <label>显卡编号<input type="number" min="0" max="255" placeholder="自动选择" value={device} disabled={active} onChange={event => setDevice(event.target.value)} /></label>
+          {!remote && <SetupChoice id="cloud-engine-backend" label="所选引擎类型" disabled={active} value={backend}
+            items={[
+              { value: "opencl", label: "OpenCL" },
+              { value: "cuda", label: "CUDA" },
+              { value: "rocm", label: "ROCm" },
+              { value: "tensorrt", label: "TensorRT" },
+            ]}
+            onValueChange={setBackend} />}
+          <label>显卡编号<Input aria-label="显卡编号" type="number" min="0" max="255" placeholder="自动选择" value={device} disabled={active} onValueChange={setDevice} /></label>
         </div>{!remote && <p>留空时由 KataGo 自动选择；指定编号时请与所选引擎类型一致。</p>}</details>
         <p className="cloud-note">密码不保存。关闭棋习会停止任务；未完成对局不会上传。</p>
         {error && <p className="recent-records-error" role="alert">{error}</p>}
@@ -1251,6 +1470,7 @@ function DeskControls({ view, actions }) {
         <Button onClick={actions.practiceExit}>退出练习</Button>
       </div>))}
       <Notice notice={view.notice} actions={actions} />
+      <NativeGlisseBridge />
     </>
   );
 }
@@ -1297,9 +1517,213 @@ function ComponentTemplate() {
   );
 }
 
-if (templateHost) {
+function FirstRunView({ state, actions }) {
+  if (!state) return null;
+  const phase = state.phase || "detecting";
+  const selectedIndex = state.selectedIndex !== undefined ? state.selectedIndex : 0;
+  const candidates = state.candidates || [];
+  const selectedCandidate = candidates[selectedIndex] || null;
+  const detailText = selectedCandidate
+    ? (Array.isArray(selectedCandidate.details) ? selectedCandidate.details.join("\n") : (selectedCandidate.details || ""))
+    : "";
+
+  return (
+    <>
+      <header className="fr-header">
+        <div className="glass-layer-host" aria-hidden="true" />
+        <div className="fr-header-left">
+          <span className="brand-mark">
+            <svg viewBox="0 0 32 32" aria-hidden="true">
+              <path d="M7 7h18v18H7zm0 9h18M16 7v18" fill="none" stroke="currentColor" strokeWidth="1"/>
+              <circle cx="16" cy="16" r="3.7" fill="currentColor"/><circle cx="25" cy="7" r="2.3" fill="#a9583e"/>
+            </svg>
+          </span>
+          <h1 className="fr-title">{state.title || "棋习 · 运行环境"}</h1>
+        </div>
+        <div className="fr-header-right">
+          {state.editionLabel && <span className="glass-chip">{state.editionLabel}</span>}
+          {state.forceCpu && state.canToggleCpu && <span className="glass-chip is-cpu-switch">CPU 检测</span>}
+        </div>
+      </header>
+
+      <div className="fr-body">
+        {(phase === "detecting" || phase === "launching") && (
+          <div className="fr-card fr-center-card">
+            <div className="glass-layer-host" aria-hidden="true" />
+            <Spinner size="lg" />
+            <h2>{state.status || "正在检测运行环境…"}</h2>
+            {state.detail && <p>{state.detail}</p>}
+            <div className="fr-progress-wrap">
+              <Progress aria-label="环境检测进度" />
+            </div>
+          </div>
+        )}
+
+        {phase === "candidates" && (
+          <>
+            <section className="fr-card fr-table-card" aria-label="候选运行环境">
+              <div className="glass-layer-host" aria-hidden="true" />
+              <div className="fr-table-container">
+                <table className="fr-table">
+                  <thead>
+                    <tr>
+                      <th>Python</th>
+                      <th>PyTorch</th>
+                      <th>算力</th>
+                      <th>检测结果</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {candidates.map((c, i) => {
+                      const isSelected = i === selectedIndex;
+                      const chipClass = c.statusKind ? `is-${c.statusKind}` : "";
+                      return (
+                        <tr
+                          key={c.index ?? i}
+                          className={`fr-row${isSelected ? " is-selected" : ""}`}
+                          aria-selected={isSelected}
+                          onClick={() => actions.selectCandidate(i)}
+                          onDoubleClick={() => {
+                            actions.selectCandidate(i);
+                            actions.useSelected();
+                          }}
+                        >
+                          <td className="fr-col-python">{c.pythonVersion || "未知"}</td>
+                          <td className="fr-col-torch">{c.torchVersion || "未安装"}</td>
+                          <td className="fr-col-device">{c.device || "—"}</td>
+                          <td className="fr-col-status">
+                            <span className={`glass-chip ${chipClass}`}>{c.status || "未通过"}</span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            {selectedCandidate && (
+              <section className="fr-card fr-detail-card" aria-label="环境详情">
+                <div className="glass-layer-host" aria-hidden="true" />
+                <div className="fr-detail-header">
+                  <span>环境详情</span>
+                  {selectedCandidate.sourceLabel && <span className="glass-chip">{selectedCandidate.sourceLabel}</span>}
+                </div>
+                <div className="fr-detail-content">{detailText}</div>
+              </section>
+            )}
+          </>
+        )}
+
+        {phase === "plan" && state.plan && (
+          <section className="fr-card fr-plan-card" aria-label="处理方案">
+            <div className="glass-layer-host" aria-hidden="true" />
+            {state.plan.summary && <div className="fr-plan-summary">{state.plan.summary}</div>}
+            <div className="fr-plan-sections">
+              {(state.plan.sections || []).map((sec, idx) => (
+                <div key={idx} className="fr-plan-section">
+                  <div className="fr-plan-label">{sec.label}</div>
+                  <div className="fr-plan-text">{sec.text}</div>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {phase === "installing" && state.install && (
+          <section className="fr-card fr-center-card fr-install-card" aria-label="安装进度">
+            <div className="glass-layer-host" aria-hidden="true" />
+            <Spinner size="lg" />
+            <h2>{state.install.stage || "正在准备棋习运行环境…"}</h2>
+            {state.install.detail && <p>{state.install.detail}</p>}
+            <div className="fr-install-progress-row">
+              <Progress value={state.install.progress ?? 0} aria-label="安装进度" />
+              <span className="fr-install-percent">{state.install.percent ?? 0}%</span>
+            </div>
+          </section>
+        )}
+
+        {phase === "message" && state.message && (
+          <section className="fr-card fr-center-card fr-message-card" aria-label="提示信息">
+            <div className="glass-layer-host" aria-hidden="true" />
+            <h2>{state.message.title || "提示"}</h2>
+            <p className="fr-message-body">{state.message.body}</p>
+          </section>
+        )}
+      </div>
+
+      <footer className="fr-footer">
+        <div className="fr-footer-group">
+          {phase === "candidates" && (
+            <>
+              <Button size="md" onClick={actions.selectFile}>手动选择</Button>
+              <Button size="md" onClick={actions.rescan}>重新检测</Button>
+              {state.canToggleCpu && (
+                <Button size="md" onClick={actions.switchDevice}>
+                  {state.forceCpu ? "自动算力" : "以 CPU 检测"}
+                </Button>
+              )}
+            </>
+          )}
+          {phase === "plan" && (
+            <Button size="md" onClick={actions.rescan}>选择环境</Button>
+          )}
+        </div>
+        <div className="fr-footer-group">
+          {(phase === "detecting" || phase === "launching") && (
+            <Button size="md" onClick={actions.exit} disabled={phase === "launching"}>退出</Button>
+          )}
+          {phase === "candidates" && (
+            <>
+              {selectedCandidate && selectedCandidate.canConfigureSsh && (
+                <Button size="md" onClick={actions.configureSsh}>配置 SSH</Button>
+              )}
+              <Button size="md" variant="filled" onClick={actions.useSelected}>
+                {selectedCandidate && selectedCandidate.canUse ? "使用此环境" : "查看处理方案"}
+              </Button>
+            </>
+          )}
+          {phase === "plan" && (
+            <>
+              {state.plan && state.plan.canRetry && (
+                <Button size="md" onClick={() => actions.detect(state.forceCpu)}>重新检测</Button>
+              )}
+              <Button size="md" onClick={actions.exit}>退出</Button>
+              {state.plan && state.plan.primaryAction && (
+                <Button size="md" variant="filled" onClick={actions.planPrimary}>
+                  {state.plan.primaryLabel || "继续"}
+                </Button>
+              )}
+            </>
+          )}
+          {phase === "installing" && state.install && (
+            <Button size="md" onClick={actions.cancelInstall} disabled={state.install.cancelling} loading={state.install.cancelling}>
+              取消安装
+            </Button>
+          )}
+          {phase === "message" && state.message && state.message.actions && (
+            state.message.actions.map((act, i) => (
+              <Button
+                key={act.id || i}
+                size="md"
+                variant={act.primary ? "filled" : undefined}
+                onClick={() => actions.messageAction(act.id)}
+              >
+                {act.label}
+              </Button>
+            ))
+          )}
+        </div>
+      </footer>
+    </>
+  );
+}
+
+if (firstRunHost && root) {
+  window.renderQixiFirstRun = (state, actions) => root.render(<FirstRunView state={state} actions={actions} />);
+} else if (templateHost && root) {
   root.render(<ComponentTemplate />);
-} else {
+} else if (root) {
   window.qixiAnimateReveal = animateReveal;
   window.renderQixiGlass = (view, actions) => root.render(<DeskControls view={view} actions={actions} />);
 }

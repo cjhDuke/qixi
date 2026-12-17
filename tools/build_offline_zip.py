@@ -29,6 +29,7 @@ REMOTE_FILES = (
     "tools/remote_worker.py",
     "tools/check_env.py",
     "tools/first_run.py",
+    "tools/first_run_web.py",
     "tools/paramiko_wheels.py",
     "docs/remote-compute.md",
 )
@@ -88,6 +89,9 @@ UI_FILES = (
     "glisse-controls.js",
     "sound.js",
     "component-template.html",
+    "first-run.html",
+    "first-run.css",
+    "first-run.js",
     "THIRD-PARTY-NOTICES.txt",
 )
 PUZZLE_FILES = ("gomoku_9.json", "gomoku_15.json", "go_9.json", "go_19.json",

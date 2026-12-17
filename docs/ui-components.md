@@ -67,3 +67,7 @@ npm.cmd --prefix app/ui run build
 「算力监控」展示当前训练或贡献任务启动时绑定的主机，远程实例标题含主机地址和端口。切换棋种或运行编号时清空旧曲线。离开算力页或任务结束后停止轮询。更改下次算力设置不影响正在运行的任务。
 
 训练室共用棋种切换与阶段导航。棋种切换栏下方始终显示当前项目的启动和停止入口：五子棋只设置起始模型和轮数后开始，不选单一棋盘，围棋点击「开始贡献」后填写账号及引擎设置。窄窗口中的阶段导航横向排列，桌面窗口放在工作区侧栏；键盘可在阶段间用方向键、Home 或 End 切换。围棋与五子棋各自保留所在阶段，交给各自的状态适配器渲染，不复制引擎数据。训练报告仍有顶栏入口，可打开当前五子棋任务，也可返回训练现场。
+
+首次启动环境检测与选择引导位于 `app/ui/first-run.html`、`app/ui/first-run.css`、`app/ui/first-run.js` 及 `components.jsx` 的 `FirstRunView`，由 `tools/first_run_web.py` 经本机环回 Edge 应用窗口承载。界面直接复用 `layout.css`、`glass.css` 的暖白配色、`.glass-layer-host` 玻璃面板、`.glass-chip` 状态胶囊以及 Glisse `Button` / `Progress` / `Spinner`，覆盖环境检测、候选解释器选择、处理方案、安装进度和错误提示五种状态，Edge 不可用或 `QIXI_LEGACY_UI=1` 时回退到 Tk 引导。
+
+全站表单控件统一复用 Glisse UI 规范：`ModelDebug`、`ContributionBoard`、`ContributionSettings` 中的下拉框、开关、滑块、输入框与进度条分别使用 `SetupChoice`、`Switch`、`Slider`、`Input` 与 `Progress`；`index.html` 中的静态下拉框（`#training-seed`、`#variation-count`、`#run-report-select`、`#run-report-round`、`#ranking-filter`、`#experiment-filter`、`#checkpoint-eval-run`）与勾选框（`#training-simulation` 及远程算力用途复选框）由 `components.jsx` 的 `NativeGlisseBridge` 无缝桥接为 Glisse `SetupChoice` 与 `Checkbox`（保留原 DOM 节点与事件以兼容既有业务和前端单元测试），数字/文本输入框与静态进度条在 `glass.css` 中统一为暖白毛玻璃样式。
