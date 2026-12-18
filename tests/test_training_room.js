@@ -1,6 +1,25 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
+test("连续混训预览按轮数提示评测，候选损失使用 0.5", () => {
+  const snap = { profileId:"gomoku-continuous-v1", phase:"idle", localDevice:"cpu",
+    rounds:3, seedRating:1854, metrics:[] };
+  const preview = adapt("gomoku",snap);
+  assert.match(preview.evalRows[0][1], /不足 5 轮/);
+  assert.equal(preview.quotaRows.length, 7);
+  assert.equal(preview.trend.points.length, 0);
+  const live = adapt("gomoku", {...snap,phase:"running",rounds:100,round:6,
+    metrics:[{round:5,champion:5,policy:2,value:1,gateWdl:"WD".repeat(100),gateLow:.55,gateHigh:.9}],
+    learning:{stage:"review",reviewed:88,historyRounds:5}});
+  assert.deepEqual(live.trend.points,[[5,2.5]]);
+  assert.match(live.trend.note,/0.5/);
+  assert.equal(live.stages.find(s=>s.tone==="active").label,"困难局面复搜");
+  assert.equal(live.stages.at(-1).label,"最终盲测");
+  assert.equal(new Map(live.kpis).get("当前冠军"),"第 5 轮");
+  assert.match(new Map(live.evalRows).get("对冠军"),/75.0%/);
+  assert.equal(new Map(live.kpis).get("计算设备"),"本机 CPU");
+});
+
 const { adapt, tabs, shouldMonitor, computeLabel } = require("../app/ui/training-room.js");
 
 test("训练设备区分本机与远程的 CPU、CUDA 和未知状态", () => {

@@ -1,6 +1,10 @@
 # 棋习代码索引
 
-Windows 本机 CUDA 训练入口为 `启动棋习-GPU.vbs`，随 NVIDIA 版发布。`app/training_resume.py` 负责完整断点及回放打包，只随 NVIDIA 版提供；`app/triton_fcn.py` 提供推理融合与训练批次的 D4 变换，随两版提供并在远端 Linux CUDA 工作端验证后自动启用。`app/parallel_search.py` 在 Windows 显式设置并行进程数时使用 spawn。详细范围见[本机训练](../local-training.md)。
+训练室连续混训的预览入口为 `#training-continuous`，只预选方案。阶段与数据卡片见 `app/ui/training-room.js`，网络训练与报告见 `app/ui/training.js`。
+
+五子棋连续混训由 `app/ui/training.js` 选择，经 `web_host.py` 和 `Training._run_continuous` 调用 `app/training_continuous.py`。Colab 的 `run` 仍检查运行环境和 1750 起点。内置第 44 轮为 EMA 候选，详见 `app/models/gomoku-checkpoints/manifest.json`。测试见 `tests/test_continuous.py` 和 `tests/test_training_ui.js`。
+
+Windows 本机 CUDA 训练入口为 `启动棋习-GPU.vbs`，随 NVIDIA 版发布。`app/training_resume.py` 负责完整断点及回放打包，CPU 版与 NVIDIA 版均提供；`app/triton_fcn.py` 提供推理融合与训练批次的 D4 变换，随两版提供并在远端 Linux CUDA 工作端验证后自动启用。`app/parallel_search.py` 在 Windows 显式设置并行进程数时使用 spawn。详细范围见[本机训练](../local-training.md)。
 
 源码环境、前端构建和离线打包的准备步骤见[开发指南](../development.md)。桌面调度和棋规边界见[系统架构](../architecture.md)及[内部界面接口](../api.md)。
 

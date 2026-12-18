@@ -234,6 +234,9 @@
       <select id="training-seed" disabled><option value="">从零训练 · 随机初始化</option></select>
       <label for="training-rounds">轮数</label>
       <input id="training-rounds" type="number" min="1" max="100" step="1" value="3" required>
+      <label id="continuous-label" title="用 FCN 权重新开训练。每轮 300 局，最多 10 个 epoch，回放 20 轮，每 5 轮换色评测，第 100 轮另做 500 局冠军盲测">
+        <input type="checkbox" id="training-continuous">连续混训
+      </label>
       <label id="simulation-label" title="仅将本机自对弈降至每手 8 次搜索，晋级每手 64 次、独立评级每手 16 次">
         <input type="checkbox" id="training-simulation">快速模拟
       </label>
@@ -268,9 +271,20 @@
       <section id="room-samples-pane" class="report-panel" role="tabpanel" aria-labelledby="room-gomoku-tab-samples" tabindex="0" hidden>
         <h2 class="report-panel-title">训练样本</h2>
         <dl id="room-sample-metrics" class="room-kpis"></dl>
-        <p class="dashboard-note">样本来自自对弈。搜索访问比例给出策略目标，终局结果给出价值目标；已计入和本轮生成分别统计。</p>
+        <div id="continuous-samples" hidden>
+          <p class="dashboard-note">各尺寸约 10% 整局留作验证，不参与回放。按策略偏差和价值误差选至多 128 个局面，复搜 512 次更新策略目标。</p>
+          <p class="dashboard-note">按本轮训练主线数额外抽取最近 5 轮 50%、更早历史 20%、难例 25%、分支 10%。各池最多保留 20 轮，样本不足时按实际数量抽取。</p>
+        </div>
+        <p id="classic-samples" class="dashboard-note">样本来自自对弈。搜索访问比例给出策略目标，终局结果给出价值目标；已计入和本轮生成分别统计。</p>
       </section>
       <section id="room-evaluation-pane" class="report-panel" role="tabpanel" aria-labelledby="room-gomoku-tab-evaluation" tabindex="0" hidden>
+        <div id="continuous-evaluation" hidden>
+          <h2 class="report-panel-title">EMA 候选与冠军</h2>
+          <dl id="continuous-results" class="room-kpis"></dl>
+          <p class="dashboard-note">每 5 轮对冠军换色下 100 局，得分率达到 52% 加赛 100 局。另对起点下 200 局。每手搜索 64 次，和棋计半分。</p>
+          <p class="dashboard-note">晋级须打满 200 局，对冠军得分率的 95% 区间下限超过 50%，且对起点得分率落后峰值不超过 3 个百分点。满 100 轮后，冠军对起点盲测 500 局。EMA 另行评级。</p>
+          <p class="dashboard-note">连续 3 次未超过峰值 0.5 个百分点，学习率倍率减半。连续两次对起点区间上限都比峰值低超过 5 个百分点，恢复安全断点并减半。倍率最低 0.1。</p>
+        </div>
         <section id="room-training-eval" class="eval-live training-eval-live" aria-label="本轮训练模型评估" hidden>
           <div class="eval-live-copy">
             <div class="eval-live-heading">
@@ -301,12 +315,17 @@
         <h2 id="training-control-title" class="report-panel-title" tabindex="-1">训练进度</h2>
         <p id="training-status" role="status">正在连接训练服务…</p>
         <progress id="training-progress" max="1" value="0" aria-label="完成轮数"></progress>
-        <p id="training-details">每轮进行 200 局纯自对弈，每手搜索 64 次；训练采用 8 个 epoch 并保留验证最佳权重，回放最近 12 个完成轮次。对上一版先下 36 局，比分接近时加赛至 48 局。</p>
+        <p id="training-details">正在读取训练方案…</p>
         <p id="training-checkpoint" hidden></p>
       </section>
       </div>
       <div class="training-grid" id="training-search" role="tabpanel" aria-labelledby="room-gomoku-tab-search" tabindex="0" hidden>
         <section class="report-panel training-board-panel" aria-labelledby="training-board-title">
+          <div id="continuous-search" hidden>
+            <h2 class="report-panel-title">本轮已完成 / 目标局数</h2>
+            <dl id="continuous-quota" class="room-kpis"></dl>
+            <p class="dashboard-note">每轮另备 40 局补位。15 路用 32 次搜索筛选开局，优先选估值接近均势的 90 个。</p>
+          </div>
           <h2 id="training-board-title" class="report-panel-title">自对弈棋盘</h2>
           <p id="training-board-note">显示本轮第 1 局，圆点标记最后一手。</p>
           <div id="training-board"></div>

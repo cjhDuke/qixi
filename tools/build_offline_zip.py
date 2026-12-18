@@ -60,6 +60,8 @@ APP_FILES = (
     "training_profile.py",
     "training_rating.py",
     "training_selfplay.py",
+    "training_continuous.py",
+    "training_resume.py",
     "training_update.py",
     "triton_fcn.py",
     "compute_metrics.py",
@@ -68,7 +70,7 @@ APP_FILES = (
     "go_analysis.cfg",
     "第三方说明.txt",
 )
-NVIDIA_APP_FILES = ("training_resume.py",)
+NVIDIA_APP_FILES = ()
 LAUNCHER_FILES = (
     "启动棋习.vbs",
     "备用启动.cmd",
@@ -120,6 +122,7 @@ GOMOKU_WEIGHTS = (
     "round-00003.pt",
     "round-00020.pt",
     "round-00080.pt",
+    "round-00044.pt",
     "round-00098.pt",
     "round-00200.pt",
 )
@@ -304,7 +307,7 @@ def _validate_sources(variant: str = "cpu") -> None:
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         levels = manifest["levels"]
-        expected = {3, 20, 80, 98, 200}
+        expected = {3, 20, 44, 80, 98, 200}
         actual = {int(levels[key]["round"]) for key in levels}
         if actual != expected:
             raise ValueError(f"轮次应为 {sorted(expected)}，实际为 {sorted(actual)}")

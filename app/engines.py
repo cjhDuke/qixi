@@ -23,6 +23,7 @@ CHECKPOINTS = {
     "高级 · 第200轮": 200,
     "自训 · 第3轮": 3,
     "自训 · 第98轮": 98,
+    "自训 · 第44轮": 44,
 }
 DEFAULT_GOMOKU_OPPONENT = "自训 · 第3轮"
 LEGACY_OPPONENTS = {

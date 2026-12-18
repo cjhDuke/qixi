@@ -86,7 +86,91 @@
     };
   }
 
+  const continuousId = "gomoku-continuous-v1";
+  const pct = v => finite(v) ? (100 * v).toFixed(1) + "%" : "—";
+  function outcome(wdl) {
+    if (!wdl) return "—";
+    const [w, d, l] = [..."WDL"].map(c => wdl.split(c).length - 1);
+    return w + " 胜 " + d + " 和 " + l + " 负 · " + pct((w + d / 2) / wdl.length);
+  }
+
+  function continuousView(s) {
+    const rows = s.metrics || [], last = rows.at(-1), l = s.learning || {}, info = s.learner || {};
+    const gate = rows.findLast(r => r.gateWdl);
+    const active = ["running","stopping"].includes(s.phase);
+    const preview = s.phase === "idle";
+    const n = s.round || 1, rounds = s.rounds || 0;
+    const champion = last?.champion || 0;
+    const loss = row => row.policy + .5 * row.value;
+    const device = info.device || s.localDevice;
+    const quota = info.quota || {9:45,10:6,11:8,12:10,13:14,14:22,15:195};
+    const total = Object.values(quota).reduce((a,b) => a+b,0);
+    const contest = {gate:"对冠军",confirm:"对冠军加赛",baseline:"对起始模型",blind:"冠军盲测"}[l.contest];
+    const progress = contest ? contest + " · " + l.results.length + " / " + l.totalGames + " 局" : "";
+    const update = l.epoch ? "第 " + l.epoch + " 个 epoch · " + l.batch + " / " + l.batches + " 批" : "最多 10 个 epoch";
+    const gatePlan = rounds < 5 ? "本次不足 5 轮，不触发晋级评测" : "每 5 轮评测，共 " + Math.floor(rounds / 5) + " 次";
+    const games = (s.completedInRound || 0) + " / " + total + " 局";
+    const steps = [
+      ["openings","筛选开局","15 路候选 320 个，选 90 个"],
+      ["selfplay","自我对弈",preview ? total + " 局 · 动态搜索" : games],
+      ["samples","按整局划分样本","各尺寸约 10% 对局留作验证"],
+      ["review","困难局面复搜","最多 128 个局面 · 每个 512 次"],
+      ["mix","混合回放","历史、复搜和分支样本"],
+      ["update","更新网络与 EMA",update],
+      ["evaluate","换色评测",l.stage === "evaluate" && progress || gatePlan],
+      ["save","保存断点","优化器、回放池、EMA 和冠军"],
+      ...(rounds === 100 ? [["blind","最终盲测",l.stage === "blind" && progress || "第 100 轮 · 500 局"]] : []),
+    ];
+    const pos = l.stage === "complete" ? steps.length : steps.findIndex(([id]) => id === l.stage);
+    const stages = steps.map(([id,label,text],i) => {
+      if (!preview && id === "evaluate" && n % 5) return stage(label,"本轮跳过");
+      if (!preview && id === "blind" && n < 100) return stage(label,"第 100 轮执行");
+      if (i < pos) return stage(label,"已完成","done");
+      if (i === pos && s.phase === "stopping") return stage(label,"停止中");
+      if (i === pos && !active) return stage(label,s.phase === "failed" ? "失败" : "已停止");
+      return stage(label,text,i === pos && active ? "active" : "idle");
+    });
+    const latestGate = gate ? "第 " + gate.round + " 轮 · " +
+      (gate.rollback ? "回滚" : gate.champion === gate.round ? "晋级" : "未晋级") : "尚未评测";
+    const execution = computeLabel("本机",device);
+    const plan = preview ? [["计划轮数",rounds + " 轮"],["每轮自对弈",total + " 局"],
+      ["15 路占比",pct(quota[15]/total)],["晋级评测",gatePlan]] :
+      [["训练轮次", (active ? n : rows.length) + " / " + rounds],
+       ["本轮自对弈",games],["完整轮次对局",count(s.games)],["最近晋级评测",latestGate],
+       ["本轮黑胜 / 和 / 白胜",l.outcomes?.join(" / ") || "—"],["累计采集局面",count(s.samples)]];
+    const evalRows = [["晋级安排",gatePlan],["最近结果",latestGate],
+      ["对冠军",outcome(gate?.gateWdl)],["对起始模型",outcome(gate?.baselineWdl)]];
+    if (gate && finite(gate.gateLow)) evalRows.push(["对冠军 · 95% 区间",pct(gate.gateLow)+" ～ "+pct(gate.gateHigh)],
+      ["对起点 · 95% 区间",pct(gate.baselineLow)+" ～ "+pct(gate.baselineHigh)]);
+    if (l.stage === "evaluate" || l.stage === "blind") {
+      if (progress) evalRows.unshift(["比赛进度",progress],["本组战绩",outcome(l.results)]);
+      if (l.contest === "baseline") evalRows.push(["本轮对冠军",outcome(l.gateResult?.wdl)]);
+    }
+    if (l.blindResult) evalRows.push(["冠军盲测",outcome(l.blindResult.wdl)]);
+    return {
+      session:{id:s.runId,phase:s.phase,active,compute:execution,device}, capabilities:tabs.gomoku,
+      kpis:[["起始模型",s.seedName || "请选择 FCN 权重"],["起始 Elo",s.seedRating ?? "待评级"],
+        ["EMA 候选",last ? "第 " + last.round + " 轮 · 待独立评级" : "尚未生成"],
+        ["当前冠军",champion ? "第 " + champion + " 轮" : "起始模型"],
+        ...plan,[preview ? "计划设备" : "计算设备",execution],
+        ["对弈模型",preview ? "每 4 轮用冠军，其余用 EMA" : n%4 ? "EMA" : "冠军"],
+        ["最近训练损失",last ? num(loss(last),4) : "—"],["对应验证损失",num(last?.validationLoss,4)]],
+      stages, evalRows,
+      quotaRows:Object.entries(quota).map(([size,target]) => [size+" 路", (l.gamesBySize?.[size] ?? 0)+" / "+target+" 局"]),
+      sampleRows:[["训练集 · 主线",count(l.fit)],["验证集",count(l.validation)],["分支样本",count(l.side)],
+        ["已复搜局面",count(l.reviewed)],["历史主线轮数",count(l.historyRounds)+" / 20"],
+        ["历史主线池",count(l.historySize)],["混合后训练局面",count(l.train)],["本轮新增局面",l.fit == null ? "—" : count(l.fit+l.validation+l.side)]],
+      compute:[["执行设备",execution],["更新精度","FP32"],["CPU 线程",count(info.cpuThreads)],
+        ["搜索进程",count(l.searchActors)],["推理路径",inferenceLabel(l.inferenceBackend)],
+        ["上轮耗时（保存前）",last?.seconds != null ? num(last.seconds,1)+" 秒" : "—"]],
+      trend:{title:"验证最佳 epoch 的训练损失",label:"总损失",
+        note:"策略损失 + 价值损失 × 0.5。每轮按验证损失最低的 epoch 取值，棋力由换色对局评估。",
+        points:rows.map(r => [r.round,loss(r)])},
+    };
+  }
+
   function adaptGomoku(raw, configured) {
+    if (raw?.profileId === continuousId) return continuousView(raw);
     const snap = raw || {};
     const learn = snap.learning, info = snap.learner, metrics = snap.metrics || [];
     const running = snap.phase === "running";
@@ -401,6 +485,12 @@
     function render(mode, pane) {
       monitor(mode, pane);
       const vm = adapt(mode, snapshots[mode], config[mode]);
+      if (mode === "gomoku") {
+        const panel = byId("continuous-" + pane);
+        if (panel) panel.hidden = !vm.sampleRows;
+        if (vm.sampleRows && pane === "search") patch("continuous-quota", vm.quotaRows, metricRows);
+        if (vm.sampleRows && pane === "evaluation") patch("continuous-results", vm.evalRows, metricRows);
+      }
       if (pane === "overview") {
         patch("room-kpis", vm.kpis, metricRows);
         patch("room-stage-list", vm.stages, stages => stages.map(({ label, status, tone }) => {
@@ -416,7 +506,7 @@
         patch("room-compute-metrics", vm.compute, metricRows);
       } else if (pane === "samples" && mode === "gomoku") {
         const [loss, draw, win] = vm.targets || [];
-        patch("room-sample-metrics", [["已计入训练局面", count(vm.samples)], ["本次已生成局面", count(vm.generated)],
+        patch("room-sample-metrics", vm.sampleRows || [["已计入训练局面", count(vm.samples)], ["本次已生成局面", count(vm.generated)],
           ["本轮价值目标：胜 / 和 / 负", vm.targets ? [win, draw, loss].map(count).join(" / ") : "—"]], metricRows);
       }
     }

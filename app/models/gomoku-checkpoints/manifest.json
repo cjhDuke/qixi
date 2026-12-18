@@ -33,6 +33,17 @@
       "sizes": [9, 10, 11, 12, 13, 14, 15],
       "sha256": "ee2228f2548cd3c3611e492ba462df2e2108f4b1777073a6fff18714a02052d5"
     },
+    "自训 · 第44轮": {
+      "file": "round-00044.pt",
+      "round": 44,
+      "trainedAt": null,
+      "rating": 1854,
+      "ratingVersion": 3,
+      "ratingSource": "evaluation",
+      "random": "WWWWWWWWWWWW",
+      "sizes": [9, 10, 11, 12, 13, 14, 15],
+      "sha256": "8398ff8bb1634073fbdf1c5e66f85c2ea2d08f03469225dfba11670e3f741169"
+    },
     "自训 · 第98轮": {
       "file": "round-00098.pt",
       "round": 98,

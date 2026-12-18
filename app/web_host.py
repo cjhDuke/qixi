@@ -16,6 +16,7 @@ import torch
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
+from training_profile import CONTINUOUS_ID
 from training import BOARD_SIZES, MAX_ROUNDS, RATING_ANCHOR, RATING_REFERENCE, BUILTINS, Training, builtin_models
 from model_labels import imported_model_name, trained_model_name
 from compute_metrics import ComputeMetrics
@@ -47,7 +48,7 @@ TRAINING_START_KEYS = (
 def training_start_options(body):
     """Return (profileId, boardSize); boardSize stays a legacy-only compatibility field."""
     profile = body.get("profileId")
-    if profile is not None and profile != MIXED_PROFILE_ID:
+    if profile is not None and profile not in (MIXED_PROFILE_ID, CONTINUOUS_ID):
         raise ValueError("训练方案无效，请更新棋习后重试。")
     board_size = body.get("boardSize")
     if board_size is not None and (type(board_size) is not int or board_size not in BOARD_SIZES):

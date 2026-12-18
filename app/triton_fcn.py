@@ -162,12 +162,12 @@ class GraphInference:
     """Replay the same convolutions and pointwise kernels for nearby batch sizes."""
     mode = "cuda-triton-graph"
 
-    def __init__(self, model):
+    def __init__(self, model, *, stream=None):
         self.model = model
         if model.body[0].out_channels == 128:
             self.mode = "cuda-triton-bias-graph"
         self.graphs = {}
-        self.stream = torch.cuda.Stream()
+        self.stream = stream if stream is not None else torch.cuda.Stream()
 
     def _capture(self, batch, size, compact=False):
         planes = torch.zeros((batch, 3, size, size), device="cuda", dtype=torch.float16)
@@ -195,10 +195,21 @@ class GraphInference:
                 run()
         torch.cuda.current_stream().wait_stream(self.stream)
         graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(graph, stream=self.stream):
-            outputs = run()
         if compact:
-            self.graphs[batch, size, True] = graph, boards, planes, mask, outputs
+            # Each replay has a single host wait, after both transfers and inference.
+            host_boards = torch.empty_like(boards, device="cpu", pin_memory=True)
+            host_boards.zero_()
+            host_boards[:, 0] = size
+            host_result = torch.empty_like(result, device="cpu", pin_memory=True)
+        from az import capture_inference
+        with capture_inference(graph, self.stream):
+            if compact:
+                boards.copy_(host_boards, non_blocking=True)
+            outputs = run()
+            if compact:
+                host_result.copy_(outputs, non_blocking=True)
+        if compact:
+            self.graphs[batch, size, True] = graph, host_boards, host_result, boards, result, planes, mask
         else:
             self.graphs[batch, size] = graph, planes, mask, outputs
 
@@ -207,7 +218,11 @@ class GraphInference:
         count = len(leaves)
         size = max(item["size"] for item in leaves)
         width = size * size + 2
-        raw = bytearray(count * width)
+        key = _bucket(count), size, True
+        if key not in self.graphs:
+            self._capture(*key)
+        graph, host_boards, host_result, *_ = self.graphs[key]
+        raw = memoryview(host_boards.numpy()).cast("B")
         for i, item in enumerate(leaves):
             start = i * width
             n = item["size"]
@@ -216,13 +231,9 @@ class GraphInference:
             raw[start] = n
             raw[start + 1] = item["turn"] & 255
             raw[start + 2:start + 2 + n * n] = item["board"]
-        key = _bucket(count), size, True
-        if key not in self.graphs:
-            self._capture(*key)
-        graph, boards, _, _, result = self.graphs[key]
-        boards[:count].copy_(torch.from_numpy(np.frombuffer(raw, dtype=np.int8).reshape(count, width)))
         graph.replay()
-        return result[:count].cpu().numpy()
+        torch.cuda.current_stream().synchronize()
+        return host_result[:count].numpy().copy()
 
     @torch.inference_mode()
     def predict(self, inputs, sizes, max_size, mask=None):
@@ -243,5 +254,8 @@ class GraphInference:
         return logits[:count].cpu().numpy(), values[:count].cpu().tolist()
 
     def close(self):
-        self.graphs.clear()
         self.model = None
+        if self.graphs:
+            self.graphs.clear()
+            # Retire freed graph pools once per round, never per search step.
+            torch.cuda.empty_cache()

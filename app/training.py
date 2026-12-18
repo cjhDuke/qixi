@@ -87,8 +87,9 @@ BUILTINS = Path(__file__).resolve().parent / "models" / "gomoku-checkpoints"
 REFERENCE = BUILTINS / "round-00200.pt"
 BUILTIN_OPPONENTS = {20: "初级 · 第20轮", 80: "中级 · 第80轮",
                      200: "高级 · 第200轮", 3: "自训 · 第3轮",
-                     98: "自训 · 第98轮"}
+                     98: "自训 · 第98轮", 44: "自训 · 第44轮"}
 PROFILE_ID = training_profile.PROFILE_ID
+CONTINUOUS_ID = training_profile.CONTINUOUS_ID
 TRAINING_SIZES = training_profile.TRAINING_SIZES
 PLAYABLE_SIZES = training_profile.PLAYABLE_SIZES
 BATCH_SIZE = training_update.BATCH_SIZE
@@ -410,7 +411,7 @@ def _snapshot_training_state(net, optimizer):
 def _restore_training_state(net, optimizer, snapshot):
     weights, state = snapshot
     net.load_state_dict(weights)
-    optimizer.load_state_dict(state)
+    optimizer.load_state_dict(deepcopy(state))
 
 
 def _rating_record(results):
@@ -813,7 +814,27 @@ def _clean_report(data, name):
     best_only = data.get("bestOnly") is True
     selected = best_round(metrics) if best_only else max(
         (row["round"] for row in cleaned if row.get("accepted") is not False), default=0)
-    games = bounded(data["games"], 0, count * GAMES)
+    continuous = profile_id == CONTINUOUS_ID
+    if continuous:
+        selected = count
+        for raw, metric in zip(cleaned, metrics, strict=True):
+            metric["champion"] = bounded(raw["champion"], 0, metric["round"])
+            if raw.get("device") in ("cpu", "cuda"):
+                metric["device"] = raw["device"]
+            for key in ("seconds", "lr", "train", "validation", "reviewed", "selected", "epochCount",
+                        "validationLoss", "gateLow", "gateHigh", "baselineLow", "baselineHigh"):
+                if key in raw and type(raw[key]) in (float, int) and 0 <= raw[key] <= 1e9:
+                    metric[key] = raw[key]
+            if raw.get("rollback") is True:
+                metric["rollback"] = True
+            for key, lengths in (("gateWdl", (100, 200)), ("baselineWdl", (200,)), ("blindWdl", (500,))):
+                if key in raw:
+                    wdl = raw[key]
+                    if not isinstance(wdl, str) or len(wdl) not in lengths or not re.fullmatch("[WDL]+", wdl):
+                        raise ValueError("Invalid continuous evaluation")
+                    metric[key] = wdl
+    max_games = count * (300 if continuous else GAMES)
+    games = bounded(data["games"], 0, max_games)
     if raw_games_by_size is None:
         games_by_size = {str(training_sizes[0]): games}
     report = {**({"retrieved": True} if location == "local" and compute != "本机" else {}),
@@ -828,7 +849,7 @@ def _clean_report(data, name):
               "checkpointRound": selected if checkpoint else 0,
               "trainingSizes": training_sizes, "gamesBySize": games_by_size,
               "games": games,
-              "samples": bounded(data["samples"], 0, count * GAMES * cells), "metrics": metrics,
+              "samples": bounded(data["samples"], 0, max_games * cells), "metrics": metrics,
               "elapsed": elapsed, "compute": compute, "location": location, "checkpoint": checkpoint,
               "manifest": f"{OUTPUT_RELATIVE}{name}"}
     if profile_id is not None:
@@ -971,8 +992,11 @@ class Training:
             raise ValueError(f"训练轮数须为 1–{MAX_ROUNDS} 的整数。")
         if simulation_visits is not None and (type(simulation_visits) is not int or simulation_visits < 1):
             raise ValueError("模拟搜索次数必须为正整数。")
-        if profile_id is not None and profile_id != PROFILE_ID:
+        if profile_id is not None and profile_id not in (PROFILE_ID, CONTINUOUS_ID):
             raise ValueError("训练方案无效，请更新棋习后重试。")
+        continuous = profile_id == CONTINUOUS_ID
+        if continuous and (not seed or simulation_visits is not None or resume is not None):
+            raise ValueError("连续混训需要 FCN 起始模型，不能与快速模拟或旧版断点同时使用。")
         loaded = load_net(seed)[0] if seed else None
         if loaded is not None and not isinstance(loaded, FCNNetwork):
             raise ValueError("混训只接受全卷积（FCN）起始权重，请改选新版自训模型或从零训练。")
@@ -991,6 +1015,8 @@ class Training:
                 raise ValueError("当前已有训练任务，或正在关闭。")
             if self.state.get("pending"):
                 raise ValueError("请先提交或放弃上一次训练结果。")
+            if continuous and self.remote is not None:
+                raise ValueError("当前 SSH 训练端不支持连续混训。")
             if self.remote is not None:
                 from remote_compute import MAX_TRAINING_ROUNDS
                 if rounds > MAX_TRAINING_ROUNDS:
@@ -1008,7 +1034,7 @@ class Training:
                 self.draft = tempfile.TemporaryDirectory(dir=self.output, prefix=".draft-")
                 self.work_dir = Path(self.draft.name)
             self.cancel.clear()
-            self.state = {"phase": "running", "profileId": PROFILE_ID,
+            self.state = {"phase": "running", "profileId": profile_id or PROFILE_ID,
                           "simulationVisits": self.simulation_visits,
                           "trainingSizes": list(TRAINING_SIZES),
                           "playableSizes": list(PLAYABLE_SIZES), "rounds": rounds,
@@ -1035,6 +1061,8 @@ class Training:
             target, args = ((self._run_remote, (rounds, remote, seed, seed_name, seed_rating, board_size,
                                                 profile_id))
                             if remote else (self._run, (rounds, seed, board_size)))
+            if continuous:
+                target, args = self._run_continuous, (rounds, seed)
             worker = threading.Thread(target=target, args=args, daemon=True)
             try:
                 worker.start()
@@ -1163,9 +1191,10 @@ class Training:
         learner = self.state.get("learner")
         if learner and isinstance(learner.get("architecture"), dict):
             report["architecture"] = dict(learner["architecture"])
-        if self.manual_submit:
+        continuous = report["profileId"] == CONTINUOUS_ID
+        if self.manual_submit or continuous:
             report["bestOnly"] = True
-            if not best_round(report["metrics"]):
+            if not continuous and not best_round(report["metrics"]):
                 checkpoint = ""
                 self.state["checkpoint"] = ""
         if "seed" in self.state:
@@ -1192,10 +1221,16 @@ class Training:
                 selected = report["checkpointRound"]
                 self.pending_files = []
                 if selected:
-                    last = max(row["round"] for row in report["metrics"] if row.get("accepted") is True)
+                    last = selected if continuous else max(
+                        row["round"] for row in report["metrics"] if row.get("accepted") is True)
                     suffix = "latest" if self.remote_run or selected == last else f"r{selected}"
                     self.pending_weight = self.work_dir / f"{self.run_id}-{suffix}.pt"
                     self.pending_files.append((self.pending_weight, f"{self.run_id}-latest.pt"))
+                if continuous:
+                    folder = self.work_dir / self.run_id
+                    for artifact in folder.iterdir():
+                        if artifact.name in ("continuous.pt", "metrics.json", "blind.json") or artifact.match("champion-*.pt"):
+                            self.pending_files.append((artifact, f"{self.run_id}-{artifact.name}"))
                 self.pending_files.append((path, name))
                 self.state.update(pending=True, bestOnly=True, checkpointRound=selected)
                 if self.state.get("learner"):
@@ -1433,6 +1468,72 @@ class Training:
         }
         return samples, health, counts
 
+    def _run_continuous(self, rounds, seed):
+        phase = "finished"
+        rows = []
+        samples = 0
+        latest = self.work_dir / f"{self.run_id}-latest.pt"
+
+        def stage(index, name):
+            if name == "openings":
+                self._update(round=index, completedInRound=0, gameId=None, ply=0, last=None,
+                             board=[0]*225, boardSize=15,
+                             learning=dict(stage=name, round=index, games=0, gameTotal=total))
+            else:
+                self._learning(stage=name, round=index)
+
+        def notify(**values):
+            if "blindResult" in values:
+                rows[-1] = {**rows[-1], "blindWdl": values["blindResult"]["wdl"]}
+                self._update(metrics=list(rows))
+            self._learning(**values)
+
+        def publish(partial):
+            current = partial["learning"]
+            self._update(**{k: partial[k] for k in ("board", "boardSize", "gameId", "ply", "last")},
+                         completedInRound=current["games"],
+                         learning={**current, "stage": "selfplay", "round": len(rows)+1, "gameTotal": total,
+                                   "inferenceBackend": partial.get("inferenceBackend"),
+                                   "searchActors": partial.get("searchActors")})
+
+        def completed(row, ema, template):
+            nonlocal samples
+            index = row["round"]
+            counts = {n: index * v for n, v in ct.QUOTA.items()}
+            ct.save_model(latest, ema, template, index, counts)
+            metric = {key: row[key] for key in ("round", "policy", "value", "champion")}
+            metric.update(device=self.device.type, seconds=row["seconds"], lr=row["lr"],
+                          train=row["train"], validation=row["validation"], reviewed=row["reviewed"],
+                          selected=row["selected"], epochCount=len(row["epochs"]),
+                          validationLoss=row["epochs"][row["selected"]-1][2])
+            if "gate" in row:
+                metric.update(gateLow=row["gate"]["low"], gateHigh=row["gate"]["high"],
+                              baselineLow=row["baseline"]["low"], baselineHigh=row["baseline"]["high"])
+                metric.update(gateWdl=row["gate"]["wdl"], baselineWdl=row["baseline"]["wdl"],
+                              rollback=row.get("rollback", False))
+            rows.append(metric)
+            samples += row["samples"]
+            self._update(metrics=list(rows), gamesBySize=counts, completedInRound=total,
+                         games=index*total, samples=samples, checkpoint=OUTPUT_RELATIVE + latest.name)
+            self._learning(stage="complete", games=total)
+
+        try:
+            import training_continuous as ct
+            total = sum(ct.QUOTA.values())
+            self._update(learner=dict(device=self.device.type, valueWeight=.5, quota=ct.QUOTA,
+                                      updatePrecision="fp32", cpuThreads=torch.get_num_threads()))
+            ct.run_session(seed, self.work_dir / self.run_id, device=self.device, rounds=rounds,
+                           cancel=self.cancel, publish=publish, stage=stage, completed=completed, notify=notify)
+        except Exception as exc:
+            if isinstance(exc, InterruptedError) and self.cancel.is_set():
+                phase = "cancelled"
+            else:
+                phase = "failed"
+                self._update(error=f"连续混训失败 · {type(exc).__name__}: {exc}")
+        finally:
+            with self.lock:
+                self._finish_locked(phase, elapsed=int(time.monotonic() - self.local_started))
+
     def _run(self, rounds, seed=None, board_size=DEFAULT_BOARD_SIZE):
         with _cpu_training_threads(self.device) as cpu_threads:
             self._run_training(rounds, seed, board_size, cpu_threads)
@@ -1516,7 +1617,7 @@ class Training:
                 net.load_state_dict(saved["model"]["weights"])
                 previous = deepcopy(net).eval()
                 if saved["optimizer"] is not None:
-                    optimizer.load_state_dict(saved["optimizer"])
+                    optimizer.load_state_dict(deepcopy(saved["optimizer"]))
                     play_rng.bit_generator.state = saved["playRng"]
                     train_rng.bit_generator.state = saved["trainRng"]
                     replay.extend(unpack_replay(bucket) for bucket in saved["replay"])

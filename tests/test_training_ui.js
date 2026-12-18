@@ -541,6 +541,23 @@ test("混训启动请求带 profileId，不再发送单一 boardSize", async () 
   assert.ok(!("boardSize" in f.request));
 });
 
+test("连续混训默认使用第44轮，排除快速模拟", async () => {
+  const f = fixture({ phase: "idle", board: [], metrics: [], rounds: 0, models: [] });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../app/ui/training.js"), "utf8"), f.context);
+  const view = f.context.window.createQixiTraining(f.api, () => {}, () => {});
+  view.show("room");
+  await f.tick();
+  f.nodes["training-simulation"].checked = true;
+  f.nodes["training-rounds"].value = "100";
+  f.nodes["training-seed"].value = "";
+  f.nodes["training-continuous"].checked = true;
+  f.nodes["training-continuous"].onchange();
+  assert.equal(f.nodes["training-simulation"].disabled, true);
+  await f.nodes["training-start"].onclick();
+  assert.deepEqual(f.request, { action: "start", rounds: 100,
+    profileId: "gomoku-continuous-v1", builtin: 44 });
+});
+
 test("仅在用户勾选本机快速模拟时提交模拟参数", async () => {
   const f = fixture({ phase: "idle", board: [], metrics: [], rounds: 0, models: [] });
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../app/ui/training.js"), "utf8"), f.context);
