@@ -173,24 +173,27 @@ def train_batches(net, optimizer, batches, rng, on_batch=None, cancel=None, *,
         clipped = None
         if max_grad_norm is not None and max_grad_norm > 0:
             clipped = torch.nn.utils.clip_grad_norm_(net.parameters(), max_grad_norm)
-        if stats is not None:
-            with torch.no_grad():
-                if clipped is not None:
-                    # clip_grad_norm_ returns the norm before clipping.
-                    grad = float(clipped)
-                    stats["clippedGradNorm"] = grad
-                else:
+        with torch.no_grad():
+            if stats is not None:
+                if clipped is None:
                     norms = [p.grad.norm() for p in net.parameters() if p.grad is not None]
-                    grad = torch.stack(norms).norm().item()
+                    norm = torch.stack(norms).norm()
+                else:
+                    norm = clipped
+                entropy = -(log_probs.exp() * log_probs).sum(1).mean()
+                # Read four scalars in one transfer before committing the step.
+                policy_batch, value_batch, grad, entropy = torch.stack(
+                    (policy_loss, value_loss, norm, entropy)).tolist()
                 if not np.isfinite(grad):
                     raise ValueError("训练梯度不是有限值")
-                entropy = -(log_probs.exp() * log_probs).sum(1).mean().item()
+                if clipped is not None:
+                    stats["clippedGradNorm"] = grad
                 stats.update(gradNorm=grad, maxGradNorm=max(grad, stats.get("maxGradNorm", 0)),
                              policyEntropy=entropy, maxGradNormLimit=max_grad_norm)
+            else:
+                policy_batch, value_batch = policy_loss.item(), value_loss.item()
         optimizer.step()
         weight = len(batch)
-        policy_batch = float(policy_loss.detach().item())
-        value_batch = float(value_loss.detach().item())
         policy_total += policy_batch * weight
         value_total += value_batch * weight
         if on_batch is not None:

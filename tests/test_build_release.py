@@ -74,7 +74,7 @@ class BuildReleaseTests(unittest.TestCase):
                         "file": f"round-{round_index:05d}.pt",
                         "round": round_index,
                     }
-                    for round_index in (3, 20, 80, 98, 200)
+                    for round_index in (3, 20, 44, 80, 98, 200)
                 },
             }),
             encoding="utf-8",
@@ -113,7 +113,9 @@ class BuildReleaseTests(unittest.TestCase):
             self.assertIn(prefix + "runtime/wheelhouse/paramiko/" + wheel_name, names)
         self.assertIn(prefix + "app/model_labels.py", names)
         self.assertIn(prefix + "app/parallel_search.py", names)
-        self.assertNotIn(prefix + "app/training_resume.py", names)
+        self.assertIn(prefix + "app/training_resume.py", names)
+        self.assertIn(prefix + "app/training_continuous.py", names)
+        self.assertIn(prefix + "app/models/gomoku-checkpoints/round-00044.pt", names)
         self.assertIn(prefix + "app/triton_fcn.py", names)
         self.assertIn(prefix + "app/models/gomoku-checkpoints/round-00003.pt", names)
         self.assertIn(prefix + "app/models/gomoku-checkpoints/round-00098.pt", names)

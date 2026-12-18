@@ -34,6 +34,7 @@ class _Game:
     side_finished: int
     move_rng: np.random.Generator
     finished_order: int | None = None
+    opening_plies: int = 0
 
 
 def plan_round(rng, round_index, count=100, reserve_count=0):
@@ -77,14 +78,20 @@ def _start_game(task):
     size = int(task["size"])
     opening_seed = int(task["openingSeed"])
     position = Position(board=training_profile.make_board(size))
+    opening = task.get("opening", ())
+    for move in opening:
+        position = position.play(int(move))
+    if position.ended:
+        raise ValueError("训练开局不能已终局")
     return _Game(
         game_id=str(task["gameId"]),
         size=size,
         opening_seed=opening_seed,
         move_seed=int(task["moveSeed"]),
         position=position,
-        last=None,
-        moves=[],
+        last=opening[-1] if opening else None,
+        moves=list(opening),
+        opening_plies=len(opening),
         history=[],
         side_history=[],
         side_attempts=0,
@@ -238,11 +245,13 @@ def _search_side_positions(games, side_jobs, net, visits, cancel,
 
 
 def _advance(games, indices, net, visits, rng, cancel, observer=None, seen_prefixes=None,
-             backend=None, inference=None, side_buffer=None):
+             backend=None, inference=None, side_buffer=None, budget=None):
     # 所有活跃棋局同步前进，FCN 会把不同尺寸的叶子合成一个推理批次。
     visit_values = ([visits[games[index].size] for index in indices]
                     if isinstance(visits, dict) else [visits] * len(indices))
-    noise_mask = [training_profile.root_noise_enabled(len(games[index].history),
+    if budget is not None:
+        visit_values = [budget(games[i]) for i in indices]
+    noise_mask = [training_profile.root_noise_enabled(len(games[index].history) + games[index].opening_plies,
                                                        games[index].size)
                   for index in indices]
     symmetries = ([int(rng.integers(8)) for _ in indices]
@@ -276,7 +285,7 @@ def _advance(games, indices, net, visits, rng, cancel, observer=None, seen_prefi
         policy = _policy(root, cells)
         if not policy.any():
             raise RuntimeError("自对弈搜索未给出合法候选")
-        temperature = training_profile.move_temperature(len(game.history), game.size)
+        temperature = training_profile.move_temperature(len(game.history) + game.opening_plies, game.size)
         prefixes = (seen_prefixes.get(game.size)
                     if isinstance(seen_prefixes, dict) else seen_prefixes)
         move = (best(root) if rng is None else
@@ -489,7 +498,8 @@ def _result(games, sizes, target=None, target_by_size=None):
     return {"samples": samples, "health": health, "gamesBySize": games_by_size}
 
 
-def play_round(net, plan, rng, cancel, publish, *, simulation_visits=None, target_games=None):
+def play_round(net, plan, rng, cancel, publish, *, simulation_visits=None, target_games=None,
+               budget=None, collect_games=None):
     """Play one mixed-size round and return per-size training samples.
 
     ``plan`` is normally produced by :func:`plan_round`. Each game keeps its
@@ -594,7 +604,7 @@ def play_round(net, plan, rng, cancel, publish, *, simulation_visits=None, targe
             try:
                 completed, trace = _advance(
                     games, indices, net, visits, rng, cancel, observer,
-                    seen_prefixes, backend, inference, side_jobs)
+                    seen_prefixes, backend, inference, side_jobs, **({"budget": budget} if budget else {}))
             except RuntimeError:
                 if _cancelled(cancel):
                     stopped = True
@@ -659,6 +669,8 @@ def play_round(net, plan, rng, cancel, publish, *, simulation_visits=None, targe
     if _cancelled(cancel) and not any(game.position.ended for game in games):
         return None
     inference_backend = training_inference_label(net, inference)
+    if collect_games is not None:
+        collect_games(selected_games())
     result = _result(games, sizes, target_by_size=target_by_size)
     planned_counts = {
         size: sum(task["size"] == size for task in tasks[:target_games])

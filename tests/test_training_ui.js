@@ -278,7 +278,7 @@ test("训练进入模型评估阶段后显示实时评估棋盘与胜负进度",
   snapshot.learning = { ...snapshot.learning, stage: "prepare", evaluation: undefined };
   await f.tick();
   assert.equal(f.nodes["room-training-eval"].hidden, true);
-  assert.equal(f.nodes["room-training-eval-empty"].hidden, false);
+  assert.equal(f.nodes["room-training-eval-empty"].hidden, true);
   assert.equal(f.nodes["training-board-title"].textContent, "自对弈棋盘");
 });
 
@@ -456,7 +456,7 @@ test("开始训练后立即显示启动反馈", async () => {
   view.show("room");
   await f.tick();
 
-  f.nodes["training-rounds"].value = "2";
+  f.nodes["training-rounds"].value = "5";
   f.nodes["training-start"].onclick();
   assert.equal(typeof release, "function");
   assert.equal(f.nodes["training-start"].textContent, "正在启动…");
@@ -466,7 +466,7 @@ test("开始训练后立即显示启动反馈", async () => {
   assert.equal(f.nodes["training-status"].textContent, "正在启动训练，等待训练服务响应…");
 });
 
-test("密码型远程可以选择起始模型，SSH 别名模式仍保持禁用", async () => {
+test("远程密码连接可选全部兼容模型，SSH 别名仅显示远端内置模型", async () => {
   const nodes = {};
   const document = {
     getElementById: id => (nodes[id] ||= new Element(id)),
@@ -496,27 +496,28 @@ test("密码型远程可以选择起始模型，SSH 别名模式仍保持禁用"
 
   const seed = nodes["training-seed"];
   assert.equal(seed.disabled, false);
+  assert.deepEqual(optionValues(seed), ["builtin:20"]);
   view.setRemote(true, "password");
   assert.equal(nodes["training-rounds"].max, "20");
   assert.equal(seed.disabled, false);
   assert.ok(optionValues(seed).includes("builtin:20"));
 
   view.setRemote(true, "alias");
-  assert.equal(seed.disabled, true);
-  assert.deepEqual(optionValues(seed), [""]);
-  assert.match(seed.title, /密码连接/);
-  assert.equal(nodes["room-gomoku-title"].textContent, "五子棋 · 9～15 路混训");
+  assert.equal(seed.disabled, false);
+  assert.deepEqual(optionValues(seed), ["builtin:20"]);
+  assert.match(seed.title, /远端内置模型.*密码连接/);
+  assert.equal(nodes["room-gomoku-title"].textContent, "五子棋 · 连续混训");
   Object.assign(snapshot, { phase: "running", compute: "gpu-host" });
   await timer();
   view.setRemote(false);
   assert.equal(nodes["training-rounds"].max, "100");
-  assert.equal(nodes["room-gomoku-title"].textContent, "五子棋 · 9～15 路混训");
+  assert.equal(nodes["room-gomoku-title"].textContent, "五子棋 · 连续混训");
   snapshot.compute = "本机";
   await timer();
-  assert.equal(nodes["room-gomoku-title"].textContent, "五子棋 · 9～15 路混训");
+  assert.equal(nodes["room-gomoku-title"].textContent, "五子棋 · 连续混训");
 });
 
-test("混训启动请求带 profileId，不再发送单一 boardSize", async () => {
+test("所有新训练请求统一使用连续混训，不再发送单一 boardSize", async () => {
   const builtin = { id: "builtin:200", key: "builtin:200", seedKey: "builtin:200",
     kind: "builtin", category: "内置模型", name: "内置第 200 轮", round: 200,
     rating: 1500, boardSize: 9, sizes: [9, 15], seedable: true, playable: true };
@@ -533,28 +534,52 @@ test("混训启动请求带 profileId，不再发送单一 boardSize", async () 
   const markup = fs.readFileSync(path.join(__dirname, "../app/ui/index.html"), "utf8");
   assert.ok(!markup.includes("training-board-size"));
   assert.ok(!markup.includes("report-board-size"));
-  f.nodes["training-rounds"].value = "3";
+  assert.match(markup,
+    /id="training-rounds"[^>]*min="5"[^>]*max="100"[^>]*step="5"[^>]*value="5"/);
+  f.nodes["training-rounds"].value = "5";
   f.nodes["training-seed"].value = "builtin:200";
   await f.nodes["training-start"].onclick();
-  assert.deepEqual(f.request, { action: "start", rounds: 3,
-    profileId: "gomoku-mixed-v1", builtin: 200 });
+  assert.deepEqual(f.request, { action: "start", rounds: 5,
+    profileId: "gomoku-continuous-v1", builtin: 200 });
   assert.ok(!("boardSize" in f.request));
 });
 
-test("仅在用户勾选本机快速模拟时提交模拟参数", async () => {
-  const f = fixture({ phase: "idle", board: [], metrics: [], rounds: 0, models: [] });
+test("连续混训默认使用第44轮，快速模拟仍走同一链路", async () => {
+  const builtin = { id: "builtin:44", key: "builtin:44", seedKey: "builtin:44",
+    kind: "builtin", category: "内置模型", name: "自训 · 第44轮", round: 44,
+    rating: 1854, boardSize: null, sizes: [9, 15], seedable: true, playable: true };
+  const f = fixture({ phase: "idle", board: [], metrics: [], rounds: 0,
+    models: [builtin], builtins: [builtin] });
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../app/ui/training.js"), "utf8"), f.context);
   const view = f.context.window.createQixiTraining(f.api, () => {}, () => {});
   view.show("room");
   await f.tick();
   f.nodes["training-simulation"].checked = true;
-  f.nodes["training-rounds"].value = "2";
+  f.nodes["training-rounds"].value = "100";
+  assert.equal(f.nodes["training-seed"].value, "builtin:44");
+  assert.equal(f.nodes["training-simulation"].disabled, false);
+  await f.nodes["training-start"].onclick();
+  assert.deepEqual(f.request, { action: "start", rounds: 100,
+    profileId: "gomoku-continuous-v1", builtin: 44, simulation: true });
+});
+
+test("快速模拟在远程仍保留，仅在勾选时提交模拟参数", async () => {
+  const f = fixture({ phase: "idle", board: [], metrics: [], rounds: 0, models: [] });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../app/ui/training.js"), "utf8"), f.context);
+  const view = f.context.window.createQixiTraining(f.api, () => {}, () => {});
+  view.show("room");
+  await f.tick();
+  f.nodes["training-rounds"].value = "100";
+  view.setRemote(true, "password");
+  assert.equal(f.nodes["training-simulation"].disabled, false);
+  assert.equal(f.nodes["training-rounds"].max, "20");
+  assert.equal(f.nodes["training-rounds"].value, "20");
+  f.nodes["training-simulation"].checked = true;
+  f.nodes["training-rounds"].value = "10";
   f.nodes["training-seed"].value = "builtin:200";
   await f.nodes["training-start"].onclick();
-  assert.deepEqual(f.request, { action: "start", rounds: 2,
-    profileId: "gomoku-mixed-v1", builtin: 200, simulation: true });
-  view.setRemote(true, "password");
-  assert.equal(f.nodes["simulation-label"].hidden, true);
+  assert.deepEqual(f.request, { action: "start", rounds: 10,
+    profileId: "gomoku-continuous-v1", builtin: 200, simulation: true });
 });
 
 test("棋盘随当前观察局渲染 9、13、15 路并展示混训进度分区", async () => {

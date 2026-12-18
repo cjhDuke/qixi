@@ -8,8 +8,9 @@ ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "app"
 sys.path.insert(0, str(APP))
 
-from remote_compute import (MIXED_PROFILE_ID, RemoteCompute, clean_training_snapshot,
-                            complete_training_snapshot, training_payload)
+from remote_compute import (CONTINUOUS_PROFILE_ID, MIXED_PROFILE_ID, RemoteCompute,
+                            clean_training_snapshot, complete_training_snapshot,
+                            training_payload)
 from ssh_password import PasswordRemoteCompute, SSHAddress
 import web_host
 
@@ -27,16 +28,19 @@ class TrainingStartTests(unittest.TestCase):
                     web_host.begin_training(service, 3, None, "样例", 1234, None,
                                             MIXED_PROFILE_ID, simulation=invalid)
 
-    def test_mixed_start_does_not_need_board_size(self):
+    def test_new_start_uses_continuous_profile_without_board_size(self):
         profile, board_size = web_host.training_start_options(
             {"action": "start", "rounds": 3, "profileId": MIXED_PROFILE_ID})
-        self.assertEqual(profile, MIXED_PROFILE_ID)
+        self.assertEqual(profile, CONTINUOUS_PROFILE_ID)
+        self.assertIsNone(board_size)
+        profile, board_size = web_host.training_start_options({"action": "start", "rounds": 3})
+        self.assertEqual(profile, CONTINUOUS_PROFILE_ID)
         self.assertIsNone(board_size)
 
     def test_legacy_board_size_is_still_parsed(self):
         profile, board_size = web_host.training_start_options(
             {"action": "start", "rounds": 3, "boardSize": 15})
-        self.assertIsNone(profile)
+        self.assertEqual(profile, CONTINUOUS_PROFILE_ID)
         self.assertEqual(board_size, 15)
         with self.assertRaisesRegex(ValueError, "9 或 15"):
             web_host.training_start_options({"action": "start", "rounds": 3, "boardSize": 13})
@@ -120,12 +124,17 @@ class BeginTrainingTests(unittest.TestCase):
             remote = RemoteCompute("qixi-gpu")
 
         class NewRemoteTraining:
-            remote = RemoteCompute("qixi-gpu", capabilities={"mixedTraining": True})
+            remote = RemoteCompute("qixi-gpu", capabilities={
+                "mixedTraining": True, "continuousTraining": True})
 
         self.assertIsNone(web_host.training_remote_error(LocalTraining(), MIXED_PROFILE_ID))
         self.assertIsNone(web_host.training_remote_error(NewRemoteTraining(), MIXED_PROFILE_ID))
         self.assertIsNone(web_host.training_remote_error(OldRemoteTraining(), None))
         self.assertIn("过旧", web_host.training_remote_error(OldRemoteTraining(), MIXED_PROFILE_ID))
+        self.assertIsNone(web_host.training_remote_error(
+            NewRemoteTraining(), CONTINUOUS_PROFILE_ID))
+        self.assertIn("过旧", web_host.training_remote_error(
+            OldRemoteTraining(), CONTINUOUS_PROFILE_ID))
 
 
 class RemoteTrainingPayloadTests(unittest.TestCase):
@@ -137,6 +146,31 @@ class RemoteTrainingPayloadTests(unittest.TestCase):
         self.assertEqual(job.call_args.args[1],
                          {"rounds": 2, "profileId": MIXED_PROFILE_ID,
                           "trainingSizes": [9, 15], "randomSeed": 11})
+
+    def test_continuous_payload_carries_builtin_seed_and_simulation_budget(self):
+        target = RemoteCompute("qixi-gpu", capabilities={
+            "mixedTraining": True, "continuousTraining": True})
+        with patch.object(RemoteCompute, "_job") as job:
+            target.training(
+                5, seed_name="自训 · 第44轮", seed_rating=1854, profile_id=CONTINUOUS_PROFILE_ID,
+                training_sizes=[9, 15], random_seed=11, simulation_visits=8, builtin_round=44)
+        self.assertEqual(job.call_args.args[1], {
+            "rounds": 5, "profileId": CONTINUOUS_PROFILE_ID,
+            "trainingSizes": [9, 15], "randomSeed": 11, "simulationVisits": 8,
+            "builtinSeed": 44, "seedName": "自训 · 第44轮", "seedRating": 1854,
+        })
+
+    def test_continuous_rounds_must_be_five_round_steps(self):
+        target = RemoteCompute("qixi-gpu", capabilities={
+            "mixedTraining": True, "continuousTraining": True})
+        for invalid in (1, 2, 3, 4, 6, 7, 9, 19):
+            with self.subTest(invalid=invalid), \
+                    self.assertRaisesRegex(ValueError, "5 的倍数"):
+                target.training(invalid, profile_id=CONTINUOUS_PROFILE_ID,
+                                builtin_round=44)
+        with patch.object(RemoteCompute, "_job") as job:
+            target.training(15, profile_id=CONTINUOUS_PROFILE_ID, builtin_round=44)
+        self.assertEqual(job.call_args.args[1]["rounds"], 15)
 
     def test_mixed_payload_generates_a_seed_when_missing(self):
         payload = training_payload(1, profile_id=MIXED_PROFILE_ID, training_sizes=(9,))
@@ -158,6 +192,14 @@ class RemoteTrainingPayloadTests(unittest.TestCase):
                     self.assertRaisesRegex(ValueError, "过旧"):
                 RemoteCompute("qixi-gpu", capabilities=capabilities).training(
                     1, profile_id=MIXED_PROFILE_ID, training_sizes=[9])
+
+    def test_old_worker_refuses_continuous_training(self):
+        for capabilities in (None, {}, {"mixedTraining": True, "continuousTraining": False}):
+            with self.subTest(capabilities=capabilities), \
+                    self.assertRaisesRegex(ValueError, "连续混训"):
+                RemoteCompute("qixi-gpu", capabilities=capabilities).training(
+                    5, profile_id=CONTINUOUS_PROFILE_ID, training_sizes=[9],
+                    builtin_round=44)
 
     def test_invalid_profile_sizes_and_seed(self):
         target = RemoteCompute("qixi-gpu", capabilities={"mixedTraining": True})
@@ -194,14 +236,20 @@ class WorkerCapabilityTests(unittest.TestCase):
         status = self.check({"protocol": 1, "analysis": True, "gomoku": True,
                              "training": True, "contribution": False, "cuda": False})
         self.assertFalse(status["mixedTraining"])
+        self.assertFalse(status["continuousTraining"])
 
     def test_marker_is_read_only_when_boolean(self):
         status = self.check({"protocol": 1, "analysis": True, "gomoku": True, "training": True,
-                             "contribution": False, "cuda": False, "mixedTraining": True})
+                             "contribution": False, "cuda": False, "mixedTraining": True,
+                             "continuousTraining": True})
         self.assertTrue(status["mixedTraining"])
+        self.assertTrue(status["continuousTraining"])
         with self.assertRaisesRegex(RuntimeError, "不兼容"):
             self.check({"protocol": 1, "analysis": True, "gomoku": True, "training": True,
                         "contribution": False, "cuda": False, "mixedTraining": "yes"})
+        with self.assertRaisesRegex(RuntimeError, "不兼容"):
+            self.check({"protocol": 1, "analysis": True, "gomoku": True, "training": True,
+                        "contribution": False, "cuda": False, "continuousTraining": "yes"})
 
 
 class FrameValidationTests(unittest.TestCase):
@@ -237,7 +285,7 @@ class FrameValidationTests(unittest.TestCase):
         cleaned = clean_training_snapshot(self.frame(9, samples=50_000), 1, training_sizes=[9, 15])
         self.assertEqual(cleaned["samples"], 50_000)
         with self.assertRaises(ValueError):
-            clean_training_snapshot(self.frame(9, samples=60_000), 1, training_sizes=[9, 15])
+            clean_training_snapshot(self.frame(9, samples=70_000), 1, training_sizes=[9, 15])
 
     def test_candidates_are_checked_against_the_frame_size(self):
         board = [0] * 169
@@ -296,6 +344,36 @@ class FrameValidationTests(unittest.TestCase):
         )
         self.assertEqual(cleaned["completedInRound"], 200)
         self.assertEqual(cleaned["learning"]["gameTotal"], 200)
+
+    def test_continuous_snapshot_keeps_learning_and_learner_telemetry(self):
+        quota = {9: 45, 10: 6, 11: 8, 12: 10, 13: 14, 14: 22, 15: 195}
+        cleaned = clean_training_snapshot(
+            self.frame(
+                15,
+                profileId=CONTINUOUS_PROFILE_ID,
+                trainingSizes=list(range(9, 16)),
+                completedInRound=300,
+                gamesBySize={str(size): count for size, count in quota.items()},
+                learning={"stage": "mix", "round": 1, "games": 300, "gameTotal": 300,
+                          "positions": 6000, "outcomes": [130, 20, 150],
+                          "gamesBySize": quota,
+                          "fit": 5400, "validation": 600, "historyRounds": 0,
+                          "reviewed": 128, "train": 8100, "lr": 5e-5, "scale": 1,
+                          "stale": 0, "peak": .5, "inferenceBackend": "cpu-fp32"},
+                learner={"device": "cpu", "quota": quota, "valueWeight": .5,
+                         "updatePrecision": "fp32", "cpuThreads": 8,
+                         "architecture": {"width": 128, "blocks": 8}},
+            ),
+            1,
+            training_sizes=list(range(9, 16)),
+        )
+        self.assertEqual(cleaned["learning"]["stage"], "mix")
+        self.assertEqual(cleaned["learning"]["outcomes"], [130, 20, 150])
+        self.assertEqual(cleaned["learning"]["gamesBySize"][15], 195)
+        self.assertEqual(cleaned["learning"]["train"], 8100)
+        self.assertEqual(cleaned["learner"]["device"], "cpu")
+        self.assertEqual(cleaned["learner"]["quota"][15], 195)
+        self.assertEqual(cleaned["learner"]["cpuThreads"], 8)
 
 
 if __name__ == "__main__":

@@ -161,37 +161,67 @@ _rating_cache = ContextVar("rating_cache", default=None)
 @contextmanager
 def rating_graphs(enabled):
     """Share exact-shape evaluation graphs within just this training thread."""
-    token = _rating_cache.set(WeakKeyDictionary() if enabled else None)
+    # Serial self-play and rating captures can share a warm-up stream.
+    # A new stream per shape keeps extra CUDA workspaces alive.
+    scope = (WeakKeyDictionary(), torch.cuda.Stream()) if enabled else None
+    token = _rating_cache.set(scope)
     try:
         yield
     finally:
         _rating_cache.reset(token)
 
 
+@contextmanager
+def capture_inference(graph, stream):
+    # Warm-up ran on this private stream. Avoid process-wide GC and cache
+    # eviction for every new batch shape in a single training round.
+    stream.synchronize()
+    with torch.cuda.stream(stream):
+        graph.capture_begin()
+        try:
+            yield
+        finally:
+            graph.capture_end()
+
+
 def _predict_batch(net, planes, size, device):
     """Batch self-play inference without changing the float32 training weights."""
     autocast_enabled = device.type == "cuda" and isinstance(net, FCNNetwork)
-    cache = _rating_cache.get()
-    if cache is not None and autocast_enabled and not net.training and len(planes) <= 12:
-        key = (size, len(planes))
+    scope = _rating_cache.get()
+    if scope is not None and autocast_enabled and not net.training and len(planes) <= 12:
+        host = planes.device.type == "cpu"
+        key = (size, len(planes), host)
+        cache, stream = scope
         graphs = cache.setdefault(net, {})
         if key not in graphs:
-            inputs = torch.empty_like(planes)
+            inputs = torch.empty_like(planes, device=device)
             inputs.copy_(planes)
+            staging = torch.empty_like(planes, pin_memory=True) if host else None
             graph = torch.cuda.CUDAGraph()
-            stream = torch.cuda.Stream()
             stream.wait_stream(torch.cuda.current_stream())
             with torch.cuda.stream(stream), torch.autocast(device_type="cuda", dtype=torch.float16):
                 for _ in range(3):
-                    net(inputs)
+                    warm = net(inputs)
             torch.cuda.current_stream().wait_stream(stream)
-            with torch.cuda.graph(graph, stream=stream), torch.autocast(device_type="cuda", dtype=torch.float16):
+            if host:
+                result = tuple(torch.empty_like(x, device="cpu", pin_memory=True) for x in warm)
+            with capture_inference(graph, stream), torch.autocast(device_type="cuda", dtype=torch.float16):
+                if host:
+                    inputs.copy_(staging, non_blocking=True)
                 outputs = net(inputs)
-            graphs[key] = (inputs, graph, outputs)
-        inputs, graph, outputs = graphs[key]
-        inputs.copy_(planes)
+                if host:
+                    for dst, src in zip(result, outputs):
+                        dst.copy_(src, non_blocking=True)
+            graphs[key] = (inputs, graph, outputs, staging, result if host else None)
+        inputs, graph, outputs, staging, result = graphs[key]
+        (staging if host else inputs).copy_(planes)
         graph.replay()
+        if host:
+            # The serial MCTS loop consumes both arrays before the next replay.
+            torch.cuda.current_stream().synchronize()
+            return result
         return outputs
+    planes = planes.to(device)
     with torch.autocast(device_type=device.type, dtype=torch.float16,
                         enabled=autocast_enabled):
         return predict_15(net, planes) if size == 15 else net(planes)
@@ -400,7 +430,9 @@ def prepare_training_inference(net, *, allow_compile=True):
         return None
     if os.environ.get("QIXI_TRITON") == "1":
         from triton_fcn import GraphInference
-        return GraphInference(CudaFCNInference(net, allow_compile=False).model)
+        scope = _rating_cache.get()
+        return GraphInference(CudaFCNInference(net, allow_compile=False).model,
+                              stream=scope[1] if scope is not None else None)
     try:
         return CudaFCNInference(net, allow_compile=allow_compile)
     except Exception:
@@ -737,7 +769,7 @@ def _search_same_size(net, positions, visits, rng=None, *, max_time=0, explorati
                     mask = symmetry_values == symmetry
                     permutation, _ = _symmetry_permutations(size, int(symmetry))
                     inputs[mask] = base_inputs[mask][:, :, permutation]
-            planes = torch.from_numpy(inputs.reshape(-1, 3, size, size)).to(device)
+            planes = torch.from_numpy(inputs.reshape(-1, 3, size, size))
             logits, values = _predict_batch(net, planes, size, device)
             transformed_scores = logits.cpu().numpy().reshape(len(pending), cells)
             scores_by_position = transformed_scores

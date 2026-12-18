@@ -9,18 +9,21 @@ import shutil
 import subprocess
 import threading
 
+from training_profile import CONTINUOUS_ROUNDS_MIN, CONTINUOUS_ROUNDS_STEP
+
 
 ALIAS = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z", re.ASCII)
 DIGEST = re.compile(r"[a-f0-9]{64}\Z")
 CHECKPOINT = re.compile(r"\A[a-f0-9]{12}-latest\.pt\Z")
 MAX_SNAPSHOT = 65536
 MAX_FRAME = 4_000_000
-# Keep in sync with training.GAMES / SELF_PLAY_VISITS and the batch size used by the worker.
-MAX_TRAINING_GAMES = 256
+# Continuous rounds plan 300 games; legacy mixed rounds use 200.
+MAX_TRAINING_GAMES = 300
 MAX_TRAINING_VISITS = 512
 MAX_TRAINING_BATCHES = 256
 MAX_TRAINING_EPOCHS = 64
 MIXED_PROFILE_ID = "gomoku-mixed-v1"
+CONTINUOUS_PROFILE_ID = "gomoku-continuous-v1"
 TRAINING_SIZES = (9, 10, 11, 12, 13, 14, 15)
 PLAYABLE_SIZES = (9, 15)
 MAX_TRAINING_ROUNDS = 20
@@ -55,8 +58,30 @@ def mixed_training_supported(target):
     return capabilities.get("mixedTraining") is True
 
 
+def continuous_training_supported(target):
+    capabilities = getattr(target, "capabilities", None) or {}
+    return capabilities.get("continuousTraining") is True
+
+
+def normalize_builtin_round(value):
+    if value is None:
+        return None
+    if type(value) is not int or not 1 <= value <= 99999:
+        raise ValueError("起始模型轮次无效")
+    return value
+
+
+def normalize_simulation_visits(value):
+    if value is None:
+        return None
+    if type(value) is not int or not 1 <= value <= MAX_TRAINING_VISITS:
+        raise ValueError("快速模拟搜索次数无效")
+    return value
+
+
 def validate_training_request(rounds, *, board_size=None, profile_id=None,
-                              training_sizes=None, random_seed=None, target=None):
+                              training_sizes=None, random_seed=None, target=None,
+                              simulation_visits=None):
     """Validate the fields shared by both transports; return (sizes, random seed)."""
     if type(rounds) is not int or not 1 <= rounds <= MAX_TRAINING_ROUNDS:
         raise ValueError("训练轮数须为 1–20 的整数")
@@ -64,10 +89,19 @@ def validate_training_request(rounds, *, board_size=None, profile_id=None,
         if type(board_size) is not int or board_size not in PLAYABLE_SIZES:
             raise ValueError("训练棋盘尺寸须为 9 或 15")
         return None, None
-    if profile_id != MIXED_PROFILE_ID:
+    if profile_id not in (MIXED_PROFILE_ID, CONTINUOUS_PROFILE_ID):
         raise ValueError("训练方案无效，请更新棋习后重试")
-    if target is not None and not mixed_training_supported(target):
-        raise ValueError("远程工作端版本过旧，暂不支持多路数混训，请更新 ~/qixi 后重试")
+    if profile_id == CONTINUOUS_PROFILE_ID and (
+            rounds < CONTINUOUS_ROUNDS_MIN or rounds % CONTINUOUS_ROUNDS_STEP):
+        raise ValueError(
+            f"连续混训轮数须为 {CONTINUOUS_ROUNDS_STEP} 的倍数"
+            f"（{CONTINUOUS_ROUNDS_MIN}–{MAX_TRAINING_ROUNDS}）")
+    if target is not None:
+        if profile_id == CONTINUOUS_PROFILE_ID and not continuous_training_supported(target):
+            raise ValueError("远程工作端版本过旧，暂不支持连续混训，请更新 ~/qixi 后重试")
+        if profile_id == MIXED_PROFILE_ID and not mixed_training_supported(target):
+            raise ValueError("远程工作端版本过旧，暂不支持多路数混训，请更新 ~/qixi 后重试")
+    normalize_simulation_visits(simulation_visits)
     sizes = normalize_training_sizes(training_sizes)
     if random_seed is None:
         random_seed = random.randrange(1 << 31)
@@ -77,8 +111,13 @@ def validate_training_request(rounds, *, board_size=None, profile_id=None,
 
 
 def training_payload(rounds, *, seed=None, seed_name=None, seed_rating=None, draft=False,
-                     board_size=None, profile_id=None, training_sizes=None, random_seed=None):
+                     board_size=None, profile_id=None, training_sizes=None, random_seed=None,
+                     simulation_visits=None, builtin_round=None):
     """Build a worker payload; mixed jobs carry the profile instead of a fixed board size."""
+    simulation_visits = normalize_simulation_visits(simulation_visits)
+    builtin_round = normalize_builtin_round(builtin_round)
+    if seed is not None and builtin_round is not None:
+        raise ValueError("起始模型来源无效")
     payload = {"rounds": rounds}
     if profile_id is None:
         payload["boardSize"] = 9 if board_size is None else board_size
@@ -87,8 +126,14 @@ def training_payload(rounds, *, seed=None, seed_name=None, seed_rating=None, dra
         payload["trainingSizes"] = list(training_sizes or TRAINING_SIZES)
         if random_seed is not None:
             payload["randomSeed"] = random_seed
+        if simulation_visits is not None:
+            payload["simulationVisits"] = simulation_visits
     if seed is not None:
         payload["seed"] = seed
+        payload["seedName"] = seed_name
+        payload["seedRating"] = seed_rating
+    elif builtin_round is not None:
+        payload["builtinSeed"] = builtin_round
         payload["seedName"] = seed_name
         payload["seedRating"] = seed_rating
     if draft:
@@ -164,15 +209,23 @@ class RemoteCompute:
         return process
 
     def training(self, rounds, seed=None, seed_name=None, seed_rating=None, *, draft=False,
-                 board_size=9, profile_id=None, training_sizes=None, random_seed=None):
-        if seed is not None:
+                 board_size=9, profile_id=None, training_sizes=None, random_seed=None,
+                 simulation_visits=None, builtin_round=None):
+        builtin_round = normalize_builtin_round(builtin_round)
+        if seed is not None and builtin_round is None:
             raise ValueError("SSH 别名不支持上传权重")
+        if builtin_round is not None:
+            seed = None
         sizes, random_seed = validate_training_request(
             rounds, board_size=board_size, profile_id=profile_id,
-            training_sizes=training_sizes, random_seed=random_seed, target=self)
+            training_sizes=training_sizes, random_seed=random_seed, target=self,
+            simulation_visits=simulation_visits)
         payload = training_payload(rounds, draft=draft, board_size=board_size,
                                    profile_id=profile_id, training_sizes=sizes,
-                                   random_seed=random_seed)
+                                   random_seed=random_seed,
+                                   simulation_visits=simulation_visits,
+                                   builtin_round=builtin_round,
+                                   seed_name=seed_name, seed_rating=seed_rating)
         return self._job("training", payload)
 
     def contribution(self, config):
@@ -196,8 +249,10 @@ class RemoteCompute:
             if (result.get("protocol") == 1
                     and all(type(result.get(k)) is bool
                             for k in ("analysis", "gomoku", "training", "contribution", "cuda"))
-                    and type(result.get("mixedTraining", False)) is bool):
+                    and type(result.get("mixedTraining", False)) is bool
+                    and type(result.get("continuousTraining", False)) is bool):
                 result.setdefault("mixedTraining", False)
+                result.setdefault("continuousTraining", False)
                 return result
         except (ValueError, AttributeError):
             pass
@@ -323,11 +378,29 @@ def _clean_learning(data, rounds, board, last, board_size=9):
             },
         }
 
+    def clean_contest(value):
+        if not isinstance(value, dict):
+            return None
+        wdl = value.get("wdl")
+        if (not isinstance(wdl, str) or not 1 <= len(wdl) <= MAX_TRAINING_GAMES * 2
+                or any(char not in "WDL" for char in wdl)):
+            return None
+        result = {"wdl": wdl}
+        for key in ("score", "low", "high"):
+            if real(value.get(key), 0, 1):
+                result[key] = value[key]
+        return result
+
+    def clean_wdl(value, limit):
+        return (isinstance(value, str) and 1 <= len(value) <= limit
+                and all(char in "WDL" for char in value))
+
     if not isinstance(data, dict):
         return None
     try:
         stage, index = data["stage"], data["round"]
-        if (stage not in ("prepare", "selfplay", "samples", "update", "save", "evaluate", "complete")
+        if (stage not in ("prepare", "openings", "selfplay", "samples", "review", "mix",
+                          "update", "save", "evaluate", "blind", "complete")
                 or not integer(index, 1, rounds)):
             return None
         cleaned = {"stage": stage, "round": index}
@@ -336,12 +409,18 @@ def _clean_learning(data, rounds, board, last, board_size=9):
         game_total = data["gameTotal"]
         if not integer(game_total, 1, MAX_TRAINING_GAMES):
             return None
-        fields = {"games": game_total, "gameTotal": game_total, "positions": game_total * cells,
-                  "batch": MAX_TRAINING_BATCHES, "batches": MAX_TRAINING_BATCHES}
-        for key, hi in fields.items():
-            if not integer(data[key], 0, hi):
-                return None
-            cleaned[key] = data[key]
+        games = data.get("games", 0)
+        positions = data.get("positions", 0)
+        batch = data.get("batch", 0)
+        batches = data.get("batches", 0)
+        if (not integer(games, 0, game_total)
+                or not integer(positions, 0, game_total * max(TRAINING_SIZES) ** 2)
+                or not integer(batch, 0, MAX_TRAINING_BATCHES)
+                or not integer(batches, 0, MAX_TRAINING_BATCHES)
+                or batch > batches):
+            return None
+        cleaned.update(games=games, gameTotal=game_total, positions=positions,
+                       batch=batch, batches=batches)
         if not (0 <= cleaned["games"] <= cleaned["gameTotal"] and
                 0 <= cleaned["batch"] <= cleaned["batches"]):
             return None
@@ -372,6 +451,68 @@ def _clean_learning(data, rounds, board, last, board_size=9):
             if evaluation is None:
                 return None
             cleaned["evaluation"] = evaluation
+        by_size = data.get("gamesBySize")
+        if isinstance(by_size, dict):
+            normalized = {}
+            for key, value in by_size.items():
+                try:
+                    size = int(key)
+                except (TypeError, ValueError):
+                    normalized = None
+                    break
+                if (str(size) != str(key) or size not in TRAINING_SIZES
+                        or not integer(value, 0, game_total)):
+                    normalized = None
+                    break
+                normalized[size] = value
+            if normalized:
+                cleaned["gamesBySize"] = normalized
+        outcomes = data.get("outcomes")
+        if (isinstance(outcomes, list) and len(outcomes) == 3
+                and all(integer(value, 0, MAX_TRAINING_GAMES) for value in outcomes)
+                and sum(outcomes) <= MAX_TRAINING_GAMES):
+            cleaned["outcomes"] = outcomes
+        for key in ("fit", "validation", "side", "historyRounds", "historySize",
+                    "reviewed", "train"):
+            value = data.get(key)
+            if integer(value, 0, 20 if key == "historyRounds" else 10_000_000):
+                cleaned[key] = value
+        for key in ("lr", "scale", "peak"):
+            if real(data.get(key), 0, 1):
+                cleaned[key] = data[key]
+        if integer(data.get("stale"), 0, 100):
+            cleaned["stale"] = data["stale"]
+        if integer(data.get("selected"), 1, MAX_TRAINING_EPOCHS):
+            cleaned["selected"] = data["selected"]
+        history = data.get("epochHistory")
+        if isinstance(history, list) and len(history) <= MAX_TRAINING_EPOCHS:
+            rows = []
+            for row in history:
+                if (not isinstance(row, list) or len(row) != 3
+                        or not integer(row[0], 1, MAX_TRAINING_EPOCHS)
+                        or not real(row[1], 0, 1e9) or not real(row[2], 0, 1e9)):
+                    rows = None
+                    break
+                rows.append(row)
+            if rows is not None and rows:
+                cleaned["epochHistory"] = rows
+        if data.get("contest") in ("gate", "confirm", "baseline", "blind"):
+            cleaned["contest"] = data["contest"]
+        results = data.get("results")
+        if clean_wdl(results, MAX_TRAINING_GAMES * 2):
+            cleaned["results"] = results
+        if integer(data.get("totalGames"), 1, MAX_TRAINING_GAMES * 2):
+            cleaned["totalGames"] = data["totalGames"]
+        for key in ("gateResult", "blindResult"):
+            result = clean_contest(data.get(key))
+            if result is not None:
+                cleaned[key] = result
+        if integer(data.get("searchActors"), 0, 64):
+            cleaned["searchActors"] = data["searchActors"]
+        backend = data.get("inferenceBackend")
+        if (isinstance(backend, str) and 0 < len(backend) <= 64
+                and all(char.isalnum() or char in "-_." for char in backend)):
+            cleaned["inferenceBackend"] = backend
         return cleaned
     except (TypeError, KeyError):
         return None
@@ -393,6 +534,45 @@ def _clean_learner(data, rounds, metrics, samples, board_size=9, capacity=None):
     if not isinstance(data, dict):
         return None
     try:
+        quota = data.get("quota")
+        if isinstance(quota, dict):
+            cleaned = {}
+            if data.get("device") not in ("cpu", "cuda", "mps"):
+                return None
+            cleaned["device"] = data["device"]
+            normalized = {}
+            for key, value in quota.items():
+                try:
+                    size = int(key)
+                except (TypeError, ValueError):
+                    return None
+                if (str(size) != str(key) or size not in TRAINING_SIZES
+                        or not integer(value, 0, MAX_TRAINING_GAMES)):
+                    return None
+                normalized[size] = value
+            if set(normalized) != set(TRAINING_SIZES):
+                return None
+            cleaned["quota"] = normalized
+            architecture = data.get("architecture")
+            if (isinstance(architecture, dict)
+                    and integer(architecture.get("width"), 1, 512)
+                    and integer(architecture.get("blocks"), 0, 32)):
+                cleaned["architecture"] = {
+                    "width": architecture["width"], "blocks": architecture["blocks"]}
+            if data.get("updatePrecision") == "fp32":
+                cleaned["updatePrecision"] = "fp32"
+            if real(data.get("valueWeight"), 0, 1):
+                cleaned["valueWeight"] = data["valueWeight"]
+            if integer(data.get("cpuThreads"), 1, 256):
+                cleaned["cpuThreads"] = data["cpuThreads"]
+            if integer(data.get("searchActors"), 0, 64):
+                cleaned["searchActors"] = data["searchActors"]
+            if data.get("inferenceBackend") in (
+                    "cpu-fp32", "cpu-fp32-fused", "cuda-autocast", "cuda-fp16-fused",
+                    "cuda-fp16-compile", "cuda-triton-graph",
+                    "cuda-triton-bias-graph", "mps-fp32"):
+                cleaned["inferenceBackend"] = data["inferenceBackend"]
+            return cleaned
         architecture = data["architecture"]
         width, blocks, device = architecture["width"], architecture["blocks"], data["device"]
         lr, checkpoint_round, updates = data["learningRate"], data["checkpointRound"], data["updates"]
@@ -521,6 +701,32 @@ def complete_training_snapshot(state, *, training_sizes=None):
     return data
 
 
+def _copy_continuous_metric(raw, row):
+    round_index = row["round"]
+    champion = raw.get("champion")
+    if type(champion) is not int or not 0 <= champion <= round_index:
+        raise ValueError()
+    row["champion"] = champion
+    if raw.get("device") in ("cpu", "cuda"):
+        row["device"] = raw["device"]
+    for key in ("seconds", "lr", "train", "validation", "reviewed", "selected", "epochCount",
+                "validationLoss", "gateLow", "gateHigh", "baselineLow", "baselineHigh"):
+        value = raw.get(key)
+        if (type(value) in (int, float) and math.isfinite(value)
+                and 0 <= value <= 1e9):
+            row[key] = value
+    if raw.get("rollback") is True:
+        row["rollback"] = True
+    for key, lengths in (("gateWdl", (100, 200)), ("baselineWdl", (200,)), ("blindWdl", (500,))):
+        if key not in raw:
+            continue
+        value = raw.get(key)
+        if (not isinstance(value, str) or len(value) not in lengths
+                or any(char not in "WDL" for char in value)):
+            raise ValueError()
+        row[key] = value
+
+
 def clean_training_snapshot(raw, rounds, board_size=None, training_sizes=None):
     """Validate worker output before publishing onto the local UI bridge."""
     from training import BOARD_SIZES, DEFAULT_BOARD_SIZE
@@ -595,7 +801,11 @@ def clean_training_snapshot(raw, rounds, board_size=None, training_sizes=None):
                 raise ValueError()
             cleaned.append(metric)
         from training import rated_metrics
-        cleaned = rated_metrics(cleaned)
+        rated = rated_metrics(cleaned)
+        if profile == "gomoku-continuous-v1":
+            for source, row in zip(cleaned, rated, strict=True):
+                _copy_continuous_metric(source, row)
+        cleaned = rated
         name = checkpoint.rsplit("/", 1)[-1]
         if name and not CHECKPOINT.fullmatch(name):
             raise ValueError()

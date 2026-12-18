@@ -10,6 +10,7 @@ import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -240,6 +241,8 @@ class PasswordSSHTests(unittest.TestCase):
         names = [name for name, _ in files]
         self.assertIn("app/models/gomoku-checkpoints/manifest.json", names)
         self.assertIn("app/parallel_search.py", names)
+        self.assertIn("app/training_continuous.py", names)
+        self.assertIn("app/training_resume.py", names)
         self.assertIn("app/triton_fcn.py", names)
         self.assertNotIn(ssh.DEFAULT_GO_MODEL, names)
         self.assertFalse(any(name.endswith(".pt") for name in names))
@@ -686,6 +689,36 @@ raise SystemExit(ssh._bridge())
         old = ssh.PasswordRemoteCompute(address, "test-only-password", fingerprint, root)
         with self.assertRaisesRegex(ValueError, "过旧"):
             old.training(1, profile_id="gomoku-mixed-v1", training_sizes=[9])
+
+    def test_continuous_training_uploads_seed_with_simulation_budget(self):
+        server = LiveSSHFixture()
+        self.addCleanup(server.close)
+        root = "/home/test/.qixi/workers/" + "3" * 20
+        server.fs.dirs.update({"/home/test/.qixi", "/home/test/.qixi/workers", root})
+        address = ssh.SSHAddress("127.0.0.1", server.port, "tester")
+        target = ssh.PasswordRemoteCompute(
+            address, "test-only-password", ssh._fingerprint(server.key), root,
+            capabilities={"continuousTraining": True})
+        with tempfile.TemporaryDirectory() as folder:
+            seed = Path(folder) / "seed.pt"
+            seed.write_bytes(b"test-only-model")
+            process = target.training(
+                5, seed, "自训 · 第44轮", 1854, profile_id="gomoku-continuous-v1",
+                training_sizes=[9, 15], random_seed=42, simulation_visits=8)
+            try:
+                line = process.stdout.readline()
+                payload = json.loads(line[len(b"received:"):])
+                self.assertEqual(payload["profileId"], "gomoku-continuous-v1")
+                self.assertEqual(payload["simulationVisits"], 8)
+                self.assertTrue(payload["seed"].startswith("app/models/gomoku-custom/"))
+                self.assertNotIn("builtinSeed", payload)
+                self.assertEqual(process.wait(timeout=10), 0)
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                    process.wait(timeout=5)
+                process.stdin.close()
+                process.stdout.close()
 
     def test_worker_bridge_uploads_weight_and_preserves_next_frame(self):
         server = LiveSSHFixture()
