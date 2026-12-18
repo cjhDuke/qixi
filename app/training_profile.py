@@ -4,6 +4,8 @@ import numpy as np
 
 PROFILE_ID = "gomoku-mixed-v1"
 CONTINUOUS_ID = "gomoku-continuous-v1"
+CONTINUOUS_ROUNDS_MIN = 5
+CONTINUOUS_ROUNDS_STEP = 5
 TRAINING_SIZES = (9, 10, 11, 12, 13, 14, 15)
 PLAYABLE_SIZES = (9, 15)
 SIZE_WEIGHTS = {9: 20, 10: 3, 11: 4, 12: 5, 13: 7, 14: 11, 15: 50}

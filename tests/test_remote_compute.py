@@ -238,6 +238,8 @@ class RemoteWorkerTests(unittest.TestCase):
         worker = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(worker)
         self.assertIs(worker._mixed_training(), (APP / "training_profile.py").is_file())
+        self.assertIs(worker._continuous_training(),
+                      (APP / "training_continuous.py").is_file())
 
     def test_stop_does_not_wait_for_request_lock(self):
         net = RemoteGomoku(RemoteCompute("localhost-test"), "f" * 64, "round-00020.pt")
@@ -329,6 +331,89 @@ class RemoteWorkerTests(unittest.TestCase):
             self.assertEqual(final["metrics"][-1]["vsSeed"], "D" * 12)
             checkpoint = final["checkpoint"].rsplit("/", 1)[-1]
             self.assertTrue((Path(folder) / "app" / "runs" / "local-training" / checkpoint).is_file())
+
+    def test_real_worker_continuous_round_trip_without_ssh(self):
+        import torch
+        import training_continuous as ct
+
+        torch.set_num_threads(1)
+        script = (
+            "import sys\n"
+            "from pathlib import Path\n"
+            "sys.path.insert(0, 'tools')\n"
+            "import remote_worker, training_continuous as ct, torch\n"
+            "torch.set_num_threads(1)\n"
+            "ct.QUOTA = {9:2, 10:2, 11:2, 12:2, 13:2, 14:2, 15:2}\n"
+            "ct.protocol = lambda: ({5:[()]*50}, {5:[()]*50}, [()]*100, [], set())\n"
+            "ct.match = lambda a, b, pairs, **kwargs: [{'result':'win'} "
+            "for _ in pairs for _ in range(2)]\n"
+            "ct.summary = lambda games: dict(score=1., low=.98, high=1., wins=len(games), "
+            "draws=0, losses=0, bySize={}, wdl='W'*len(games))\n"
+            "def schedule(net, rng, index, blocked):\n"
+            "    tasks = ct.sp.plan_round(rng, index, 14, 0)\n"
+            "    return [dict(task, size=9 + slot // 2, opening=(40, 41, 30, 50)) "
+            "for slot, task in enumerate(tasks)]\n"
+            "ct.schedule = schedule\n"
+            "ct.review = lambda *args, **kwargs: {}\n"
+            "ct.budget = lambda game: 2\n"
+            "remote_worker.ROOT = Path(sys.argv[1])\n"
+            "remote_worker.APP = Path(sys.argv[1]) / 'app'\n"
+            "remote_worker.training()\n"
+        )
+        sizes = list(range(9, 16))
+        with (tempfile.TemporaryDirectory() as folder,
+              tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr,
+              subprocess.Popen(
+                  [sys.executable, "-B", "-u", "-c", script, folder],
+                  cwd=ROOT, stdin=subprocess.PIPE, stdout=stdout, stderr=stderr) as process):
+            custom = Path(folder) / "app" / "models" / "gomoku-custom"
+            custom.mkdir(parents=True)
+            ct.save_session(custom / "seed.pt", dict(
+                formatVersion=2, rules="freestyle", round=44,
+                config=dict(arch="fcn", width=8, blocks=1),
+                weights=ct.az.FCNNetwork(width=8, blocks=1).state_dict()))
+            try:
+                process.stdin.write(json.dumps({
+                    "rounds": 5, "profileId": "gomoku-continuous-v1",
+                    "trainingSizes": sizes, "seed": "app/models/gomoku-custom/seed.pt",
+                    "seedName": "自训 · 第44轮", "seedRating": 1854, "draft": True,
+                }).encode() + b"\n")
+                process.stdin.flush()
+                process.wait(timeout=90)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+                self.fail("continuous training worker timed out")
+            stdout.seek(0)
+            snapshots = []
+            last_state = None
+            while raw := stdout.readline():
+                state = json.loads(raw)
+                last_state = state
+                try:
+                    snapshots.append(clean_training_snapshot(raw, 5, training_sizes=sizes))
+                except ValueError as error:
+                    self.fail(f"invalid continuous snapshot: {error}: {state}")
+                if state["phase"] in ("finished", "failed", "cancelled"):
+                    if state["phase"] != "failed":
+                        header = stdout.readline().split()
+                        self.assertEqual(header[:2], [b"weight", b"5"])
+                        self.assertGreater(int(header[2]), 0)
+                        self.assertEqual(len(stdout.read(int(header[2]))), int(header[2]))
+                        self.assertEqual(stdout.readline().strip(), b"done")
+                    break
+            stderr.seek(0)
+            self.assertEqual(
+                process.returncode, 0,
+                (last_state or {}).get("error", stderr.read().decode("utf-8", "replace")))
+            final = snapshots[-1]
+            self.assertEqual(final["profileId"], "gomoku-continuous-v1")
+            self.assertEqual(final["phase"], "finished")
+            self.assertEqual(final["games"], 70)
+            self.assertEqual(final["metrics"][-1]["champion"], 5)
+            self.assertEqual(final["learning"]["stage"], "complete")
+            self.assertEqual(final["learning"]["gamesBySize"][15], 2)
+            self.assertEqual(final["learner"]["quota"][15], 2)
 
     def test_real_worker_gomoku_round_trip_without_ssh(self):
         path = APP / "models" / "gomoku-checkpoints" / "round-00020.pt"

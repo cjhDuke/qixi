@@ -223,7 +223,7 @@
       <span id="room-go-state" class="training-mode-status">等待数据</span>
     </button>
     <button type="button" data-room-mode="gomoku" aria-pressed="true" aria-controls="training-view">
-      <strong id="room-gomoku-title">五子棋 · 自对弈训练</strong>
+      <strong id="room-gomoku-title">五子棋 · 连续混训</strong>
       <span id="room-gomoku-state" class="training-mode-status">等待数据</span>
     </button>
   </nav>
@@ -233,11 +233,8 @@
       <label for="training-seed">起始模型</label>
       <select id="training-seed" disabled><option value="">从零训练 · 随机初始化</option></select>
       <label for="training-rounds">轮数</label>
-      <input id="training-rounds" type="number" min="1" max="100" step="1" value="3" required>
-      <label id="continuous-label" title="用 FCN 权重新开训练。每轮 300 局，最多 10 个 epoch，回放 20 轮，每 5 轮换色评测，第 100 轮另做 500 局冠军盲测">
-        <input type="checkbox" id="training-continuous">连续混训
-      </label>
-      <label id="simulation-label" title="仅将本机自对弈降至每手 8 次搜索，晋级每手 64 次、独立评级每手 16 次">
+      <input id="training-rounds" type="number" min="5" max="100" step="5" value="5" required>
+      <label id="simulation-label" title="仅将自对弈降至每手 8 次搜索，晋级每手 64 次、独立评级每手 16 次">
         <input type="checkbox" id="training-simulation">快速模拟
       </label>
       <button class="glass-control" id="training-start" type="button" data-variant="filled" disabled>开始训练</button>
@@ -308,7 +305,7 @@
   <section id="contribution-view" aria-label="围棋 · 远程贡献" hidden>
     <div id="glass-contribution-page"></div>
   </section>
-  <section id="training-view" aria-label="五子棋 · 自对弈训练">
+  <section id="training-view" aria-label="五子棋 · 连续混训">
     <div class="training-room-local">
       <div id="training-overview" class="dashboard-stack">
       <section class="report-panel training-control" aria-labelledby="training-control-title">

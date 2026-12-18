@@ -1,8 +1,8 @@
 # 棋习代码索引
 
-训练室连续混训的预览入口为 `#training-continuous`，只预选方案。阶段与数据卡片见 `app/ui/training-room.js`，网络训练与报告见 `app/ui/training.js`。
+五子棋新训练统一使用连续混训，本机 CPU、本机 CUDA 与远程 CPU/CUDA 共用同一链路。阶段与数据卡片见 `app/ui/training-room.js`，网络训练与报告见 `app/ui/training.js`。
 
-五子棋连续混训由 `app/ui/training.js` 选择，经 `web_host.py` 和 `Training._run_continuous` 调用 `app/training_continuous.py`。Colab 的 `run` 仍检查运行环境和 1750 起点。内置第 44 轮为 EMA 候选，详见 `app/models/gomoku-checkpoints/manifest.json`。测试见 `tests/test_continuous.py` 和 `tests/test_training_ui.js`。
+五子棋连续混训由 `app/ui/training.js` 发起，本机经 `web_host.py` 和 `Training._run_continuous`、远程经 `tools/remote_worker.py` 调用 `app/training_continuous.py`。快速模拟只降低自对弈访问预算。Colab 的 `run` 仍检查运行环境和 1750 起点。内置第 44 轮为 EMA 候选，详见 `app/models/gomoku-checkpoints/manifest.json`。测试见 `tests/test_continuous.py`、`tests/test_training_api.py` 和 `tests/test_training_ui.js`。
 
 Windows 本机 CUDA 训练入口为 `启动棋习-GPU.vbs`，随 NVIDIA 版发布。`app/training_resume.py` 负责完整断点及回放打包，CPU 版与 NVIDIA 版均提供；`app/triton_fcn.py` 提供推理融合与训练批次的 D4 变换，随两版提供并在远端 Linux CUDA 工作端验证后自动启用。`app/parallel_search.py` 在 Windows 显式设置并行进程数时使用 spawn。详细范围见[本机训练](../local-training.md)。
 
@@ -10,7 +10,7 @@ Windows 本机 CUDA 训练入口为 `启动棋习-GPU.vbs`，随 NVIDIA 版发�
 
 待优化事项的优先级、当前行为、源码入口和验收条件见[项目路线图](../roadmap.md#建议的首批-issues)。
 
-GitHub 的 `Windows checks` 在针对 `main` 的 PR 和 `main` 更新时运行前端构建、核对生成文件并执行现有 Python 单元测试。首次建库和设置审查门槛见 [GitHub 设置指南](../github-setup.md)。
+GitHub 的 `Windows checks` 在针对 `main` 的 PR 和 `main` 更新时运行前端构建、核对生成文件并执行现有 Python 单元测试与全部前端交互测试。首次建库和设置审查门槛见 [GitHub 设置指南](../github-setup.md)。
 
 | 模块 | 入口与约定 |
 | --- | --- |
@@ -29,14 +29,14 @@ GitHub 的 `Windows checks` 在针对 `main` 的 PR 和 `main` 更新时运行�
 | 模块 | 职责与入口 |
 | --- | --- |
 | `app/training_profile.py` | 冻结 `gomoku-mixed-v1` 方案：`PROFILE_ID`、`TRAINING_SIZES`、`PLAYABLE_SIZES`、固定轮次配额、CPU/GPU 访问预算和探索手数。入口为 `quota_sizes`、`search_visits`、`move_temperature`、`make_board`、`openings_for`、`transform_opening`。 |
-| `app/training_selfplay.py` | 每轮生成 200 局固定尺寸、固定种子的任务表，按尺寸分组、逐局对称采样推进纯自对弈。入口为 `plan_round`、`play_round`；返回按尺寸分桶的样本、`health` 和本轮 `gamesBySize`，记录独立与重复棋局、开局、中后盘局面和策略熵，观察局跟到终局后再换另一尺寸。 |
+| `app/training_selfplay.py` | 每轮生成固定尺寸、固定种子的任务表（连续方案为 300 局），按尺寸分组、逐局对称采样推进纯自对弈。入口为 `plan_round`、`play_round`；返回按尺寸分桶的样本、`health` 和本轮 `gamesBySize`，记录独立与重复棋局、开局、中后盘局面和策略熵，观察局跟到终局后再换另一尺寸。 |
 | `app/training_update.py` | 共享回放、分尺寸组批、验证损失和参数更新。入口为 `replay_sample`、`make_batches`、`validation_loss`、`train_batches`；历史样本全尺寸合计上限 8192，每批最多 64 条且尺寸唯一，损失按样本数加权，梯度范数上限为 2。验证损失在推理模式下计算策略交叉熵与加权价值均方误差，不改变网络模式和 BatchNorm 统计。 |
 | `app/training_rating.py` | 混训晋级和综合评级对局。入口为 `gate_openings`、`evaluation_openings`、`heldout_openings`、`mixed_games`、`gate_match`、`benchmark_games`、`random_games`；晋级首批 36 局为 12 局 9 路加 24 局 15 路，均势时加赛 12 局为 4 局 9 路加 8 局 15 路，每手 64 次搜索；独立评估集为 4 局 9 路加 8 局 15 路，每手 16 次，与晋级开局完全不相交。`mixed_games` 与 `random_games` 接受可选 `on_update` 回调，逐批发布当前聚焦棋盘、末手、手数、终局结果和已完成胜负统计。`heldout_openings` 为中心 7×7 六手开局，排除全部晋级八对称开局族。 |
-| `app/training.py` | 混训任务调度和对外兼容层。`Training.start` 接受 `profileId`，`_round_data` 汇总观察局、进度和按尺寸局数，`_run` 完成回放、更新、门禁和 v2 权重保存；晋级与独立评估回调通过 `_publish_evaluation` 发布当前棋盘和 `learning.evaluation` 胜负进度。本机 CPU 训练期间最多临时启用 8 个 PyTorch 线程并在退出时恢复，支持 `QIXI_CPU_THREADS`，训练室和报告读取 `cpuThreads`。继续导出 `Training`、`BOARD_SIZES`、`RATING_*`、`builtin_models` 等旧名字。 |
+| `app/training.py` | 混训任务调度和对外兼容层。公开训练入口统一使用连续混训，`Training.start` 接受 `profileId`，本机调用 `_run_continuous`、远程通过 `_run_remote` 转发工作端；旧方案字段仅保留旧报告和底层断点兼容。本机 CPU 训练期间最多临时启用 8 个 PyTorch 线程并在退出时恢复，支持 `QIXI_CPU_THREADS`，训练室和报告读取 `cpuThreads`。继续导出 `Training`、`BOARD_SIZES`、`RATING_*`、`builtin_models` 等旧名字。 |
 | `app/training_evaluation.py` | 综合评级 v3、统一模型目录和报告汇总。负责 `RATING_VERSION=3`、`RUNID-rating-v3.json`、按 sha256 合并同源权重、旧 v2/`rating`/`evaluation` 文件兼容及 `TrainingEvaluation.recycle`。运行态发布 `evaluationStage`、`completedGames`、`currentGame` 与实时胜负统计，持久文件格式保持不变。 |
 | `app/web_host.py` | `POST /api/training` 解析 `profileId`，旧 `boardSize` 只做兼容；`training_start_options`、`training_snapshot` 和 `training_remote_error` 负责混训启动、旧快照补齐和远程能力检查。 |
-| `app/remote_compute.py` | 混训远端协议。`validate_training_request`、`training_payload`、`complete_training_snapshot` 和 `clean_training_snapshot` 负责 `profileId`、`trainingSizes`、`randomSeed`、`mixedTraining` 能力与逐帧 `boardSize` 校验。 |
-| `tools/remote_worker.py` | 远端执行混训和训练 telemetry。`training` 读取混训 payload 后调用同一个 `Training`，`_mixed_training` 根据 `training_profile` 是否存在及方案版本声明能力。 |
+| `app/remote_compute.py` | 混训远端协议。`validate_training_request`、`training_payload`、`complete_training_snapshot` 和 `clean_training_snapshot` 负责 `profileId`、`trainingSizes`、`randomSeed`、`simulationVisits`、`builtinSeed`、远端能力与逐帧 `boardSize` 校验，并保留连续混训遥测和逐轮指标。 |
+| `tools/remote_worker.py` | 远端执行混训和训练 telemetry。`training` 读取连续混训 payload 后调用同一个 `Training`，支持内置起始权重和快速模拟；`check` 以 `continuousTraining` 声明连续混训能力。 |
 | `app/ui/training.js` | 训练室和报告页共用逻辑：无路数选择、按 `snapshot.boardSize` 绘制 9–15 路动态棋盘、按 `gameId` 重置棋盘状态，在模型评估阶段切换为评估棋盘和实时胜负进度，展示轮次/分区局数和训练报告中的综合 Elo 榜单。 |
 | `app/ui/training-eval.js` | 独立模型评估面板：显示综合评分、逐局 `size` 结果，并提供导入、评估、续训和对弈入口；运行中显示总进度、实时胜和负盘数、当前阶段、对局信息和逐手 SVG 盘面。 |
 | `app/ui/training-room.js` | 共用训练室适配层：把混训快照映射为任务、当前棋局、模型评估进度、样本、阶段、损失曲线和综合榜单，保留棋盘尺寸与当前观察局，并区分本机 CPU、本机 CUDA、远程 CPU 与远程 CUDA。 |

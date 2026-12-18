@@ -749,6 +749,22 @@ def _training_seed(payload):
     from training import RATING_MAX, RATING_MIN
 
     seed = payload.get("seed")
+    builtin = payload.get("builtinSeed")
+    if builtin is not None:
+        if seed is not None or type(builtin) is not int or not 1 <= builtin <= 99999:
+            raise ValueError("起始模型来源无效")
+        folder = (APP / "models" / "gomoku-checkpoints").resolve()
+        candidate = folder / f"round-{builtin:05d}.pt"
+        if candidate.is_symlink() or not candidate.is_file() or candidate.resolve().parent != folder:
+            raise ValueError("远端缺少所选内置模型，请更新 ~/qixi")
+        name = payload.get("seedName") or f"内置第 {builtin} 轮"
+        if (not isinstance(name, str) or not name or not name.isprintable()
+                or len(name) > 300 or "/" in name or "\\" in name):
+            raise ValueError("起始模型名称无效")
+        rating = payload.get("seedRating")
+        if rating is not None and (type(rating) is not int or not RATING_MIN <= rating <= RATING_MAX):
+            raise ValueError("起始模型评分无效")
+        return candidate, name, rating
     if seed is None:
         if "seedName" in payload or "seedRating" in payload:
             raise ValueError("起始模型参数不完整")
@@ -787,6 +803,17 @@ def _mixed_training():
             and tuple(TRAINING_SIZES) == (9, 10, 11, 12, 13, 14, 15))
 
 
+def _continuous_training():
+    try:
+        from training_profile import CONTINUOUS_ID, TRAINING_SIZES
+        import training_continuous
+    except ImportError:
+        return False
+    return (CONTINUOUS_ID == "gomoku-continuous-v1"
+            and tuple(TRAINING_SIZES) == (9, 10, 11, 12, 13, 14, 15)
+            and callable(getattr(training_continuous, "run_session", None)))
+
+
 def _watch_training_connection(heartbeat, expired, timeout=90):
     # 旧客户端不发心跳。首次收到 ping 后才启用超时保护。
     heartbeat.wait()
@@ -812,15 +839,25 @@ def training():
         if type(board_size) is not int or board_size not in BOARD_SIZES:
             raise ValueError("训练棋盘尺寸无效")
     else:
-        from remote_compute import MIXED_PROFILE_ID, normalize_training_sizes
-        if profile_id != MIXED_PROFILE_ID:
+        from remote_compute import (CONTINUOUS_PROFILE_ID, MIXED_PROFILE_ID,
+                                    CONTINUOUS_ROUNDS_MIN, CONTINUOUS_ROUNDS_STEP,
+                                    normalize_simulation_visits, normalize_training_sizes)
+        if profile_id not in (MIXED_PROFILE_ID, CONTINUOUS_PROFILE_ID):
             raise ValueError("训练方案无效")
-        if not _mixed_training():
+        if profile_id == CONTINUOUS_PROFILE_ID and (
+                rounds < CONTINUOUS_ROUNDS_MIN or rounds % CONTINUOUS_ROUNDS_STEP):
+            raise ValueError(
+                f"连续混训轮数须为 {CONTINUOUS_ROUNDS_STEP} 的倍数"
+                f"（{CONTINUOUS_ROUNDS_MIN}–20）")
+        if profile_id == CONTINUOUS_PROFILE_ID and not _continuous_training():
+            raise ValueError("远程工作端版本过旧，不支持连续混训，请更新 ~/qixi 后重试")
+        if profile_id == MIXED_PROFILE_ID and not _mixed_training():
             raise ValueError("远程工作端版本过旧，不支持多路数混训，请更新 ~/qixi 后重试")
         sizes = normalize_training_sizes(payload.get("trainingSizes"))
         random_seed = payload.get("randomSeed")
         if random_seed is not None and (type(random_seed) is not int or not 0 <= random_seed < 2 ** 63):
             raise ValueError("训练随机种子无效")
+        simulation_visits = normalize_simulation_visits(payload.get("simulationVisits"))
         board_size = None
     seed, seed_name, seed_rating = _training_seed(payload)
     draft = payload.get("draft") is True
@@ -830,7 +867,8 @@ def training():
     if profile_id is None:
         job.start(rounds, seed, seed_name, seed_rating, board_size)
     else:
-        job.start(rounds, seed, seed_name, seed_rating, None, profile_id=profile_id)
+        job.start(rounds, seed, seed_name, seed_rating, None, profile_id=profile_id,
+                  simulation_visits=simulation_visits)
     heartbeat = threading.Event()
     # 即使工作线程卡在已断开的 SSH 输出管道上，也能释放本进程的 GPU 资源。
     threading.Thread(target=_watch_training_connection,
@@ -1506,6 +1544,7 @@ def check(selection=None):
         free_bytes = None
     emit({"protocol": 1, "autoDL": autodl, "gpuVisible": bool(gpu_names), "analysis": analysis_ok, "contribution": contribution_ok,
           "gomoku": gomoku_ok, "training": training_ok, "cuda": cuda, "mixedTraining": _mixed_training(),
+          "continuousTraining": _continuous_training(),
           "cudaVersion": cuda_version, "cudnnVersion": cudnn_version, "hipVersion": hip_version,
           "gpuVendor": vendor, "diskFreeBytes": free_bytes, "checked": selected,
           "python": ".".join(map(str, sys.version_info[:3])),

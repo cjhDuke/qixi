@@ -1,4 +1,6 @@
 from pathlib import Path
+import io
+import json
 import sys
 import unittest
 from unittest.mock import patch
@@ -11,6 +13,7 @@ import torch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"app"))
 import training as tr
 import training_continuous as ct
+from remote_compute import RemoteCompute
 
 
 class ContinuousTests(unittest.TestCase):
@@ -79,9 +82,13 @@ class ContinuousTests(unittest.TestCase):
             room = tr.Training(out, device="cpu", manual_submit=True)
             self.addCleanup(room.close)
             with self.assertRaises(ValueError):
-                room.start(1, profile_id=tr.CONTINUOUS_ID)
+                room.start(5, profile_id=tr.CONTINUOUS_ID)
             with self.assertRaises(ValueError):
-                room.start(1, seed, profile_id=tr.CONTINUOUS_ID, simulation_visits=8)
+                room.start(5, seed, profile_id=tr.CONTINUOUS_ID, resume=(seed, {}))
+            for invalid in (1, 3, 4, 6, 7, 9, 11):
+                with self.subTest(rounds=invalid), \
+                        self.assertRaisesRegex(ValueError, "5 的倍数"):
+                    room.start(invalid, seed, profile_id=tr.CONTINUOUS_ID)
             plan = ct.sp.plan_round(self.rng, 1, 4)
             for task in plan:
                 task.update(size=9, opening=(40,41,30,50))
@@ -89,12 +96,13 @@ class ContinuousTests(unittest.TestCase):
             with patch.object(ct, "match", side_effect=lambda *a, **kw: [{"result":"win"}]*100), patch.object(ct, "summary", return_value=win), \
                  patch.object(ct, "QUOTA", {9:4}), patch.object(ct, "schedule", return_value=plan), \
                  patch.object(ct, "budget", return_value=2), patch.object(ct, "review", return_value={}):
-                room.start(5, seed, profile_id=tr.CONTINUOUS_ID)
+                room.start(5, seed, profile_id=tr.CONTINUOUS_ID, simulation_visits=8)
                 room.worker.join(60)
             state = room.snapshot()
             self.assertEqual(state["phase"], "finished", state.get("error"))
             self.assertTrue(state.get("pending"), state.get("reportError"))
             self.assertEqual(state["games"], 20)
+            self.assertEqual(state["simulationVisits"], 8)
             self.assertEqual(state["checkpointRound"], 5)
             rid = state["runId"]
             room.resolve_draft(rid, True)
@@ -117,3 +125,61 @@ class ContinuousTests(unittest.TestCase):
         if sys.platform=='win32':
             with self.assertRaisesRegex(RuntimeError,'Colab'):
                 ct.run(Path('none'),Path('none'))
+
+    def test_remote_continuous_receives_latest_weight_and_report(self):
+        quota = {9: 45, 10: 6, 11: 8, 12: 10, 13: 14, 14: 22, 15: 195}
+        snapshot = {
+            "phase": "finished", "profileId": tr.CONTINUOUS_ID, "rounds": 5, "round": 5,
+            "completedInRound": 300, "games": 1500, "samples": 30000, "elapsed": 10,
+            "board": [0] * 81, "boardSize": 9, "last": None, "gameId": None, "ply": 0,
+            "gamesBySize": {str(size): count * 5 for size, count in quota.items()},
+            "metrics": [{"round": index, "policy": .5, "value": .2,
+                         "champion": index if index == 5 else 0, "device": "cuda"}
+                        for index in range(1, 6)],
+            "checkpoint": "app/runs/local-training/abcdef123456-latest.pt",
+            "learning": {"stage": "complete", "round": 5, "games": 300, "gameTotal": 300,
+                         "positions": 6000, "batch": 7, "batches": 7},
+            "learner": {"device": "cuda", "quota": quota, "valueWeight": .5,
+                        "updatePrecision": "fp32",
+                        "architecture": {"width": 128, "blocks": 8}},
+        }
+        weight = b"continuous-latest-weight"
+        output = ((json.dumps(snapshot) + "\n").encode()
+                  + f"weight 5 {len(weight)}\n".encode() + weight + b"done\n")
+
+        class FakeProcess:
+            def __init__(self):
+                self.stdout = io.BytesIO(output)
+                self.stdin = io.BytesIO()
+                self.returncode = None
+            def poll(self):
+                return self.returncode
+            def wait(self, timeout=None):
+                self.returncode = 0
+                return 0
+            def kill(self):
+                self.returncode = 1
+
+        process = FakeProcess()
+        remote = RemoteCompute("gpu-host", capabilities={
+            "mixedTraining": True, "continuousTraining": True})
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(RemoteCompute, "training", return_value=process) as launch:
+            room = tr.Training(Path(folder), device="cpu", manual_submit=True)
+            self.addCleanup(room.close)
+            room.set_remote(remote)
+            room.start(5, tr.BUILTINS / "round-00044.pt", "自训 · 第44轮", 1854, None,
+                       profile_id=tr.CONTINUOUS_ID, simulation_visits=8)
+            room.worker.join(20)
+            state = room.snapshot()
+            self.assertEqual(state["phase"], "finished", state.get("error"))
+            self.assertTrue(state.get("pending"), state.get("reportError"))
+            self.assertEqual(launch.call_args.kwargs["builtin_round"], 44)
+            self.assertEqual(launch.call_args.kwargs["simulation_visits"], 8)
+            run_id = state["runId"]
+            room.resolve_draft(run_id, True)
+            self.assertEqual((Path(folder) / f"{run_id}-latest.pt").read_bytes(), weight)
+            report = next(row for row in room.reports() if row["id"] == run_id)
+            self.assertEqual(report["profileId"], tr.CONTINUOUS_ID)
+            self.assertEqual(report["checkpointRound"], 5)
+            self.assertEqual(report["metrics"][-1]["champion"], 5)

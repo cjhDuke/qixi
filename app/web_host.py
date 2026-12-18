@@ -21,7 +21,7 @@ from training import BOARD_SIZES, MAX_ROUNDS, RATING_ANCHOR, RATING_REFERENCE, B
 from model_labels import imported_model_name, trained_model_name
 from compute_metrics import ComputeMetrics
 from remote_compute import (MIXED_PROFILE_ID, complete_training_snapshot,
-                            mixed_training_supported)
+                            continuous_training_supported, mixed_training_supported)
 from training_evaluation import TrainingEvaluation, custom_checkpoint, trained_checkpoint
 from web_desk import WebDesk
 
@@ -47,13 +47,13 @@ TRAINING_START_KEYS = (
 
 def training_start_options(body):
     """Return (profileId, boardSize); boardSize stays a legacy-only compatibility field."""
-    profile = body.get("profileId")
-    if profile is not None and profile not in (MIXED_PROFILE_ID, CONTINUOUS_ID):
+    profile = body.get("profileId", CONTINUOUS_ID)
+    if profile not in (MIXED_PROFILE_ID, CONTINUOUS_ID):
         raise ValueError("训练方案无效，请更新棋习后重试。")
     board_size = body.get("boardSize")
     if board_size is not None and (type(board_size) is not int or board_size not in BOARD_SIZES):
         raise ValueError("训练棋盘尺寸须为 9 或 15。")
-    return profile, board_size
+    return CONTINUOUS_ID, board_size
 
 
 def training_snapshot(snapshot):
@@ -65,7 +65,7 @@ def begin_training(training, rounds, seed, seed_name, rating, board_size, profil
                    simulation=False):
     """Start a job, passing the profile keyword only when a mixed task was requested."""
     if type(simulation) is not bool or (simulation and profile_id is None):
-        raise ValueError("快速模拟须使用本机混训方案。")
+        raise ValueError("快速模拟须选择混训方案。")
     if simulation:
         return training.start(rounds, seed, seed_name + " · 快速模拟", rating, board_size,
                               profile_id=profile_id, simulation_visits=8)
@@ -79,7 +79,11 @@ def training_remote_error(training, profile_id):
     if profile_id is None:
         return None
     remote = getattr(training, "remote", None)
-    if remote is not None and not mixed_training_supported(remote):
+    if (remote is not None and profile_id == CONTINUOUS_ID
+            and not continuous_training_supported(remote)):
+        return "远端工作端版本过旧，暂不支持连续混训，请更新 ~/qixi 后重试。"
+    if (remote is not None and profile_id == MIXED_PROFILE_ID
+            and not mixed_training_supported(remote)):
         return "远端工作端版本过旧，暂不支持多路数混训，请更新 ~/qixi 后重试。"
     return None
 

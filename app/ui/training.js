@@ -81,21 +81,8 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
   const byId = id => document.getElementById(id);
   const rounds = byId("training-rounds");
   const simulation = byId("training-simulation");
-  const continuous = byId("training-continuous");
   const continuousId = "gomoku-continuous-v1";
-  let previewRequested = window.location?.hash === "#training-continuous";
-  function chooseContinuous() {
-    if (continuous.checked) {
-      simulation.checked = false;
-      if (!seed.value) {
-        const merged = models().find(item => item.sources?.some(source => source.id === "builtin:44"));
-        seed.value = merged?.seedKey ?? "builtin:44";
-      }
-    }
-    simulation.disabled = rounds.disabled || remote || continuous.checked;
-  }
-  continuous.addEventListener("change", () => { chooseContinuous(); render(); });
-  rounds.addEventListener("input", () => { if (continuous.checked) render(); });
+  rounds.addEventListener("input", () => render());
   const start = byId("training-start");
   const stop = byId("training-stop");
   const status = byId("training-status");
@@ -731,7 +718,7 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
   const recordText = games => ["W", "D", "L"].map(r => games.split(r).length - 1).join(" / ");
   const signed = value => (value > 0 ? "+" : "") + value;
   const seed = byId("training-seed");
-  seed.addEventListener("change", () => { if (continuous.checked) render(); });
+  seed.addEventListener("change", () => render());
   let builtins = [], catalog = [], remote = false, remoteSeedable = false, seedKey, leaderKey;
   const scoreText = rating => rating == null ? "待评级" : rating + " Elo";
   const ratingOf = (run, i) => run.weights?.find(w => w.round === i)?.rating
@@ -767,17 +754,13 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
   }
 
   function renderSeeds() {
-    const choices = remote && !remoteSeedable
-      ? []
-      : models().filter(item => item.seedable !== false && item.kind !== "anchor"
-        && mixedCompatible(item));
+    const choices = models().filter(item => item.seedable !== false && item.kind !== "anchor"
+      && mixedCompatible(item) && (!remote || remoteSeedable || item.kind === "builtin"));
     const key = JSON.stringify([remote, remoteSeedable, choices]);
     if (key === seedKey) return;
     seedKey = key;
     const old = seed.value;
-    const scratch = make("option", "从零训练 · 随机初始化");
-    scratch.value = "";
-    seed.replaceChildren(scratch);
+    seed.replaceChildren();
     for (const label of ["基准", "内置模型", "自训模型", "导入模型", "已导入对局模型"]) {
       const group = make("optgroup");
       group.label = label;
@@ -788,7 +771,10 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
       }
       if (group.children.length) seed.append(group);
     }
-    seed.value = choices.some(m => (m.seedKey ?? m.key ?? "") === old) ? old : "";
+    const preferred = choices.find(item => (item.seedKey ?? item.key) === "builtin:44")
+      || choices[0];
+    seed.value = choices.some(m => (m.seedKey ?? m.key ?? "") === old)
+      ? old : (preferred?.seedKey ?? preferred?.key ?? "");
   }
 
   function drawLeaders() {
@@ -1268,15 +1254,7 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
   function render() {
     const starting = actionPending && pendingAction === "start";
     renderSeeds();
-    if (previewRequested && data && !remote && data.phase === "idle") {
-      previewRequested = false;
-      continuous.checked = true;
-      chooseContinuous();
-    }
-    if (data?.pending || ["running","stopping"].includes(data?.phase)) {
-      continuous.checked = data.profileId === continuousId;
-    }
-    const preview = continuous.checked && !remote && data?.phase === "idle";
+    const preview = !data?.pending && data?.phase === "idle";
     const selected = preview && models().find(m => (m.seedKey ?? m.key) === seed.value && seed.value);
     const view = preview ? {...data, profileId:continuousId, rounds:Number(rounds.value),
       seedName:selected?.name, seedRating:selected?.rating} : data;
@@ -1285,7 +1263,7 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
     renderLearning(view);
     const phaseLabels = { idle: "待启动", running: "训练中", stopping: "正在停止",
       cancelled: "已停止", finished: "已完成", failed: "未完成" };
-    setText(byId("room-gomoku-title"), "五子棋 · 9～15 路混训");
+    setText(byId("room-gomoku-title"), "五子棋 · 连续混训");
     const activeRound = data?.phase === "running" && Number(data?.rounds)
       ? " · 第 " + (Number(data.round) || 1) + " / " + data.rounds + " 轮" : "";
     setText(byId("room-gomoku-state"), data?.pending ? "待提交" : starting ? "启动中"
@@ -1304,11 +1282,10 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
     stop.setAttribute("aria-busy", String(stopping));
     stop.disabled = data?.phase !== "running" || actionPending;
     rounds.disabled = running || actionPending || Boolean(data?.pending);
-    continuous.disabled = rounds.disabled || remote;
-    simulation.disabled = rounds.disabled || remote || continuous.checked;
-    seed.disabled = start.disabled || (remote && !remoteSeedable);
+    simulation.disabled = rounds.disabled;
+    seed.disabled = start.disabled;
     seed.title = remote && !remoteSeedable
-      ? "SSH 别名连接无法上传起始模型，请改用密码连接或从零训练。"
+      ? "SSH 别名连接仅可选用远端内置模型；自定义权重请改用密码连接。"
       : "";
     renderSeeds();
     if ((running || data?.pending) && data?.seed) {
@@ -1375,9 +1352,7 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
       ];
       details.textContent = parts.filter(Boolean).join(" · ");
     } else {
-      details.textContent = continuous.checked
-        ? "连续混训 · 从所选权重新开训练，每轮 300 局，回放 20 轮，每 5 轮换色评测，满 100 轮追加 500 局盲测。"
-        : "五子棋使用同一份全卷积权重进行 9～15 路混合自对弈，开始后按当前观察棋局显示动态棋盘。";
+      details.textContent = "连续混训 · 从所选权重新开训练，每轮 300 局，回放 20 轮，每 5 轮换色评测，满 100 轮追加 500 局盲测。";
     }
     checkpoint.hidden = !data.checkpoint || data.pending || running;
     checkpoint.textContent = data.checkpoint ? `最新权重（未启用）：${data.checkpoint}` : "";
@@ -1485,9 +1460,8 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
     const source = key === "builtin" ? { builtin: Number(number) }
       : key === "custom" ? { custom: seed.value.slice(key.length + 1) }
       : key ? { runId: key, round: Number(number) } : {};
-    const profileId = !remote && continuous.checked ? continuousId : "gomoku-mixed-v1";
-    const mode = profileId !== continuousId && !remote && simulation.checked ? { simulation: true } : {};
-    act({ action: "start", rounds: Number(rounds.value), profileId, ...source, ...mode });
+    const mode = simulation.checked ? { simulation: true } : {};
+    act({ action: "start", rounds: Number(rounds.value), profileId: continuousId, ...source, ...mode });
   });
   stop.addEventListener("click", () => act({ action: "stop" }));
   return {
@@ -1515,17 +1489,15 @@ window.createQixiTraining = function createQixiTraining(api, onSnapshot, onRepor
       const seedable = Boolean(value && kind === "password");
       if (remote === value && remoteSeedable === seedable) return;
       remote = value;
-      rounds.max = remote ? "20" : "100";
-      byId("simulation-label").hidden = remote;
-      byId("continuous-label").hidden = remote;
-      if (remote) continuous.checked = false;
-      simulation.disabled = remote || rounds.disabled;
+      const maxRounds = remote ? 20 : 100;
+      rounds.max = String(maxRounds);
+      if (!rounds.disabled && Number(rounds.value) > maxRounds) rounds.value = String(maxRounds);
       remoteSeedable = seedable;
       renderSeeds();
-      seed.disabled = !data || Boolean(data?.pending) || actionPending || (remote && !remoteSeedable)
+      seed.disabled = !data || Boolean(data?.pending) || actionPending
         || ["running", "stopping"].includes(data?.phase);
       seed.title = remote && !remoteSeedable
-        ? "SSH 别名连接无法上传起始模型，请改用密码连接或从零训练。"
+        ? "SSH 别名连接仅可选用远端内置模型；自定义权重请改用密码连接。"
         : "";
     },
     setSeed(id, round) {

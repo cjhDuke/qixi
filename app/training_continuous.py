@@ -1,4 +1,4 @@
-"""Continuous mixed Gomoku training shared by Colab and the desktop training room."""
+"""Continuous mixed Gomoku training shared by local, CUDA, and remote training."""
 from copy import deepcopy
 from pathlib import Path
 from collections import defaultdict
@@ -12,6 +12,7 @@ import numpy as np
 import torch
 
 import az
+import training_profile
 import training_rating as rating
 import training_selfplay as sp
 import training_update as upd
@@ -253,11 +254,19 @@ def run(seed,out):
         raise ValueError('不是已验证的 1750 起点')
     print('Colab GPU',torch.cuda.get_device_name(0),'FP32',flush=True)
     torch.set_num_threads(1)
-    run_session(seed,out,device='cuda')
+    run_session(seed,out,device='cuda',log=print)
 
 
-def run_session(seed,out,*,device,rounds=100,cancel=None,publish=None,
-                stage=lambda *args: None,completed=None,notify=None):
+def run_session(seed,out,*,device,rounds=100,simulation_visits=None,cancel=None,publish=None,
+                stage=lambda *args: None,completed=None,notify=None,log=None):
+    if (type(rounds) is not int or rounds < training_profile.CONTINUOUS_ROUNDS_MIN
+            or rounds % training_profile.CONTINUOUS_ROUNDS_STEP):
+        raise ValueError(
+            f"连续混训轮数须为 {training_profile.CONTINUOUS_ROUNDS_STEP} 的倍数"
+            f"（至少 {training_profile.CONTINUOUS_ROUNDS_MIN} 轮）")
+    if simulation_visits is not None and (
+            type(simulation_visits) is not int or not 1 <= simulation_visits <= 512):
+        raise ValueError('快速模拟搜索次数无效')
     def compare(kind,a,b,pairs,prev=""):
         def progress(wdl):
             if notify:
@@ -310,8 +319,11 @@ def run_session(seed,out,*,device,rounds=100,cancel=None,publish=None,
             plan=schedule(teacher,rng,index,blocked)
             stage(index,'selfplay')
             split=[]
-            print('第',index,'轮，自对弈',flush=True)
-            result=sp.play_round(teacher,plan,rng,cancel,publish,target_games=sum(QUOTA.values()),budget=budget,
+            if log:
+                log('第',index,'轮，自对弈')
+            result=sp.play_round(teacher,plan,rng,cancel,publish,target_games=sum(QUOTA.values()),
+                                 simulation_visits=simulation_visits,
+                                 budget=None if simulation_visits is not None else budget,
                                  collect_games=lambda gs:split.extend(split_games(gs,rng)))
             check()
             if result['gamesBySize']!=QUOTA:
@@ -346,7 +358,8 @@ def run_session(seed,out,*,device,rounds=100,cancel=None,publish=None,
                      train=sum(map(len,data.values())),validation=sum(map(len,val.values())),
                      reviewed=sum(map(len,difficult.values())),source='champion' if teacher is champ else 'ema')
             if index%5==0:
-                print('第',index,'轮，换色评测',flush=True)
+                if log:
+                    log('第',index,'轮，换色评测')
                 stage(index,'evaluate')
                 gate=compare('gate',ema,champ,checks[index])
                 if summary(gate)['score']>=.52:
@@ -389,8 +402,8 @@ def run_session(seed,out,*,device,rounds=100,cancel=None,publish=None,
                            {n:v*index for n,v in QUOTA.items()})
             if completed is not None:
                 completed(row,ema,template)
-            else:
-                print(json.dumps(row,ensure_ascii=False),flush=True)
+            elif log:
+                log(json.dumps(row,ensure_ascii=False))
             if (out/'PAUSE').exists():
                 return
         if rounds==100 and not (out/'blind.json').exists():
@@ -401,7 +414,8 @@ def run_session(seed,out,*,device,rounds=100,cancel=None,publish=None,
             if notify:
                 notify(blindResult=record['summary'])
                 stage(100,'complete')
-            print('500 局盲测',record['summary'],flush=True)
+            if log:
+                log('500 局盲测',record['summary'])
 
 
 if __name__=='__main__':

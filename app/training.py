@@ -679,6 +679,19 @@ def _is_link(path):
     return path.is_symlink() or getattr(path, "is_junction", lambda: False)()
 
 
+def _builtin_round(path):
+    if path is None:
+        return None
+    try:
+        resolved = Path(path).resolve(strict=True)
+    except OSError:
+        return None
+    match = re.fullmatch(r"round-(\d{5})\.pt", resolved.name)
+    if not match or resolved.parent != BUILTINS.resolve():
+        return None
+    return int(match.group(1))
+
+
 def best_round(metrics):
     eligible = (row for row in metrics if row.get("accepted") is True and type(row.get("elo")) is int)
     winner = max(eligible, key=lambda row: (row["elo"], row["round"]), default=None)
@@ -995,11 +1008,17 @@ class Training:
         if profile_id is not None and profile_id not in (PROFILE_ID, CONTINUOUS_ID):
             raise ValueError("训练方案无效，请更新棋习后重试。")
         continuous = profile_id == CONTINUOUS_ID
-        if continuous and (not seed or simulation_visits is not None or resume is not None):
-            raise ValueError("连续混训需要 FCN 起始模型，不能与快速模拟或旧版断点同时使用。")
+        if continuous and (rounds < training_profile.CONTINUOUS_ROUNDS_MIN
+                           or rounds % training_profile.CONTINUOUS_ROUNDS_STEP):
+            raise ValueError(
+                f"连续混训轮数须为 {training_profile.CONTINUOUS_ROUNDS_STEP} 的倍数"
+                f"（{training_profile.CONTINUOUS_ROUNDS_MIN}–{MAX_ROUNDS}）。")
+        if continuous and (not seed or resume is not None):
+            raise ValueError("连续混训需要 FCN 起始模型，不能与旧版断点同时使用。")
+        builtin_round = _builtin_round(seed)
         loaded = load_net(seed)[0] if seed else None
         if loaded is not None and not isinstance(loaded, FCNNetwork):
-            raise ValueError("混训只接受全卷积（FCN）起始权重，请改选新版自训模型或从零训练。")
+            raise ValueError("连续混训只接受全卷积（FCN）起始权重，请改选新版自训模型或内置权重。")
         if board_size is None:
             board_size = DEFAULT_BOARD_SIZE
         if type(board_size) is not int or board_size not in BOARD_SIZES:
@@ -1015,18 +1034,15 @@ class Training:
                 raise ValueError("当前已有训练任务，或正在关闭。")
             if self.state.get("pending"):
                 raise ValueError("请先提交或放弃上一次训练结果。")
-            if continuous and self.remote is not None:
-                raise ValueError("当前 SSH 训练端不支持连续混训。")
             if self.remote is not None:
                 from remote_compute import MAX_TRAINING_ROUNDS
                 if rounds > MAX_TRAINING_ROUNDS:
                     raise ValueError(f"远程训练最多支持 {MAX_TRAINING_ROUNDS} 轮。")
-            if simulation_visits is not None and self.remote is not None:
-                raise ValueError("快速模拟仅支持本机。")
             self.simulation_visits = simulation_visits
             self.resume = resume
-            if seed and self.remote is not None and getattr(self.remote, "kind", "alias") != "password":
-                raise ValueError("当前远程连接方式无法上传起始模型，请改用密码连接或从零训练。")
+            if (seed and builtin_round is None and self.remote is not None
+                    and getattr(self.remote, "kind", "alias") != "password"):
+                raise ValueError("当前远程连接方式无法上传起始模型，请改用密码连接或选择内置模型。")
             if self.manual_submit:
                 if _is_link(self.output):
                     raise ValueError("训练输出目录无效。")
@@ -1059,10 +1075,14 @@ class Training:
             self.local_started = None if self.remote_run else time.monotonic()
             self.state["compute"] = remote.alias if remote else "本机"
             target, args = ((self._run_remote, (rounds, remote, seed, seed_name, seed_rating, board_size,
-                                                profile_id))
+                                                profile_id, simulation_visits, builtin_round))
                             if remote else (self._run, (rounds, seed, board_size)))
             if continuous:
-                target, args = self._run_continuous, (rounds, seed)
+                target, args = ((self._run_remote,
+                                 (rounds, remote, seed, seed_name, seed_rating, board_size,
+                                  profile_id, simulation_visits, builtin_round))
+                                if remote else
+                                (self._run_continuous, (rounds, seed, simulation_visits)))
             worker = threading.Thread(target=target, args=args, daemon=True)
             try:
                 worker.start()
@@ -1073,7 +1093,7 @@ class Training:
 
     def _reset_state(self):
         self.local_started = None
-        self.state = {"phase": "idle", "profileId": PROFILE_ID,
+        self.state = {"phase": "idle", "profileId": CONTINUOUS_ID,
                       "trainingSizes": [], "playableSizes": list(PLAYABLE_SIZES),
                       "rounds": 0, "round": 0, "completedInRound": 0,
                       "games": 0, "samples": 0, "metrics": [], "board": [],
@@ -1189,8 +1209,9 @@ class Training:
         report["gamesBySize"] = {str(size): int(count) for size, count in
                                  (self.state.get("gamesBySize") or {}).items()}
         learner = self.state.get("learner")
-        if learner and isinstance(learner.get("architecture"), dict):
-            report["architecture"] = dict(learner["architecture"])
+        architecture = learner.get("architecture") if learner else None
+        if isinstance(architecture, dict) and architecture:
+            report["architecture"] = dict(architecture)
         continuous = report["profileId"] == CONTINUOUS_ID
         if self.manual_submit or continuous:
             report["bestOnly"] = True
@@ -1228,9 +1249,11 @@ class Training:
                     self.pending_files.append((self.pending_weight, f"{self.run_id}-latest.pt"))
                 if continuous:
                     folder = self.work_dir / self.run_id
-                    for artifact in folder.iterdir():
-                        if artifact.name in ("continuous.pt", "metrics.json", "blind.json") or artifact.match("champion-*.pt"):
-                            self.pending_files.append((artifact, f"{self.run_id}-{artifact.name}"))
+                    if folder.is_dir():
+                        for artifact in folder.iterdir():
+                            if (artifact.name in ("continuous.pt", "metrics.json", "blind.json")
+                                    or artifact.match("champion-*.pt")):
+                                self.pending_files.append((artifact, f"{self.run_id}-{artifact.name}"))
                 self.pending_files.append((path, name))
                 self.state.update(pending=True, bestOnly=True, checkpointRound=selected)
                 if self.state.get("learner"):
@@ -1292,7 +1315,8 @@ class Training:
             self.draft = None
 
     def _run_remote(self, rounds, remote, seed=None, seed_name=None, seed_rating=None,
-                    board_size=DEFAULT_BOARD_SIZE, profile_id=None):
+                    board_size=DEFAULT_BOARD_SIZE, profile_id=None, simulation_visits=None,
+                    builtin_round=None):
         from remote_compute import clean_training_snapshot
 
         process = None
@@ -1302,16 +1326,20 @@ class Training:
         options = {"board_size": board_size}
         if profile_id is not None:
             options.update(profile_id=profile_id, training_sizes=list(TRAINING_SIZES))
+        if simulation_visits is not None:
+            options["simulation_visits"] = simulation_visits
+        if builtin_round is not None and getattr(remote, "kind", "alias") != "password":
+            options["builtin_round"] = builtin_round
+            seed = None
         snapshot_sizes = options.get("training_sizes")
         try:
             if self.manual_submit:
                 process = remote.training(rounds, seed, seed_name, seed_rating, draft=True,
                                           **options)
             else:
-                process = (remote.training(rounds, seed, seed_name, seed_rating,
-                                           **options)
-                           if seed is not None else
-                           remote.training(rounds, **options))
+                process = (remote.training(rounds, seed, seed_name, seed_rating, **options)
+                           if seed is not None or seed_name is not None
+                           else remote.training(rounds, **options))
             with self.lock:
                 self.process = process
                 cancelled = self.cancel.is_set()
@@ -1331,7 +1359,10 @@ class Training:
                     snapshot["checkpoint"] = ""
                     if snapshot["phase"] in ("finished", "cancelled"):
                         self._learning(stage="transfer")
-                        snapshot["checkpoint"] = self._receive_weights(process.stdout, snapshot["metrics"])
+                        snapshot["checkpoint"] = self._receive_weights(
+                            process.stdout, snapshot["metrics"],
+                            checkpoint_round=(len(snapshot["metrics"])
+                                              if profile_id == CONTINUOUS_ID else 0))
                 with self.lock:
                     if not self.cancel.is_set() or snapshot["phase"] not in ("running", "stopping"):
                         self.state.update(**{key: value for key, value in snapshot.items() if key != "phase"})
@@ -1355,8 +1386,8 @@ class Training:
                 self._finish_locked(outcome, error=error if outcome == "failed" else "",
                                     elapsed=max(self.state["elapsed"], int(time.monotonic() - started)))
 
-    def _receive_weights(self, stream, metrics):
-        index = best_round(metrics)
+    def _receive_weights(self, stream, metrics, checkpoint_round=0):
+        index = checkpoint_round if checkpoint_round else best_round(metrics)
         latest = ""
         if index:
             header = stream.readline(80).split()
@@ -1468,11 +1499,24 @@ class Training:
         }
         return samples, health, counts
 
-    def _run_continuous(self, rounds, seed):
+    def _run_continuous(self, rounds, seed, simulation_visits=None):
+        with _cpu_training_threads(self.device) as cpu_threads:
+            self._run_continuous_session(rounds, seed, simulation_visits, cpu_threads)
+
+    def _run_continuous_session(self, rounds, seed, simulation_visits, cpu_threads):
         phase = "finished"
         rows = []
         samples = 0
         latest = self.work_dir / f"{self.run_id}-latest.pt"
+        try:
+            template = torch.load(seed, map_location="cpu", weights_only=True)
+        except Exception:
+            template = {}
+        config = template.get("config") if isinstance(template, dict) else None
+        architecture = ({"width": config["width"], "blocks": config["blocks"]}
+                        if isinstance(config, dict)
+                        and type(config.get("width")) is int and type(config.get("blocks")) is int
+                        else {})
 
         def stage(index, name):
             if name == "openings":
@@ -1520,9 +1564,11 @@ class Training:
         try:
             import training_continuous as ct
             total = sum(ct.QUOTA.values())
-            self._update(learner=dict(device=self.device.type, valueWeight=.5, quota=ct.QUOTA,
-                                      updatePrecision="fp32", cpuThreads=torch.get_num_threads()))
+            self._update(learner=dict(architecture=architecture, device=self.device.type,
+                                      valueWeight=.5, quota=ct.QUOTA, updatePrecision="fp32",
+                                      cpuThreads=cpu_threads))
             ct.run_session(seed, self.work_dir / self.run_id, device=self.device, rounds=rounds,
+                           simulation_visits=simulation_visits,
                            cancel=self.cancel, publish=publish, stage=stage, completed=completed, notify=notify)
         except Exception as exc:
             if isinstance(exc, InterruptedError) and self.cancel.is_set():
